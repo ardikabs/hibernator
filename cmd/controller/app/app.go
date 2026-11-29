@@ -10,9 +10,9 @@ import (
 	"fmt"
 	"os"
 	"time"
-
 	_ "time/tzdata"
 
+	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -26,6 +26,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
 	hibernatorv1alpha1 "github.com/ardikabs/hibernator/api/v1alpha1"
+	"github.com/ardikabs/hibernator/internal/jobresources"
 	"github.com/ardikabs/hibernator/internal/provider"
 	"github.com/ardikabs/hibernator/internal/streaming"
 	"github.com/ardikabs/hibernator/internal/validationwebhook"
@@ -53,6 +54,7 @@ type Options struct {
 	ControlPlaneNamespace   string
 	RunnerImage             string
 	RunnerServiceAccount    string
+	JobResources            string
 	GRPCServerAddr          string
 	WebSocketServerAddr     string
 	EnableStreaming         bool
@@ -81,6 +83,8 @@ func ParseFlags() Options {
 		"The namespace in which the leader election resource will be created.")
 	flag.StringVar(&opts.RunnerImage, "runner-image", envutil.GetString("RUNNER_IMAGE", "ghcr.io/ardikabs/hibernator-runner:latest"),
 		"The runner container image to use for execution jobs.")
+	flag.StringVar(&opts.JobResources, "runner-job-resources", envutil.GetString("RUNNER_JOB_RESOURCES", ""),
+		"JSON resource requirements for runner Jobs.")
 	flag.StringVar(&opts.RunnerServiceAccount, "runner-service-account", "hibernator-runner",
 		"The ServiceAccount name used by runner pods.")
 	flag.StringVar(&opts.ControlPlaneEndpoint, "control-plane-endpoint", envutil.GetString("CONTROL_PLANE_ENDPOINT", ""),
@@ -131,6 +135,8 @@ func ParseFlags() Options {
 
 // Run starts the hibernator controller manager.
 func Run(opts Options) error {
+	jobResources := loadJobResources(opts.JobResources, setupLog)
+
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
 		Scheme: scheme,
 		Logger: ctrl.Log.WithName("controller-runtime"),
@@ -164,6 +170,7 @@ func Run(opts Options) error {
 		ControlPlaneEndpoint:   opts.ControlPlaneEndpoint,
 		RunnerImage:            opts.RunnerImage,
 		RunnerServiceAccount:   opts.RunnerServiceAccount,
+		JobResources:           jobResources,
 		Probe: provider.ProbeOptions{
 			Resync:        opts.ConnectorResync,
 			MaxConcurrent: opts.ConnectorMaxProbes,
@@ -211,4 +218,13 @@ func Run(opts Options) error {
 	}
 
 	return nil
+}
+
+func loadJobResources(raw string, log logr.Logger) jobresources.Profiles {
+	profiles, err := jobresources.Parse(raw)
+	if err != nil {
+		log.Error(err, "invalid RUNNER_JOB_RESOURCES; using built-in defaults")
+		return jobresources.DefaultProfiles()
+	}
+	return profiles
 }

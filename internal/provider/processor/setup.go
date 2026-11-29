@@ -19,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 
 	hibernatorv1alpha1 "github.com/ardikabs/hibernator/api/v1alpha1"
+	"github.com/ardikabs/hibernator/internal/jobresources"
 	"github.com/ardikabs/hibernator/internal/message"
 	"github.com/ardikabs/hibernator/internal/notification"
 	notificationprocessor "github.com/ardikabs/hibernator/internal/provider/processor/notification"
@@ -49,6 +50,8 @@ type Options struct {
 	RunnerImage string
 	// RunnerServiceAccount is the ServiceAccount name used by runner Jobs.
 	RunnerServiceAccount string
+	// JobResources contains resolved resource requirements for runner Jobs.
+	JobResources jobresources.Profiles
 
 	// NotificationOptions configures the notification subsystem.
 	// E2E tests use this to inject custom sinks via notification.WithSink().
@@ -149,6 +152,7 @@ func SetupWithManager(mgr ctrl.Manager, clk clock.Clock, opts Options) error {
 					ControlPlaneEndpoint: opts.ControlPlaneEndpoint,
 					RunnerImage:          opts.RunnerImage,
 					RunnerServiceAccount: opts.RunnerServiceAccount,
+					Resources:            opts.JobResources.HibernatePlan,
 				},
 				Log:            opts.Logger.WithName("processor").WithName("plan"),
 				Planner:        planner,

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/utils/clock"
 	ctrl "sigs.k8s.io/controller-runtime"
 
@@ -28,6 +29,7 @@ type Options struct {
 	// of the connector they probe.
 	RunnerImage          string
 	RunnerServiceAccount string
+	JobResources         corev1.ResourceRequirements
 
 	// Resync is the interval between probes of an unchanged connector.
 	Resync time.Duration
@@ -66,6 +68,7 @@ func SetupWithManager(mgr ctrl.Manager, opts Options) error {
 				RunnerImage:          opts.RunnerImage,
 				RunnerServiceAccount: opts.RunnerServiceAccount,
 				Timeout:              timeout,
+				Resources:            opts.JobResources,
 			},
 			Resync:              opts.Resync,
 			MaxConcurrentProbes: opts.MaxConcurrentProbes,

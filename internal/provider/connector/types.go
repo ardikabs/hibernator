@@ -8,6 +8,7 @@ package connector
 import (
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
@@ -46,6 +47,7 @@ type JobConfig struct {
 	RunnerImage          string
 	RunnerServiceAccount string
 	Timeout              time.Duration
+	Resources            corev1.ResourceRequirements
 }
 
 // statusView points at the status fields shared by CloudProvider and K8SCluster.
