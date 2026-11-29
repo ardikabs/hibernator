@@ -13,6 +13,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/utils/ptr"
@@ -82,6 +84,28 @@ func TestBuildProbeJob(t *testing.T) {
 	assert.Equal(t, job.Annotations, job.Spec.Template.Annotations)
 	job.Annotations["x"] = "y"
 	assert.NotContains(t, job.Spec.Template.Annotations, "x", "Job and pod template must not share one map")
+}
+
+func TestBuildProbeJobResources(t *testing.T) {
+	cfg := testCfg
+	cfg.Resources = corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse("75m"),
+			corev1.ResourceMemory: resource.MustParse("192Mi"),
+		},
+		Limits: corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse("250m"),
+			corev1.ResourceMemory: resource.MustParse("1Gi"),
+		},
+	}
+
+	job := BuildProbeJob(cfg, testOwner, "CloudProvider", "team-a", "aws-prod", 7, "")
+	require.Len(t, job.Spec.Template.Spec.Containers, 1)
+	resources := job.Spec.Template.Spec.Containers[0].Resources
+	assert.Equal(t, "75m", resources.Requests.Cpu().String())
+	assert.Equal(t, "192Mi", resources.Requests.Memory().String())
+	assert.Equal(t, "250m", resources.Limits.Cpu().String())
+	assert.Equal(t, "1Gi", resources.Limits.Memory().String())
 }
 
 func TestProbeJobStamp(t *testing.T) {

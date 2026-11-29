@@ -12,6 +12,7 @@ import (
 	"k8s.io/utils/clock"
 	ctrl "sigs.k8s.io/controller-runtime"
 
+	"github.com/ardikabs/hibernator/internal/jobresources"
 	"github.com/ardikabs/hibernator/internal/notification"
 	"github.com/ardikabs/hibernator/internal/provider/connector"
 	"github.com/ardikabs/hibernator/internal/provider/processor"
@@ -39,6 +40,8 @@ type ProviderOptions struct {
 	RunnerImage string
 	// RunnerServiceAccount is the ServiceAccount name used by runner Jobs.
 	RunnerServiceAccount string
+	// JobResources contains resolved resource requirements for runner Jobs.
+	JobResources jobresources.Profiles
 
 	// NotificationOptions configures the notification subsystem.
 	// E2E tests use this to inject custom sinks via notification.WithSink().
@@ -84,6 +87,7 @@ func Setup(mgr ctrl.Manager, clk clock.Clock, opts ProviderOptions) error {
 		ControlPlaneEndpoint:   opts.ControlPlaneEndpoint,
 		RunnerImage:            opts.RunnerImage,
 		RunnerServiceAccount:   opts.RunnerServiceAccount,
+		JobResources:           opts.JobResources,
 		NotificationOptions:    opts.NotificationOptions,
 		Statuses:               statuses,
 	}); err != nil {
@@ -97,6 +101,7 @@ func Setup(mgr ctrl.Manager, clk clock.Clock, opts ProviderOptions) error {
 		Workers:              opts.Workers,
 		RunnerImage:          opts.RunnerImage,
 		RunnerServiceAccount: opts.RunnerServiceAccount,
+		JobResources:         opts.JobResources.ConnectorProbe,
 		Resync:               opts.Probe.Resync,
 		MaxConcurrentProbes:  opts.Probe.MaxConcurrent,
 		ProbeTimeout:         opts.Probe.Timeout,

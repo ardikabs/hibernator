@@ -684,8 +684,9 @@ func (s *state) createRunnerJob(ctx context.Context, log logr.Logger, clk clock.
 					ServiceAccountName: infra.RunnerServiceAccount,
 					Containers: []corev1.Container{
 						{
-							Name:  "runner",
-							Image: infra.RunnerImage,
+							Name:      "runner",
+							Image:     infra.RunnerImage,
+							Resources: infra.Resources,
 							Args: []string{
 								"--operation", string(operation),
 								"--target", target.Name,

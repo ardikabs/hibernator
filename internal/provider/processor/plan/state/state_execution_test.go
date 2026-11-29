@@ -6,13 +6,20 @@ Licensed under the Apache License, Version 2.0.
 package state
 
 import (
+	"context"
 	"testing"
 
+	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	hibernatorv1alpha1 "github.com/ardikabs/hibernator/api/v1alpha1"
+	"github.com/ardikabs/hibernator/internal/jobresources"
 )
 
 // ---------------------------------------------------------------------------
@@ -34,6 +41,68 @@ func TestBuildExecutionPlan_Sequential_OneStagePerTarget(t *testing.T) {
 	execPlan, err := st.buildExecutionPlan(plan, false)
 	require.NoError(t, err)
 	assert.Len(t, execPlan.Stages, 3, "sequential: one stage per target")
+}
+
+func TestCreateRunnerJobResources(t *testing.T) {
+	plan := basePlanForState("p", hibernatorv1alpha1.PhaseHibernating)
+	c := newHandlerFakeClient(plan)
+	st := newHandlerState(plan, c)
+	profiles := jobresources.DefaultProfiles()
+	infra := ExecutorInfra{
+		RunnerImage:          "runner:v1",
+		RunnerServiceAccount: "hibernator-runner",
+		Resources:            profiles.HibernatePlan,
+	}
+	target := &hibernatorv1alpha1.Target{Name: "db", Type: "rds"}
+
+	err := st.createRunnerJob(context.Background(), logr.Discard(), st.Clock, plan, target, hibernatorv1alpha1.OperationHibernate, infra)
+	require.NoError(t, err)
+
+	var jobs batchv1.JobList
+	require.NoError(t, c.List(context.Background(), &jobs, client.InNamespace(plan.Namespace)))
+	require.Len(t, jobs.Items, 1)
+	require.Len(t, jobs.Items[0].Spec.Template.Spec.Containers, 1)
+	resources := jobs.Items[0].Spec.Template.Spec.Containers[0].Resources
+	assert.Equal(t, "50m", resources.Requests.Cpu().String())
+	assert.Equal(t, "128Mi", resources.Requests.Memory().String())
+	assert.False(t, hasResource(resources.Limits, corev1.ResourceCPU))
+	assert.Equal(t, "512Mi", resources.Limits.Memory().String())
+}
+
+func hasResource(resources corev1.ResourceList, name corev1.ResourceName) bool {
+	_, ok := resources[name]
+	return ok
+}
+
+func TestCreateRunnerJobResourcesUsesCustomProfile(t *testing.T) {
+	plan := basePlanForState("p", hibernatorv1alpha1.PhaseHibernating)
+	c := newHandlerFakeClient(plan)
+	st := newHandlerState(plan, c)
+	resources := corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse("75m"),
+			corev1.ResourceMemory: resource.MustParse("192Mi"),
+		},
+		Limits: corev1.ResourceList{
+			corev1.ResourceMemory: resource.MustParse("1Gi"),
+		},
+	}
+	target := &hibernatorv1alpha1.Target{Name: "db", Type: "rds"}
+
+	err := st.createRunnerJob(context.Background(), logr.Discard(), st.Clock, plan, target, hibernatorv1alpha1.OperationHibernate, ExecutorInfra{
+		RunnerImage:          "runner:v1",
+		RunnerServiceAccount: "hibernator-runner",
+		Resources:            resources,
+	})
+	require.NoError(t, err)
+
+	var jobs batchv1.JobList
+	require.NoError(t, c.List(context.Background(), &jobs, client.InNamespace(plan.Namespace)))
+	require.Len(t, jobs.Items, 1)
+	container := jobs.Items[0].Spec.Template.Spec.Containers[0]
+	assert.Equal(t, "75m", container.Resources.Requests.Cpu().String())
+	assert.Equal(t, "192Mi", container.Resources.Requests.Memory().String())
+	assert.Equal(t, "1Gi", container.Resources.Limits.Memory().String())
 }
 
 func TestBuildExecutionPlan_Parallel_SingleStage(t *testing.T) {

@@ -91,9 +91,10 @@ func BuildProbeJob(cfg JobConfig, owner metav1.OwnerReference, kind, namespace, 
 					RestartPolicy:      corev1.RestartPolicyNever,
 					ServiceAccountName: cfg.RunnerServiceAccount,
 					Containers: []corev1.Container{{
-						Name:  "runner",
-						Image: cfg.RunnerImage,
-						Args:  []string{"--operation", "probe", "--timeout", cfg.Timeout.String()},
+						Name:      "runner",
+						Image:     cfg.RunnerImage,
+						Resources: cfg.Resources,
+						Args:      []string{"--operation", "probe", "--timeout", cfg.Timeout.String()},
 						Env: []corev1.EnvVar{
 							{Name: "POD_NAMESPACE", Value: namespace},
 							{Name: "HIBERNATOR_CONNECTOR_KIND", Value: kind},

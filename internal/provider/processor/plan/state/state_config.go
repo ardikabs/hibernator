@@ -7,6 +7,7 @@ package state
 
 import (
 	"github.com/go-logr/logr"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -35,6 +36,7 @@ type ExecutorInfra struct {
 	RunnerImage          string
 	RunnerServiceAccount string
 	ControlPlaneEndpoint string
+	Resources            corev1.ResourceRequirements
 }
 
 // StateCallbacks groups worker-owned closure pairs that implement the

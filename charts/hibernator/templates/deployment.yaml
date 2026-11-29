@@ -69,6 +69,8 @@ spec:
           env:
             - name: RUNNER_IMAGE
               value: "{{ .Values.image.runner.repository }}:{{ .Values.image.runner.tag | default .Chart.AppVersion }}"
+            - name: RUNNER_JOB_RESOURCES
+              value: {{ .Values.operator.jobResources | toJson | quote }}
             - name: CONTROL_PLANE_ENDPOINT
               value: {{ .Values.controlPlane.endpoint }}
             - name: CONTROL_PLANE_NAMESPACE

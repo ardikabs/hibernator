@@ -197,6 +197,19 @@ operator:
     # operator.connector.probeUnreferenced -- Probe connectors that no active HibernatePlan uses. By default they are skipped and report NotInUse
     probeUnreferenced: false
 
+  # operator.jobResources -- Resource requests and limits for runner Jobs. Workload profiles override individual resource entries from default.
+  jobResources:
+    default:
+      requests:
+        cpu: 50m
+        memory: 128Mi
+      limits:
+        memory: 512Mi
+    # Optional overrides for all HibernatePlan execution Jobs.
+    hibernatePlan: {}
+    # Optional overrides for all connector probe Jobs.
+    connectorProbe: {}
+
   # operator.leaderElection -- Leader election configuration
   leaderElection:
     # operator.leaderElection.enabled -- Set to true to enable leader election for the operator.
