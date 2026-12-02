@@ -197,17 +197,18 @@ operator:
     # operator.connector.probeUnreferenced -- Probe connectors that no active HibernatePlan uses. By default they are skipped and report NotInUse
     probeUnreferenced: false
 
-  # operator.jobResources -- Resource requests and limits for runner Jobs. Workload profiles override individual resource entries from default.
+  # operator.jobResources -- Shared resource defaults and optional workload overrides for runner Jobs. Invalid JSON or quantities are logged and fall back to built-in defaults.
   jobResources:
+    # operator.jobResources.default -- Shared runner Job resource defaults. CPU limits are unset unless explicitly set in a workload override.
     default:
       requests:
         cpu: 50m
         memory: 128Mi
       limits:
         memory: 512Mi
-    # Optional overrides for all HibernatePlan execution Jobs.
+    # operator.jobResources.hibernatePlan -- Optional resource overrides for HibernatePlan execution Jobs. Omitted resource entries inherit from `operator.jobResources.default`.
     hibernatePlan: {}
-    # Optional overrides for all connector probe Jobs.
+    # operator.jobResources.connectorProbe -- Optional resource overrides for connector probe Jobs. Omitted resource entries inherit from `operator.jobResources.default`.
     connectorProbe: {}
 
   # operator.leaderElection -- Leader election configuration
@@ -227,6 +228,180 @@ labels: {}
 
 # annotations -- Additional annotations to apply to all resources
 annotations: {}
+
+# valkey -- Optional Valkey configuration shared between the controller (streaming pub/sub fan-out) and hibernator-api (caching and SSE pub/sub).
+valkey:
+  # valkey.addr -- Valkey server address in host:port format (e.g., "valkey.hibernator-system.svc:6379"). Leave empty to disable Valkey integration.
+  # Required with apiServer.enabled and more than one controller replica (replicaCount > 1 or autoscaling): every replica serves the API, so the
+  # cache and SSE fan-out must be shared, and runner logs reach only the replica that received them; without it each replica
+  # only sees its own in-memory state.
+  addr: ""
+
+# apiServer -- Configuration for the optional Hibernator API Server (hibernator-api) providing REST & SSE endpoints for the Web UI.
+# It runs inside the controller pods (--enable-api-server) on every replica and uses the controller's ServiceAccount, resources and scheduling settings.
+# @default -- See values.yaml
+apiServer:
+  # apiServer.enabled -- Serve hibernator-api from the controller pods and create its Service and Casbin policy ConfigMap.
+  # It needs the UI ServiceAccount to trust (see apiServer.auth.trustedServiceAccount); rendering fails when that cannot be determined.
+  enabled: false
+
+  # apiServer.port -- Controller container port that hibernator-api binds to (named http-api).
+  port: 8090
+
+  # apiServer.service -- Kubernetes Service configuration for hibernator-api.
+  service:
+    # apiServer.service.type -- Kubernetes Service type for hibernator-api.
+    type: ClusterIP
+    # apiServer.service.port -- Kubernetes Service port for hibernator-api.
+    port: 8090
+
+  # apiServer.auth -- How hibernator-api authenticates callers: with a Kubernetes ServiceAccount token that it checks with a TokenReview, so no key is shared with the UI.
+  auth:
+    # apiServer.auth.audience -- Audience a ServiceAccount token must be issued for. The UI's projected token and `kubectl create token <sa> --audience <this>` use it.
+    audience: "hibernator-api"
+    # apiServer.auth.trustedServiceAccount -- The only ServiceAccount allowed to name end users in request headers. Any other ServiceAccount authenticates as itself, as `sa:<namespace>/<name>`.
+    # @default -- This chart's Web UI ServiceAccount
+    trustedServiceAccount:
+      # apiServer.auth.trustedServiceAccount.namespace -- Namespace of the trusted ServiceAccount. Defaults to the release namespace.
+      namespace: ""
+      # apiServer.auth.trustedServiceAccount.name -- Name of the trusted ServiceAccount. Defaults to the Web UI ServiceAccount; set it to use an externally deployed UI.
+      name: ""
+
+  # apiServer.rbacPolicy -- Casbin RBAC policy ConfigMap configuration (hot-reloaded by hibernator-api).
+  # @default -- See values.yaml
+  rbacPolicy:
+    # apiServer.rbacPolicy.create -- Whether to create the Casbin RBAC policy ConfigMap.
+    create: true
+    # apiServer.rbacPolicy.configMapName -- Name of the Casbin RBAC policy ConfigMap.
+    configMapName: "hibernator-rbac-cm"
+    # apiServer.rbacPolicy.defaultRole -- Baseline role granted to every authenticated user, in addition to any roles bound to them. Set it to an empty string to grant nothing by default.
+    defaultRole: "role:readonly"
+    # apiServer.rbacPolicy.policyCSV -- Casbin RBAC policy rules in Argo CD-style CSV format (p, sub, res, act, obj, eft and g, sub, role).
+    # Subjects in `g` lines must match the claims minted by hibernator-ui: `team:<org>/<team-slug>` and `org:<org>` (GitHub),
+    # `group:<full/group/path>` (GitLab), or a single user as `github:<login>` / `gitlab:<username>`.
+    # @default -- See values.yaml
+    policyCSV: |
+      # Read-only role: view access across all namespaces and resources
+      p, role:readonly, plans, get, */*, allow
+      p, role:readonly, exceptions, get, */*, allow
+      p, role:readonly, connectors, get, */*, allow
+      p, role:readonly, logs, get, */*, allow
+      p, role:readonly, timeline, get, */*, allow
+      p, role:readonly, statusboard, get, */*, allow
+
+      # Admin role: full access across all resources and namespaces
+      p, role:admin, *, *, */*, allow
+
+      # Example namespace-scoped team role (uncomment and map to an OAuth2 group):
+      # p, role:dev-team, plans, *, dev-*/*, allow
+      # p, role:dev-team, exceptions, *, dev-*/*, allow
+      # p, role:dev-team, connectors, get, dev-*/*, allow
+      # p, role:dev-team, logs, get, dev-*/*, allow
+      # p, role:dev-team, timeline, get, dev-*/*, allow
+      # p, role:dev-team, statusboard, get, dev-*/*, allow
+      #
+      # Group subjects: team:<org>/<team-slug> and org:<org> (GitHub), group:<full/group/path> (GitLab).
+      # User subjects: github:<login> or gitlab:<username>.
+      # g, team:my-org/dev-team, role:dev-team
+      # g, team:my-org/platform-admins, role:admin
+      # g, group:my-group/sre, role:admin
+      # g, github:octocat, role:admin
+
+# ui -- Configuration for the optional Hibernator Web UI (hibernator-ui Next.js BFF).
+ui:
+  # ui.enabled -- Enable the Hibernator Web UI Deployment and Service.
+  enabled: false
+
+  # ui.replicaCount -- Number of hibernator-ui replicas.
+  replicaCount: 2
+
+  # ui.image -- Container image configuration for hibernator-ui.
+  image:
+    # ui.image.repository -- Container image repository for hibernator-ui.
+    repository: ghcr.io/ardikabs/hibernator-ui
+    # ui.image.pullPolicy -- Image pull policy for hibernator-ui.
+    pullPolicy: IfNotPresent
+    # ui.image.tag -- Image tag for hibernator-ui (defaults to chart appVersion when empty).
+    tag: ""
+
+  # ui.port -- Container HTTP port for hibernator-ui.
+  port: 3000
+
+  # ui.service -- Kubernetes Service configuration for hibernator-ui.
+  service:
+    # ui.service.type -- Kubernetes Service type for hibernator-ui.
+    type: ClusterIP
+    # ui.service.port -- Kubernetes Service port for hibernator-ui.
+    port: 3000
+
+  # ui.publicUrl -- External public base URL of the Web UI (used to construct OAuth2 callback URLs behind proxies, e.g., "https://hibernator.example.com").
+  publicUrl: ""
+
+  # ui.apiUrl -- Upstream hibernator-api URL (server-side only). Defaults to the in-cluster apiserver Service URL when empty.
+  apiUrl: ""
+
+  # ui.serviceAccount -- ServiceAccount the Web UI pod runs as. hibernator-api trusts it (and only it) to name end users, so it is dedicated to the UI.
+  serviceAccount:
+    # ui.serviceAccount.create -- Create the ServiceAccount.
+    create: true
+    # ui.serviceAccount.name -- ServiceAccount name. Defaults to the Web UI fullname; required when create is false.
+    name: ""
+    # ui.serviceAccount.annotations -- Annotations for the ServiceAccount.
+    annotations: {}
+
+  # ui.apiToken -- The ServiceAccount token the BFF presents to hibernator-api.
+  apiToken:
+    # ui.apiToken.expirationSeconds -- Lifetime of the projected token. The kubelet rotates it before it expires. At least 600.
+    expirationSeconds: 3600
+
+  # ui.session -- The BFF's session cookie. Its key is private to the UI and shared with nothing else.
+  session:
+    # ui.session.existingSecret -- Name of an existing Secret holding the cookie signing key (at least 32 characters). When empty the chart creates `<ui fullname>-session` with a random key and keeps it across upgrades by reading it back from the cluster.
+    # `helm template` and Argo CD cannot read the cluster, so they would generate a new key on every render and sign everyone out: set this there.
+    existingSecret: ""
+    # ui.session.secretKey -- Key within the session Secret holding the signing key.
+    secretKey: "session-secret"
+    # ui.session.ttlSeconds -- Lifetime of the session cookie in seconds.
+    ttlSeconds: 900
+
+  # ui.oauth -- OAuth2 provider configuration for GitHub and/or GitLab login.
+  oauth:
+    # ui.oauth.existingSecret -- Name of an existing Kubernetes Secret containing optional keys GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET, GITLAB_CLIENT_ID, GITLAB_CLIENT_SECRET.
+    existingSecret: ""
+    # ui.oauth.github -- GitHub OAuth2 endpoints (override for GitHub Enterprise Server).
+    github:
+      # ui.oauth.github.baseUrl -- GitHub web base URL.
+      baseUrl: "https://github.com"
+      # ui.oauth.github.apiUrl -- GitHub API base URL.
+      apiUrl: "https://api.github.com"
+    # ui.oauth.gitlab -- GitLab OAuth2 endpoints (override for self-managed GitLab).
+    gitlab:
+      # ui.oauth.gitlab.baseUrl -- GitLab base URL.
+      baseUrl: "https://gitlab.com"
+
+  # ui.extraEnv -- Additional environment variables to pass to the hibernator-ui container.
+  extraEnv: []
+
+  # ui.resources -- Resource requests and limits for the hibernator-ui container.
+  resources:
+    limits:
+      cpu: 500m
+      memory: 512Mi
+    requests:
+      cpu: 100m
+      memory: 128Mi
+
+  # ui.podAnnotations -- Additional annotations to add to hibernator-ui pods.
+  podAnnotations: {}
+
+  # ui.nodeSelector -- Node selector for hibernator-ui pods.
+  nodeSelector: {}
+
+  # ui.tolerations -- Tolerations for hibernator-ui pods.
+  tolerations: []
+
+  # ui.affinity -- Affinity rules for hibernator-ui pods.
+  affinity: {}
 
 # Example AWS CloudProvider to create (optional)
 # aws:

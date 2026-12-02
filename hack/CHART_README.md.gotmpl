@@ -47,6 +47,64 @@ helm install hibernator hibernator/hibernator \
   --set image.runner.tag=v0.2.0
 ```
 
+### Installation with Web UI & API Server
+
+The API Server (`hibernator-api`) and Web UI (`hibernator-ui`) are opt-in. Create a Kubernetes Secret for the OAuth2 credentials, then enable both components:
+
+```bash
+kubectl -n hibernator-system create secret generic hibernator-oauth \
+  --from-literal=GITHUB_CLIENT_ID="<github-client-id>" \
+  --from-literal=GITHUB_CLIENT_SECRET="<github-client-secret>"
+
+helm install hibernator oci://ghcr.io/ardikabs/charts/hibernator \
+  --namespace hibernator-system \
+  --create-namespace \
+  --set valkey.addr=valkey.hibernator-system.svc:6379 \
+  --set apiServer.enabled=true \
+  --set ui.enabled=true \
+  --set ui.publicUrl=https://hibernator.example.com \
+  --set ui.oauth.existingSecret=hibernator-oauth
+```
+
+`hibernator-api` runs inside the controller pods (the chart passes `--enable-api-server`), so it uses the controller's ServiceAccount and scales with `replicaCount`. Every replica serves the API. With more than one replica, set `valkey.addr` so the cache, live updates and runner logs are shared across replicas; without it each replica only sees its own in-memory state.
+
+There is no key to create or rotate between the UI and the API. The UI pod runs as its own ServiceAccount (`ui.serviceAccount`) and gets a short-lived projected token for the audience `hibernator-api`. `hibernator-api` checks that token with a Kubernetes TokenReview, and takes the names of end users from that one ServiceAccount only (`apiServer.auth.trustedServiceAccount`, which defaults to the UI's). Any other ServiceAccount that presents a token for the same audience signs in as itself, as `sa:<namespace>/<name>`; for example `kubectl create token <sa> --audience hibernator-api`. Because the UI ServiceAccount can name any user, keep the `serviceaccounts/token` permission on it tight. The controller needs `create` on `tokenreviews`, which the chart grants when `rbac.create` is true.
+
+The UI signs its session cookie with a key of its own that nothing else uses (`ui.session`). The chart generates it on first install and keeps it across upgrades by reading it back from the cluster. `helm template` and Argo CD cannot read the cluster, so a new key would be generated on every render and sign everyone out: there, set `ui.session.existingSecret` to a Secret holding a key named `session-secret` (at least 32 characters).
+
+See the [Web UI guide](https://ardikabs.github.io/hibernator/user-guides/web-ui/) for sign-in, access control and troubleshooting.
+
+Access is governed by the Casbin policy in `apiServer.rbacPolicy.policyCSV`. Bind roles in `g` lines using the subjects `hibernator-ui` puts in the session token:
+
+| Subject | Source |
+|---------|--------|
+| `team:<org>/<team-slug>` | GitHub team membership |
+| `org:<org>` | GitHub organization membership |
+| `group:<full/group/path>` | GitLab group membership |
+| `github:<login>` / `gitlab:<username>` | A single user |
+
+```yaml
+apiServer:
+  rbacPolicy:
+    policyCSV: |
+      p, role:admin, *, *, */*, allow
+      g, team:my-org/platform-admins, role:admin
+```
+
 {{ template "chart.requirementsSection" . }}
 
 {{ template "chart.valuesSection" . }}
+
+### Runner Job resources
+
+The controller applies the shared defaults to newly created HibernatePlan execution Jobs and connector probe Jobs. A workload profile overrides only the resource entries it specifies; all omitted entries inherit the shared default. For example, this raises the memory limit only for HibernatePlan execution Jobs:
+
+```yaml
+operator:
+  jobResources:
+    hibernatePlan:
+      limits:
+        memory: 1Gi
+```
+
+Resource changes take effect for new Jobs after the controller Deployment rolls out. Existing Jobs keep their current pod specs. The chart passes these values to the controller as JSON in `RUNNER_JOB_RESOURCES`. If that configuration is invalid, the controller logs an error and uses the built-in defaults for both workloads.

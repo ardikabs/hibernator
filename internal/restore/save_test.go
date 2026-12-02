@@ -16,6 +16,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
@@ -52,6 +53,11 @@ func TestManager_Save(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Save() error = %v", err)
 	}
+
+	var cm corev1.ConfigMap
+	require.NoError(t, fakeClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: configMapName(planName)}, &cm))
+	require.Equal(t, planName, cm.Labels[wellknown.LabelPlan])
+	require.Equal(t, wellknown.AppName, cm.Labels[wellknown.LabelPartOf])
 
 	// Test Load
 	loaded, err := mgr.Load(ctx, namespace, planName, targetName)

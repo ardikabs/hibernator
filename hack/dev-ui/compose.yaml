@@ -1,0 +1,74 @@
+# Local development dependencies for Hibernator API Server & Web UI.
+#
+# Quick start:
+#   1. Start Valkey (SSE pub/sub and caching) and PostgreSQL:
+#        docker compose -f hack/dev-ui/compose.yaml up -d
+#
+#      PostgreSQL is reserved for the P2 ledger (execution history, audit); nothing in P1
+#      connects to it, so `docker compose ... up -d valkey` is enough today.
+#
+#   2. Create the ServiceAccount the UI acts as, and a token for it. hibernator-api checks
+#      the token with a TokenReview against your kubeconfig cluster:
+#        kubectl -n hibernator-system create serviceaccount hibernator-ui
+#        kubectl -n hibernator-system create token hibernator-ui \
+#          --audience hibernator-api --duration 8h > /path/to/api-token
+#
+#      Then run the controller + hibernator-api locally, trusting that ServiceAccount:
+#        go run ./cmd/controller \
+#          --enable-api-server \
+#          --leader-elect=false \
+#          --enable-webhook=false \
+#          --valkey-addr=localhost:6379 \
+#          --api-bind-address=:8090 \
+#          --api-trusted-sa-namespace=hibernator-system \
+#          --api-trusted-sa-name=hibernator-ui \
+#          --rbac-configmap-namespace=hibernator-system \
+#          --rbac-configmap-name=hibernator-rbac-cm
+#
+#      --enable-webhook=false skips the admission webhook server, which needs TLS
+#      certificates in --webhook-cert-dir that a local run does not have. The
+#      cluster's webhook configuration targets the in-cluster Service anyway.
+#
+#      --valkey-addr is optional here. Without it, runner logs and fleet events
+#      flow through an in-process bus; /api/v1/healthz then reports Valkey as
+#      "disabled". If Valkey is set but down at startup, healthz reports
+#      "degraded" until the process is restarted.
+#
+#   3. Configure ui/.env.local (copy from ui/.env.example; set BFF_API_TOKEN_FILE to the
+#      token file from step 2 and BFF_SESSION_SECRET to any 32+ character string) and
+#      start the Next.js Web UI dev server:
+#        cd ui && npm run dev
+#
+#   4. Tear down:
+#        docker compose -f hack/dev-ui/compose.yaml down -v
+
+services:
+  valkey:
+    image: valkey/valkey:8-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # Reserved for P2; unused by the P1 controller, hibernator-api and UI.
+  postgres:
+    image: postgres:17-alpine
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: hibernator
+      POSTGRES_PASSWORD: hibernator
+      POSTGRES_DB: hibernator
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hibernator -d hibernator"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  postgres-data:

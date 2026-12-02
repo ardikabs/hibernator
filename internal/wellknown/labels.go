@@ -41,4 +41,18 @@ const (
 
 	// LabelConnectorProbe marks a Job as a connector probe Job.
 	LabelConnectorProbe = "hibernator.ardikabs.com/connector-probe"
+
+	// LabelTeam is the preferred label key for the team that owns a plan. The API
+	// and the UI also read the plain "team" label as a fallback; keep both in step.
+	LabelTeam = "hibernator.ardikabs.com/team"
+
+	// LabelEnv is the preferred label key for a plan's environment. The API and the
+	// UI also read the plain "env" and then "environment" labels as fallbacks.
+	LabelEnv = "hibernator.ardikabs.com/env"
+
+	// LabelPartOf is the standard Kubernetes label identifying the application a resource belongs to.
+	LabelPartOf = "app.kubernetes.io/part-of"
+
+	// LabelManagedBy is the standard Kubernetes label identifying the tool managing a resource.
+	LabelManagedBy = "app.kubernetes.io/managed-by"
 )

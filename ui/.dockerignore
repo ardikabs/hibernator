@@ -1,0 +1,12 @@
+# The builder stage copies node_modules from the Alpine deps stage; host
+# node_modules (platform-specific SWC binaries), build output and local env
+# files must not overwrite it or leak into the image.
+node_modules
+.next
+out
+coverage
+.env*
+!.env.example
+*.tsbuildinfo
+Dockerfile
+.dockerignore

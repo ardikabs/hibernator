@@ -1,0 +1,145 @@
+"use client";
+
+import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import type { FleetStreamEvent, FleetStreamEventType } from "@/lib/api/types";
+import { createReconnectTracker, createReloadEvent } from "@/lib/hooks/reconnect-tracker";
+
+export type FleetStreamConnectionState = "connecting" | "connected" | "reconnecting" | "error";
+
+export interface FleetEventsContextValue {
+  status: FleetStreamConnectionState;
+  revision: number;
+  lastEventAt: string | null;
+  lastEvent: FleetStreamEvent | null;
+}
+
+const STREAM_EVENT_TYPES: readonly FleetStreamEventType[] = [
+  "heartbeat",
+  "plan.updated",
+  "plan.deleted",
+  "exception.updated",
+  "exception.deleted",
+  "connector.updated",
+  "connector.deleted",
+];
+
+const FleetEventsContext = createContext<FleetEventsContextValue>({
+  status: "connecting",
+  revision: 0,
+  lastEventAt: null,
+  lastEvent: null,
+});
+
+function parseFleetEvent(raw: string, fallbackType?: FleetStreamEventType): FleetStreamEvent | null {
+  try {
+    const parsed = JSON.parse(raw) as Partial<FleetStreamEvent>;
+    const type = parsed.type ?? fallbackType;
+    if (!type) {
+      return null;
+    }
+    return {
+      type,
+      resourceKind: parsed.resourceKind,
+      namespace: parsed.namespace,
+      name: parsed.name,
+      phase: parsed.phase,
+      timestamp: typeof parsed.timestamp === "string" ? parsed.timestamp : new Date().toISOString(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export interface FleetEventsProviderProps {
+  children: ReactNode;
+  streamUrl?: string;
+}
+
+export function FleetEventsProvider({
+  children,
+  streamUrl = "/api/v1/stream/events",
+}: FleetEventsProviderProps) {
+  const [status, setStatus] = useState<FleetStreamConnectionState>("connecting");
+  const [revision, setRevision] = useState(0);
+  const [lastEventAt, setLastEventAt] = useState<string | null>(null);
+  const [lastEvent, setLastEvent] = useState<FleetStreamEvent | null>(null);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof EventSource === "undefined") {
+      return;
+    }
+
+    setStatus("connecting");
+    const source = new EventSource(streamUrl, { withCredentials: true });
+    // The stream only carries changes made while it is open. After a drop the
+    // server may have missed events, so a reopen has to make the views reload.
+    const reconnects = createReconnectTracker();
+
+    const handleIncoming = (event: MessageEvent<string>, fallbackType?: FleetStreamEventType) => {
+      setStatus("connected");
+      const parsed = parseFleetEvent(event.data, fallbackType);
+      const timestamp = parsed?.timestamp ?? new Date().toISOString();
+      setLastEventAt(timestamp);
+
+      if (!parsed || parsed.type === "heartbeat") {
+        return;
+      }
+
+      setLastEvent(parsed);
+      setRevision((prev) => prev + 1);
+    };
+
+    const handleOpen = () => {
+      setStatus("connected");
+      if (reconnects.open()) {
+        setLastEvent(createReloadEvent());
+        setRevision((prev) => prev + 1);
+      }
+    };
+
+    const handleError = () => {
+      reconnects.error();
+      if (source.readyState === EventSource.CLOSED) {
+        setStatus("error");
+      } else {
+        setStatus("reconnecting");
+      }
+    };
+
+    const handleDefaultMessage = (event: MessageEvent<string>) => {
+      handleIncoming(event);
+    };
+
+    source.addEventListener("open", handleOpen);
+    source.addEventListener("error", handleError);
+    source.addEventListener("message", handleDefaultMessage);
+
+    const typedHandlers = STREAM_EVENT_TYPES.map((eventType) => {
+      const listener = (event: Event) => {
+        handleIncoming(event as MessageEvent<string>, eventType);
+      };
+      source.addEventListener(eventType, listener);
+      return { eventType, listener };
+    });
+
+    return () => {
+      source.removeEventListener("open", handleOpen);
+      source.removeEventListener("error", handleError);
+      source.removeEventListener("message", handleDefaultMessage);
+      for (const { eventType, listener } of typedHandlers) {
+        source.removeEventListener(eventType, listener);
+      }
+      source.close();
+    };
+  }, [streamUrl]);
+
+  return (
+    <FleetEventsContext.Provider value={{ status, revision, lastEventAt, lastEvent }}>
+      {children}
+    </FleetEventsContext.Provider>
+  );
+}
+
+export function useFleetEvents(): FleetEventsContextValue {
+  return useContext(FleetEventsContext);
+}

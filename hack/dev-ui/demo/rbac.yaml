@@ -1,0 +1,28 @@
+# Access policy for `make demo-ui`. The empty default role grants nothing by
+# default, so alice only gets what role:team-a allows.
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: hibernator-rbac-cm
+  namespace: hibernator-system
+data:
+  policy.default: ""
+  policy.csv: |
+    p, role:readonly, plans, get, */*, allow
+    p, role:readonly, exceptions, get, */*, allow
+    p, role:readonly, connectors, get, */*, allow
+    p, role:readonly, logs, get, */*, allow
+    p, role:readonly, timeline, get, */*, allow
+    p, role:readonly, statusboard, get, */*, allow
+    p, role:admin, *, *, */*, allow
+
+    p, role:team-a, plans, *, team-a/*, allow
+    p, role:team-a, exceptions, *, team-a/*, allow
+    p, role:team-a, connectors, get, */*, allow
+    p, role:team-a, logs, get, team-a/*, allow
+    p, role:team-a, timeline, get, team-a/*, allow
+    p, role:team-a, statusboard, get, team-a/*, allow
+
+    g, github:demo-admin, role:admin
+    g, github:alice, role:team-a

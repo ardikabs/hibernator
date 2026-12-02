@@ -1,0 +1,12 @@
+node_modules/
+.next/
+out/
+coverage/
+next-env.d.ts
+*.tsbuildinfo
+.env*.local
+
+# src/lib holds app source (auth, BFF proxy, API client); re-include it in case
+# a global excludesFile ignores lib/ directories.
+!src/lib/
+.api-token

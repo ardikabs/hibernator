@@ -1,6 +1,9 @@
 package wellknown
 
 const (
+	// AnnotationKeyPrefix is the domain prefix shared by every Hibernator annotation key.
+	AnnotationKeyPrefix = "hibernator.ardikabs.com/"
+
 	// AnnotationPlan is the annotation for plan name.
 	// NOTE: Same key as LabelPlan — intentional. Both carry the plan name on
 	// the same object (labels for selectors, annotations for metadata).

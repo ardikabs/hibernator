@@ -12,6 +12,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/ardikabs/hibernator/internal/wellknown"
 )
 
 func TestRunInitCreatesEntry(t *testing.T) {
@@ -24,6 +26,8 @@ func TestRunInitCreatesEntry(t *testing.T) {
 	var cm corev1.ConfigMap
 	require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: "test-ns", Name: "hibernator-restore-p"}, &cm))
 	require.Contains(t, cm.Data, "db.json")
+	require.Equal(t, "p", cm.Labels[wellknown.LabelPlan])
+	require.Equal(t, wellknown.AppName, cm.Labels[wellknown.LabelPartOf])
 }
 
 func TestRunInitRefusesOverwriteWithoutForce(t *testing.T) {

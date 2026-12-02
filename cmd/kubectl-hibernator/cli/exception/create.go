@@ -286,8 +286,9 @@ func createExceptionForPlan(
 // plan-copied value: the exception's manager is whoever runs this command,
 // not the plan's manager. A nil map is returned when there is no purpose.
 func buildProvenance(purpose, managedBy string, exceptionLabels map[string]string) map[string]string {
+	exceptionLabels[wellknown.LabelPartOf] = wellknown.AppName
 	if managedBy != "" {
-		exceptionLabels[managedByLabelKey] = managedBy
+		exceptionLabels[wellknown.LabelManagedBy] = managedBy
 	}
 	if purpose == "" {
 		return nil

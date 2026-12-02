@@ -203,3 +203,27 @@ jobs:
             COMMIT_HASH=${{ needs.release.outputs.new_release_git_sha_short }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Metadata (UI)
+        if: needs.release.outputs.new_release_published == 'true'
+        id: meta-ui
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}-ui
+          tags: |
+            type=semver,pattern={{version}},value=${{ needs.release.outputs.new_release_version }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ needs.release.outputs.new_release_version }}
+
+      - name: Build UI
+        if: needs.release.outputs.new_release_published == 'true'
+        uses: docker/build-push-action@v5
+        with:
+          context: ui
+          file: ui/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta-ui.outputs.tags }}
+          labels: ${{ steps.meta-ui.outputs.labels }}
+          annotations: ${{ steps.meta-ui.outputs.annotations }}
+          cache-from: type=gha,scope=ui
+          cache-to: type=gha,mode=max,scope=ui

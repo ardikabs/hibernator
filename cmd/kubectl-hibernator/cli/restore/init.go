@@ -21,6 +21,7 @@ import (
 	"github.com/ardikabs/hibernator/cmd/kubectl-hibernator/common"
 	"github.com/ardikabs/hibernator/cmd/kubectl-hibernator/output"
 	"github.com/ardikabs/hibernator/internal/restore"
+	"github.com/ardikabs/hibernator/internal/wellknown"
 )
 
 type initOptions struct {
@@ -112,7 +113,8 @@ func runInit(ctx context.Context, opts *initOptions, planName string) error {
 				Name:      cmName,
 				Namespace: ns,
 				Labels: map[string]string{
-					"hibernator.ardikabs.com/plan": planName,
+					wellknown.LabelPlan:   planName,
+					wellknown.LabelPartOf: wellknown.AppName,
 				},
 			},
 			Data: make(map[string]string),

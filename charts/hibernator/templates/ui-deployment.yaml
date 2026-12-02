@@ -1,0 +1,165 @@
+{{- if .Values.ui.enabled }}
+{{- if lt (int .Values.ui.apiToken.expirationSeconds) 600 }}
+{{- fail "ui.apiToken.expirationSeconds must be at least 600, the minimum Kubernetes accepts for a projected token" }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "hibernator.ui.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "hibernator.labels" . | nindent 4 }}
+    app.kubernetes.io/component: ui
+  {{- with .Values.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  replicas: {{ .Values.ui.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "hibernator.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: ui
+  template:
+    metadata:
+      {{- with .Values.ui.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      labels:
+        {{- include "hibernator.labels" . | nindent 8 }}
+        app.kubernetes.io/component: ui
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      serviceAccountName: {{ include "hibernator.ui.serviceAccountName" . }}
+      # The BFF never talks to the Kubernetes API, so the default token is not mounted. It gets
+      # one projected token instead, issued for hibernator-api only.
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        runAsGroup: 1001
+        fsGroup: 1001
+      containers:
+        - name: ui
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          image: "{{ .Values.ui.image.repository }}:{{ .Values.ui.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.ui.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.ui.port }}
+              protocol: TCP
+          env:
+            - name: PORT
+              value: {{ .Values.ui.port | quote }}
+            - name: HOSTNAME
+              value: "0.0.0.0"
+            - name: HIBERNATOR_API_URL
+              value: {{ .Values.ui.apiUrl | default (printf "http://%s.%s.svc:%v" (include "hibernator.apiServer.fullname" .) .Release.Namespace .Values.apiServer.service.port) | quote }}
+            {{- if .Values.ui.publicUrl }}
+            - name: BFF_PUBLIC_URL
+              value: {{ .Values.ui.publicUrl | quote }}
+            {{- end }}
+            - name: BFF_API_TOKEN_FILE
+              value: /var/run/secrets/hibernator/api/token
+            - name: BFF_SESSION_TTL_SECONDS
+              value: {{ .Values.ui.session.ttlSeconds | quote }}
+            - name: BFF_SESSION_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.ui.session.existingSecret | default (printf "%s-session" (include "hibernator.ui.fullname" .)) }}
+                  key: {{ .Values.ui.session.secretKey }}
+            {{- if .Values.ui.oauth.github.baseUrl }}
+            - name: GITHUB_BASE_URL
+              value: {{ .Values.ui.oauth.github.baseUrl | quote }}
+            {{- end }}
+            {{- if .Values.ui.oauth.github.apiUrl }}
+            - name: GITHUB_API_URL
+              value: {{ .Values.ui.oauth.github.apiUrl | quote }}
+            {{- end }}
+            {{- if .Values.ui.oauth.gitlab.baseUrl }}
+            - name: GITLAB_BASE_URL
+              value: {{ .Values.ui.oauth.gitlab.baseUrl | quote }}
+            {{- end }}
+            {{- if .Values.ui.oauth.existingSecret }}
+            - name: GITHUB_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.ui.oauth.existingSecret }}
+                  key: GITHUB_CLIENT_ID
+                  optional: true
+            - name: GITHUB_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.ui.oauth.existingSecret }}
+                  key: GITHUB_CLIENT_SECRET
+                  optional: true
+            - name: GITLAB_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.ui.oauth.existingSecret }}
+                  key: GITLAB_CLIENT_ID
+                  optional: true
+            - name: GITLAB_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.ui.oauth.existingSecret }}
+                  key: GITLAB_CLIENT_SECRET
+                  optional: true
+            {{- end }}
+            {{- with .Values.ui.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          livenessProbe:
+            httpGet:
+              path: /api/auth/providers
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          readinessProbe:
+            httpGet:
+              path: /api/auth/providers
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.ui.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: next-cache
+              mountPath: /app/.next/cache
+            - name: api-token
+              mountPath: /var/run/secrets/hibernator/api
+              readOnly: true
+      volumes:
+        # Short-lived token for hibernator-api only, rotated by the kubelet. hibernator-api
+        # validates it with a TokenReview, so no signing key is shared with the UI.
+        - name: api-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: {{ .Values.apiServer.auth.audience | quote }}
+                  expirationSeconds: {{ .Values.ui.apiToken.expirationSeconds }}
+                  path: token
+        - name: tmp
+          emptyDir: {}
+        - name: next-cache
+          emptyDir: {}
+      {{- with .Values.ui.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.ui.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.ui.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

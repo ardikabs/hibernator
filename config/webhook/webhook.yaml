@@ -5,6 +5,7 @@ metadata:
   name: hibernator-validating-webhook
   labels:
     app.kubernetes.io/name: hibernator
+    app.kubernetes.io/part-of: hibernator
     app.kubernetes.io/component: webhook
 webhooks:
   - name: validate.hibernator.ardikabs.com
@@ -38,6 +39,7 @@ metadata:
   namespace: hibernator-system
   labels:
     app.kubernetes.io/name: hibernator
+    app.kubernetes.io/part-of: hibernator
     app.kubernetes.io/component: webhook
 spec:
   ports:

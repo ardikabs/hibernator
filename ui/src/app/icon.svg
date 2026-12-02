@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Hibernator Console</title>
+  <defs>
+    <mask id="bite">
+      <rect width="64" height="64" fill="#fff"/>
+      <circle cx="38" cy="26" r="16" fill="#000"/>
+    </mask>
+  </defs>
+  <circle cx="32" cy="32" r="32" fill="#14304f"/>
+  <circle cx="29" cy="35" r="19" fill="#f6d97a" mask="url(#bite)"/>
+  <path d="M47 10l2 5.5 5.5 2-5.5 2-2 5.5-2-5.5-5.5-2 5.5-2z" fill="#f6d97a"/>
+</svg>

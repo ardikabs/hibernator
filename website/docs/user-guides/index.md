@@ -37,5 +37,6 @@ Step-by-step guides for common Hibernator operations.
 
 | Guide | Description |
 |-------|-------------|
+| [Web UI](web-ui.md) | Browse and manage plans in a browser: sign-in, access control and live updates |
 | [CLI Reference](cli.md) | Install and use the `kubectl-hibernator` plugin |
 | [Troubleshooting](troubleshooting.md) | Diagnose common issues |

@@ -1,0 +1,33 @@
+{
+  "name": "hibernator-ui",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "generate:api": "openapi-typescript ../api/openapi/v1/openapi.yaml -o src/lib/api/schema.d.ts"
+  },
+  "dependencies": {
+    "jose": "^6.0.10",
+    "next": "^15.3.2",
+    "openapi-fetch": "^0.13.6",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@eslint/eslintrc": "^3.3.0",
+    "@types/node": "^26.6.11",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "eslint": "^9.22.0",
+    "eslint-config-next": "^15.3.2",
+    "openapi-typescript": "^7.6.1",
+    "typescript": "^5.8.0",
+    "vitest": "^3.1.0"
+  }
+}

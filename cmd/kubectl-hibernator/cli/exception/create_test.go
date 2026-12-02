@@ -180,7 +180,10 @@ func TestRunCreatePersistsExactPlanWithUTCValidity(t *testing.T) {
 	assert.LessOrEqual(t, len(got.Name), 63)
 	assert.True(t, strings.HasSuffix(got.Name, "-a1b2c3d4"))
 	assert.Equal(t, "team-a", got.Namespace)
-	assert.Equal(t, map[string]string{wellknown.LabelPlan: "payments"}, got.Labels)
+	assert.Equal(t, map[string]string{
+		wellknown.LabelPlan:   "payments",
+		wellknown.LabelPartOf: wellknown.AppName,
+	}, got.Labels)
 	assert.Equal(t, hibernatorv1alpha1.PlanReference{Name: "payments"}, got.Spec.PlanRef)
 	assert.Equal(t, hibernatorv1alpha1.ExceptionSuspend, got.Spec.Type)
 	wantFrom := time.Date(2026, time.October, 2, 1, 0, 0, 0, time.UTC)
@@ -229,11 +232,11 @@ func TestRunCreatePersistsOneExceptionPerMatchExpressionPlan(t *testing.T) {
 	})
 	assert.Equal(t, "api-prod", exceptions.Items[0].Spec.PlanRef.Name)
 	assert.Equal(t, map[string]string{
-		"env": "prod", "tier": "api", "region": "apac", wellknown.LabelPlan: "api-prod",
+		"env": "prod", "tier": "api", "region": "apac", wellknown.LabelPlan: "api-prod", wellknown.LabelPartOf: wellknown.AppName,
 	}, exceptions.Items[0].Labels)
 	assert.Equal(t, "worker-prod", exceptions.Items[1].Spec.PlanRef.Name)
 	assert.Equal(t, map[string]string{
-		"env": "prod", "tier": "worker", "region": "emea", wellknown.LabelPlan: "worker-prod",
+		"env": "prod", "tier": "worker", "region": "emea", wellknown.LabelPlan: "worker-prod", wellknown.LabelPartOf: wellknown.AppName,
 	}, exceptions.Items[1].Labels)
 	for _, exception := range exceptions.Items {
 		assert.Equal(t, "team-a", exception.Namespace)
@@ -576,7 +579,8 @@ func TestRunCreatePersistsPurposeAndManagedBy(t *testing.T) {
 	got := &hibernatorv1alpha1.ScheduleException{}
 	require.NoError(t, c.Get(context.Background(), client.ObjectKey{Namespace: "team-a", Name: "maintenance-a1b2c3d4"}, got))
 	assert.Equal(t, "Ramadan support", got.Annotations[wellknown.AnnotationPurpose])
-	assert.Equal(t, "gitops", got.Labels[managedByLabelKey])
+	assert.Equal(t, "gitops", got.Labels[wellknown.LabelManagedBy])
+	assert.Equal(t, wellknown.AppName, got.Labels[wellknown.LabelPartOf])
 }
 
 func TestRunCreateOmitsEmptyPurposeAndManagedBy(t *testing.T) {
@@ -597,8 +601,9 @@ func TestRunCreateOmitsEmptyPurposeAndManagedBy(t *testing.T) {
 	got := &hibernatorv1alpha1.ScheduleException{}
 	require.NoError(t, c.Get(context.Background(), client.ObjectKey{Namespace: "team-a", Name: "maintenance-a1b2c3d4"}, got))
 	assert.NotContains(t, got.Annotations, wellknown.AnnotationPurpose)
-	assert.NotContains(t, got.Labels, managedByLabelKey)
+	assert.NotContains(t, got.Labels, wellknown.LabelManagedBy)
 	assert.Equal(t, "plan-a", got.Labels[wellknown.LabelPlan])
+	assert.Equal(t, wellknown.AppName, got.Labels[wellknown.LabelPartOf])
 }
 
 func TestRunCreateManagedByOverwritesPlanCopiedValue(t *testing.T) {
@@ -617,9 +622,10 @@ func TestRunCreateManagedByOverwritesPlanCopiedValue(t *testing.T) {
 
 	got := &hibernatorv1alpha1.ScheduleException{}
 	require.NoError(t, c.Get(context.Background(), client.ObjectKey{Namespace: "team-a", Name: "maintenance-a1b2c3d4"}, got))
-	assert.Equal(t, "hibernator-cli", got.Labels[managedByLabelKey])
+	assert.Equal(t, "hibernator-cli", got.Labels[wellknown.LabelManagedBy])
 	assert.Equal(t, "prod", got.Labels["env"])
 	assert.Equal(t, "plan-a", got.Labels[wellknown.LabelPlan])
+	assert.Equal(t, wellknown.AppName, got.Labels[wellknown.LabelPartOf])
 }
 
 func TestRunCreateRejectsInvalidManagedByBeforeClient(t *testing.T) {

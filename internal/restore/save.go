@@ -55,7 +55,8 @@ func (m *Manager) Save(ctx context.Context, namespace, planName, targetName stri
 					Name:      cmName,
 					Namespace: namespace,
 					Labels: map[string]string{
-						wellknown.LabelPlan: planName,
+						wellknown.LabelPlan:   planName,
+						wellknown.LabelPartOf: wellknown.AppName,
 					},
 				},
 				Data: make(map[string]string),

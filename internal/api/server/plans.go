@@ -1,0 +1,274 @@
+/*
+Copyright 2026 Ardika Saputro.
+Licensed under the Apache License, Version 2.0.
+*/
+
+package server
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"net/http"
+	"sort"
+	"strings"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	hibernatorv1alpha1 "github.com/ardikabs/hibernator/api/v1alpha1"
+	"github.com/ardikabs/hibernator/internal/api/auth"
+	"github.com/ardikabs/hibernator/internal/api/ownership"
+	"github.com/ardikabs/hibernator/internal/api/readiness"
+	v1 "github.com/ardikabs/hibernator/internal/api/v1"
+	"github.com/ardikabs/hibernator/internal/restore"
+	"github.com/ardikabs/hibernator/internal/wellknown"
+)
+
+// ListPlans lists HibernatePlans visible to the authenticated user.
+func (s *Server) ListPlans(w http.ResponseWriter, r *http.Request, params v1.ListPlansParams) {
+	principal, ok := auth.PrincipalFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "missing authenticated principal", nil)
+		return
+	}
+
+	var listOpts []client.ListOption
+	if params.Namespace != nil && strings.TrimSpace(*params.Namespace) != "" {
+		listOpts = append(listOpts, client.InNamespace(strings.TrimSpace(*params.Namespace)))
+	}
+
+	var planList hibernatorv1alpha1.HibernatePlanList
+	if err := s.client.List(r.Context(), &planList, listOpts...); err != nil {
+		writeError(w, http.StatusInternalServerError, "list_failed", err.Error(), nil)
+		return
+	}
+
+	authorized := auth.FilterAuthorized(s.enforcer, principal, auth.ResourcePlans, auth.ActionGet, planList.Items, func(p hibernatorv1alpha1.HibernatePlan) string {
+		return p.Namespace + "/" + p.Name
+	})
+
+	sort.Slice(authorized, func(i, j int) bool {
+		if authorized[i].Namespace == authorized[j].Namespace {
+			return authorized[i].Name < authorized[j].Name
+		}
+		return authorized[i].Namespace < authorized[j].Namespace
+	})
+
+	items := make([]v1.HibernatePlan, 0, len(authorized))
+	for i := range authorized {
+		p := &authorized[i]
+		cm := s.loadRestoreConfigMap(r.Context(), p.Namespace, p.Name)
+		rd := readiness.Summarize(p, cm)
+		items = append(items, toV1Plan(p, rd))
+	}
+
+	writeJSON(w, http.StatusOK, v1.PlanListResponse{Items: items})
+}
+
+// GetPlan fetches a single HibernatePlan with wakeup readiness and ownership info.
+func (s *Server) GetPlan(w http.ResponseWriter, r *http.Request, namespace string, name string) {
+	var plan hibernatorv1alpha1.HibernatePlan
+	if err := s.client.Get(r.Context(), types.NamespacedName{Namespace: namespace, Name: name}, &plan); err != nil {
+		if apierrors.IsNotFound(err) {
+			writeError(w, http.StatusNotFound, "not_found", fmt.Sprintf("HibernatePlan %s/%s not found", namespace, name), nil)
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "get_failed", err.Error(), nil)
+		return
+	}
+
+	cm := s.loadRestoreConfigMap(r.Context(), plan.Namespace, plan.Name)
+	rd := readiness.Summarize(&plan, cm)
+	writeJSON(w, http.StatusOK, toV1Plan(&plan, rd))
+}
+
+// CreatePlan creates a HibernatePlan stamped with managed-by=hibernator and part-of=hibernator (D11).
+func (s *Server) CreatePlan(w http.ResponseWriter, r *http.Request) {
+	principal, ok := auth.PrincipalFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "missing authenticated principal", nil)
+		return
+	}
+
+	var req v1.CreatePlanRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+
+	ns := strings.TrimSpace(req.Metadata.Namespace)
+	name := strings.TrimSpace(req.Metadata.Name)
+	if ns == "" || name == "" {
+		writeError(w, http.StatusBadRequest, "bad_request", "metadata.namespace and metadata.name are required", nil)
+		return
+	}
+
+	if !s.enforcer.Enforce(principal, auth.ResourcePlans, auth.ActionCreate, ns+"/"+name) {
+		writeError(w, http.StatusForbidden, "forbidden", "insufficient permissions", nil)
+		return
+	}
+
+	spec, err := fromV1PlanSpec(req.Spec)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error(), nil)
+		return
+	}
+
+	if err := validateProtectedMetadata(req.Metadata.Labels, req.Metadata.Annotations, nil, nil); err != nil {
+		writeError(w, http.StatusBadRequest, "protected_metadata", err.Error(), nil)
+		return
+	}
+
+	labels := maps.Clone(req.Metadata.Labels)
+	if labels == nil {
+		labels = make(map[string]string)
+	}
+	labels[wellknown.LabelManagedBy] = wellknown.AppName
+	labels[wellknown.LabelPartOf] = wellknown.AppName
+
+	plan := &hibernatorv1alpha1.HibernatePlan{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        name,
+			Namespace:   ns,
+			Labels:      labels,
+			Annotations: createAnnotations(req.Metadata.Annotations),
+		},
+		Spec: spec,
+	}
+
+	if err := s.client.Create(r.Context(), plan); err != nil {
+		if apierrors.IsAlreadyExists(err) {
+			writeError(w, http.StatusConflict, "already_exists", err.Error(), nil)
+			return
+		}
+		if apierrors.IsInvalid(err) || apierrors.IsBadRequest(err) {
+			writeError(w, http.StatusBadRequest, "validation_failed", err.Error(), nil)
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "create_failed", err.Error(), nil)
+		return
+	}
+
+	_ = s.cache.BumpEpoch(r.Context())
+	rd := readiness.Summarize(plan, nil)
+	writeJSON(w, http.StatusCreated, toV1Plan(plan, rd))
+}
+
+// UpdatePlan updates an editable HibernatePlan, returning 409 Conflict for GitOps-managed objects (D10).
+func (s *Server) UpdatePlan(w http.ResponseWriter, r *http.Request, namespace string, name string) {
+	var existing hibernatorv1alpha1.HibernatePlan
+	if err := s.client.Get(r.Context(), types.NamespacedName{Namespace: namespace, Name: name}, &existing); err != nil {
+		if apierrors.IsNotFound(err) {
+			writeError(w, http.StatusNotFound, "not_found", fmt.Sprintf("HibernatePlan %s/%s not found", namespace, name), nil)
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "get_failed", err.Error(), nil)
+		return
+	}
+
+	info := ownership.Classify(&existing)
+	if !info.Editable {
+		writeError(w, http.StatusConflict, "gitops_managed", info.Reason, toV1OwnershipPtr(info))
+		return
+	}
+
+	var req v1.UpdatePlanRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+
+	rv, labels, annotations := updateMetadataFields(req.Metadata)
+	if rv != "" && rv != existing.ResourceVersion {
+		writeError(w, http.StatusConflict, "conflict", fmt.Sprintf("HibernatePlan %s/%s was modified (resourceVersion %s, now %s); reload and retry", namespace, name, rv, existing.ResourceVersion), nil)
+		return
+	}
+	if err := validateProtectedMetadata(labels, annotations, existing.Labels, existing.Annotations); err != nil {
+		writeError(w, http.StatusBadRequest, "protected_metadata", err.Error(), nil)
+		return
+	}
+
+	spec, err := fromV1PlanSpec(req.Spec)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error(), nil)
+		return
+	}
+
+	// The copy keeps the read object's resourceVersion, and Update sends it, so
+	// the API server rejects the write atomically if the object changed since our
+	// read. The guard above already ensured a client rv equals that version.
+	updated := existing.DeepCopy()
+	updated.Spec = spec
+	updated.Labels = mergeMetadata(updated.Labels, labels, isReservedLabel)
+	updated.Annotations = mergeMetadata(updated.Annotations, annotations, isReservedAnnotation)
+
+	if err := s.client.Update(r.Context(), updated); err != nil {
+		if apierrors.IsConflict(err) {
+			writeError(w, http.StatusConflict, "conflict", err.Error(), nil)
+			return
+		}
+		if apierrors.IsInvalid(err) || apierrors.IsBadRequest(err) {
+			writeError(w, http.StatusBadRequest, "validation_failed", err.Error(), nil)
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "update_failed", err.Error(), nil)
+		return
+	}
+
+	_ = s.cache.BumpEpoch(r.Context())
+	cm := s.loadRestoreConfigMap(r.Context(), updated.Namespace, updated.Name)
+	rd := readiness.Summarize(updated, cm)
+	writeJSON(w, http.StatusOK, toV1Plan(updated, rd))
+}
+
+// DeletePlan deletes an editable HibernatePlan, returning 409 Conflict for GitOps-managed objects (D10).
+func (s *Server) DeletePlan(w http.ResponseWriter, r *http.Request, namespace string, name string) {
+	var existing hibernatorv1alpha1.HibernatePlan
+	if err := s.client.Get(r.Context(), types.NamespacedName{Namespace: namespace, Name: name}, &existing); err != nil {
+		if apierrors.IsNotFound(err) {
+			writeError(w, http.StatusNotFound, "not_found", fmt.Sprintf("HibernatePlan %s/%s not found", namespace, name), nil)
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "get_failed", err.Error(), nil)
+		return
+	}
+
+	info := ownership.Classify(&existing)
+	if !info.Editable {
+		writeError(w, http.StatusConflict, "gitops_managed", info.Reason, toV1OwnershipPtr(info))
+		return
+	}
+
+	// The read above may come from a lagging cache. Preconditions make the API
+	// server refuse the delete if the object changed since (e.g. GitOps adopted it).
+	preconditions := client.Preconditions{UID: &existing.UID, ResourceVersion: &existing.ResourceVersion}
+	if err := s.client.Delete(r.Context(), &existing, preconditions); err != nil {
+		if apierrors.IsConflict(err) {
+			writeError(w, http.StatusConflict, "conflict", fmt.Sprintf("HibernatePlan %s/%s changed since it was read; reload and retry: %v", namespace, name, err), nil)
+			return
+		}
+		if apierrors.IsNotFound(err) {
+			writeError(w, http.StatusNotFound, "not_found", fmt.Sprintf("HibernatePlan %s/%s not found", namespace, name), nil)
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "delete_failed", err.Error(), nil)
+		return
+	}
+
+	_ = s.cache.BumpEpoch(r.Context())
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) loadRestoreConfigMap(ctx context.Context, namespace, planName string) *corev1.ConfigMap {
+	var cm corev1.ConfigMap
+	err := s.client.Get(ctx, types.NamespacedName{
+		Namespace: namespace,
+		Name:      restore.GetRestoreConfigMap(planName),
+	}, &cm)
+	if err != nil {
+		return nil
+	}
+	return &cm
+}

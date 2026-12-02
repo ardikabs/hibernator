@@ -17,6 +17,7 @@ on:
       - pkg/**
       - test/**
       - config/**
+      - ui/**
       - Dockerfile
       - Makefile
       - go.mod
@@ -37,6 +38,77 @@ jobs:
         uses: golangci/golangci-lint-action@v9
         with:
           version: v2.13.2
+
+  # The OpenAPI contract is the source of both the Go server types and the UI
+  # client types; a change to one without regenerating the other drifts silently.
+  generated:
+    name: Generated Code
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+          cache: true
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Generate Go server types
+        run: make generate-openapi
+
+      - name: Generate UI client types
+        working-directory: ui
+        run: |
+          npm ci
+          npm run generate:api
+
+      - name: Verify generated code is committed
+        run: |
+          if ! git diff --exit-code -- internal/api/v1 ui/src/lib/api; then
+            echo "::error::Generated OpenAPI code is stale. Run 'make generate-openapi' and 'cd ui && npm run generate:api', then commit the result."
+            exit 1
+          fi
+
+  ui:
+    name: Web UI
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ui
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Build
+        run: npm run build
+
+      # The image is only built and pushed from main, so a broken Dockerfile or
+      # build context would otherwise first show up in the release run.
+      - name: Build image (no push)
+        working-directory: .
+        run: docker build -f ui/Dockerfile ui
 
   test-coverage:
     name: Coverage Tests

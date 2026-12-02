@@ -13,6 +13,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	"github.com/ardikabs/hibernator/internal/streaming/auth"
+	"github.com/ardikabs/hibernator/internal/streaming/pubsub"
 	"github.com/ardikabs/hibernator/internal/streaming/server"
 )
 
@@ -23,6 +24,7 @@ type Options struct {
 	Clock                         clock.Clock
 	RunnerServiceAccount          string
 	RunnerServiceAccountNamespace string
+	Publisher                     pubsub.Publisher
 }
 
 // SetupStreamingServerWithManager sets up the streaming servers to the controller manager
@@ -40,7 +42,11 @@ func SetupStreamingServerWithManager(mgr ctrl.Manager, opts Options) error {
 
 	// Create shared execution service
 	// Runners persist restore data directly to ConfigMap - controller only orchestrates
-	execService := server.NewExecutionServiceServer(mgr.GetClient(), eventRecorder, opts.Clock)
+	var serviceOpts []server.ExecutionServiceOption
+	if opts.Publisher != nil {
+		serviceOpts = append(serviceOpts, server.WithPublisher(opts.Publisher))
+	}
+	execService := server.NewExecutionServiceServer(mgr.GetClient(), eventRecorder, opts.Clock, serviceOpts...)
 
 	// Create token validator with expected runner service account and namespace
 	// This validator is shared across all streaming servers

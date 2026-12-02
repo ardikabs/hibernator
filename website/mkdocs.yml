@@ -93,6 +93,7 @@ nav:
         - EKS Executor: user-guides/eks-executor.md
         - RDS Executor: user-guides/rds-executor.md
         - NoOp Executor: user-guides/noop-executor.md
+      - Web UI: user-guides/web-ui.md
       - CLI: user-guides/cli.md
       - Troubleshooting: user-guides/troubleshooting.md
   - Scenarios:
@@ -118,6 +119,7 @@ nav:
       - API Reference: reference/api.md
       - Executor Parameters: reference/executor-parameters.md
       - Notification Sinks: reference/notification-sinks.md
+      - REST API: reference/rest-api.md
       - Metrics: reference/metrics.md
   - Roadmap: roadmap.md
   - Changelog: changelog.md

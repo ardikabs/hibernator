@@ -70,11 +70,15 @@ func BuildProbeJob(cfg JobConfig, owner metav1.OwnerReference, kind, namespace, 
 		wellknown.AnnotationConnectorSecretVersion: secretVersion,
 	}
 
+	jobLabels := probeLabels(kind, namespace, name)
+	jobLabels[wellknown.LabelPartOf] = wellknown.AppName
+	podLabels := maps.Clone(jobLabels)
+
 	return &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
 			GenerateName:    probeJobGenerateName,
 			Namespace:       namespace,
-			Labels:          probeLabels(kind, namespace, name),
+			Labels:          jobLabels,
 			Annotations:     annotations,
 			OwnerReferences: []metav1.OwnerReference{owner},
 		},
@@ -84,7 +88,7 @@ func BuildProbeJob(cfg JobConfig, owner metav1.OwnerReference, kind, namespace, 
 			ActiveDeadlineSeconds:   &deadline,
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{
-					Labels:      probeLabels(kind, namespace, name),
+					Labels:      podLabels,
 					Annotations: maps.Clone(annotations),
 				},
 				Spec: corev1.PodSpec{

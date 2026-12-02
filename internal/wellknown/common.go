@@ -1,6 +1,9 @@
 package wellknown
 
 const (
+	// AppName is the canonical Hibernator application identifier for standard labels.
+	AppName = "hibernator"
+
 	// PlanFinalizerName is the finalizer for HibernatePlan resources.
 	PlanFinalizerName = "hibernator.ardikabs.com/finalizer"
 

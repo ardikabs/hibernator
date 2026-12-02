@@ -1,0 +1,145 @@
+# Demo data for `make demo-ui`: a few plans across namespaces, one noop connector
+# and an active exception. The script fills in the __VALID_*__ dates at run time.
+# Whether a plan shows Active or Hibernating depends on the current time in its zone;
+# a plan inside its window stays Hibernating because the demo cluster runs no Jobs.
+---
+apiVersion: v1
+kind: Namespace
+metadata: {name: hibernator-system}
+---
+apiVersion: v1
+kind: Namespace
+metadata: {name: team-a}
+---
+apiVersion: v1
+kind: Namespace
+metadata: {name: team-b}
+---
+apiVersion: v1
+kind: Namespace
+metadata: {name: dev-payments}
+---
+apiVersion: hibernator.ardikabs.com/v1alpha1
+kind: CloudProvider
+metadata: {name: noop-aws, namespace: hibernator-system}
+spec:
+  type: aws
+  aws:
+    accountId: "000000000000"
+    region: us-east-1
+    auth:
+      serviceAccount: {}
+---
+apiVersion: hibernator.ardikabs.com/v1alpha1
+kind: HibernatePlan
+metadata:
+  name: nightly-shutdown
+  namespace: team-a
+  labels: {hibernator.ardikabs.com/team: platform, env: staging, app.kubernetes.io/managed-by: hibernator}
+spec:
+  schedule:
+    timezone: Asia/Jakarta
+    offHours:
+      - {start: "20:00", end: "06:00", daysOfWeek: [MON, TUE, WED, THU, FRI]}
+  execution:
+    strategy: {type: Sequential}
+  behavior: {mode: Strict}
+  targets:
+    - name: api-workloads
+      type: noop
+      connectorRef: {kind: CloudProvider, name: noop-aws, namespace: hibernator-system}
+      parameters: {randomDelaySeconds: 2, failureMode: none}
+    - name: reporting-db
+      type: noop
+      connectorRef: {kind: CloudProvider, name: noop-aws, namespace: hibernator-system}
+      parameters: {randomDelaySeconds: 3, failureMode: none}
+---
+apiVersion: hibernator.ardikabs.com/v1alpha1
+kind: HibernatePlan
+metadata:
+  name: weekend-sleep
+  namespace: team-a
+  labels: {hibernator.ardikabs.com/team: platform, env: dev}
+spec:
+  schedule:
+    timezone: Europe/Berlin
+    offHours:
+      - {start: "19:00", end: "07:00", daysOfWeek: [MON, TUE, WED, THU, FRI]}
+      - {start: "00:00", end: "23:59", daysOfWeek: [SAT, SUN]}
+  execution:
+    strategy: {type: Parallel, maxConcurrency: 2}
+  targets:
+    - name: build-agents
+      type: noop
+      connectorRef: {kind: CloudProvider, name: noop-aws, namespace: hibernator-system}
+      parameters: {randomDelaySeconds: 1, failureMode: none}
+    - name: preview-envs
+      type: noop
+      connectorRef: {kind: CloudProvider, name: noop-aws, namespace: hibernator-system}
+      parameters: {randomDelaySeconds: 1, failureMode: none}
+---
+apiVersion: hibernator.ardikabs.com/v1alpha1
+kind: HibernatePlan
+metadata:
+  name: data-pipeline
+  namespace: team-b
+  labels: {team: data, environment: staging}
+spec:
+  schedule:
+    timezone: America/New_York
+    offHours:
+      - {start: "22:00", end: "05:00", daysOfWeek: [MON, TUE, WED, THU, FRI]}
+  execution:
+    strategy:
+      type: DAG
+      dependencies:
+        - {from: ingest, to: warehouse}
+        - {from: warehouse, to: dashboards}
+  targets:
+    - name: ingest
+      type: noop
+      connectorRef: {kind: CloudProvider, name: noop-aws, namespace: hibernator-system}
+      parameters: {randomDelaySeconds: 1, failureMode: none}
+    - name: warehouse
+      type: noop
+      connectorRef: {kind: CloudProvider, name: noop-aws, namespace: hibernator-system}
+      parameters: {randomDelaySeconds: 2, failureMode: none}
+    - name: dashboards
+      type: noop
+      connectorRef: {kind: CloudProvider, name: noop-aws, namespace: hibernator-system}
+      parameters: {randomDelaySeconds: 1, failureMode: none}
+---
+apiVersion: hibernator.ardikabs.com/v1alpha1
+kind: HibernatePlan
+metadata:
+  name: payments-sandbox
+  namespace: dev-payments
+  labels:
+    hibernator.ardikabs.com/team: payments
+    env: dev
+    argocd.argoproj.io/instance: payments
+spec:
+  schedule:
+    timezone: UTC
+    offHours:
+      - {start: "18:00", end: "08:00", daysOfWeek: [MON, TUE, WED, THU, FRI]}
+  execution:
+    strategy: {type: Sequential}
+  targets:
+    - name: sandbox
+      type: noop
+      connectorRef: {kind: CloudProvider, name: noop-aws, namespace: hibernator-system}
+      parameters: {randomDelaySeconds: 1, failureMode: none}
+---
+apiVersion: hibernator.ardikabs.com/v1alpha1
+kind: ScheduleException
+metadata:
+  name: release-week-extend
+  namespace: team-a
+spec:
+  planRef: {name: nightly-shutdown}
+  type: extend
+  validFrom: "__VALID_FROM__"
+  validUntil: "__VALID_UNTIL__"
+  windows:
+    - {start: "06:00", end: "09:00", daysOfWeek: [MON, TUE, WED, THU, FRI]}

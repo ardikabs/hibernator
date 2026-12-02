@@ -85,6 +85,30 @@ func TestManager_MarkTargetRestored(t *testing.T) {
 	}
 }
 
+func TestManager_PrepareRestorePoint_Labels(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = corev1.AddToScheme(scheme)
+
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+	mgr := NewManager(fakeClient, logr.Discard())
+
+	ctx := context.Background()
+	if err := mgr.PrepareRestorePoint(ctx, "test-ns", "test-plan"); err != nil {
+		t.Fatalf("PrepareRestorePoint() error = %v", err)
+	}
+
+	var cm corev1.ConfigMap
+	if err := fakeClient.Get(ctx, types.NamespacedName{Namespace: "test-ns", Name: configMapName("test-plan")}, &cm); err != nil {
+		t.Fatalf("Get ConfigMap error = %v", err)
+	}
+	if cm.Labels[wellknown.LabelPlan] != "test-plan" {
+		t.Errorf("LabelPlan = %q, want %q", cm.Labels[wellknown.LabelPlan], "test-plan")
+	}
+	if cm.Labels[wellknown.LabelPartOf] != wellknown.AppName {
+		t.Errorf("LabelPartOf = %q, want %q", cm.Labels[wellknown.LabelPartOf], wellknown.AppName)
+	}
+}
+
 func TestManager_MarkTargetRestored_NoConfigMap(t *testing.T) {
 	scheme := runtime.NewScheme()
 	_ = corev1.AddToScheme(scheme)

@@ -20,6 +20,7 @@ import (
 
 	hibernatorv1alpha1 "github.com/ardikabs/hibernator/api/v1alpha1"
 	"github.com/ardikabs/hibernator/internal/jobresources"
+	"github.com/ardikabs/hibernator/internal/wellknown"
 )
 
 // ---------------------------------------------------------------------------
@@ -61,6 +62,8 @@ func TestCreateRunnerJobResources(t *testing.T) {
 	var jobs batchv1.JobList
 	require.NoError(t, c.List(context.Background(), &jobs, client.InNamespace(plan.Namespace)))
 	require.Len(t, jobs.Items, 1)
+	assert.Equal(t, wellknown.AppName, jobs.Items[0].Labels[wellknown.LabelPartOf])
+	assert.Equal(t, wellknown.AppName, jobs.Items[0].Spec.Template.Labels[wellknown.LabelPartOf])
 	require.Len(t, jobs.Items[0].Spec.Template.Spec.Containers, 1)
 	resources := jobs.Items[0].Spec.Template.Spec.Containers[0].Resources
 	assert.Equal(t, "50m", resources.Requests.Cpu().String())

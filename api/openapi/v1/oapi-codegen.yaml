@@ -1,0 +1,11 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/oapi-codegen/oapi-codegen/HEAD/configuration-schema.json
+package: v1
+output: internal/api/v1/gen.go
+generate:
+  models: true
+  std-http-server: true
+compatibility:
+  always-prefix-enum-values: true
+output-options:
+  skip-prune: true
+  prefer-skip-optional-pointer-on-container-types: true

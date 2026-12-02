@@ -7,20 +7,24 @@ package server
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/clock"
 	clocktesting "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	streamingv1alpha1 "github.com/ardikabs/hibernator/api/streaming/v1alpha1"
 	hibernatorv1alpha1 "github.com/ardikabs/hibernator/api/v1alpha1"
+	"github.com/ardikabs/hibernator/internal/streaming/pubsub"
 	"github.com/ardikabs/hibernator/internal/wellknown"
 )
 
@@ -677,4 +681,317 @@ func TestStartCleanupRoutine(t *testing.T) {
 	_, metaExists := server.metadataCache[staleExecID]
 	server.metadataCacheMu.RUnlock()
 	assert.False(t, metaExists, "expected metadata to be cleaned up")
+}
+
+type publishedRecord struct {
+	channel string
+	event   pubsub.Event
+}
+
+type mockPublisher struct {
+	mu      sync.Mutex
+	events  []publishedRecord
+	publish func(ctx context.Context, channel string, event pubsub.Event)
+}
+
+func (m *mockPublisher) Publish(ctx context.Context, channel string, event pubsub.Event) {
+	if m.publish != nil {
+		m.publish(ctx, channel, event)
+	}
+	m.mu.Lock()
+	m.events = append(m.events, publishedRecord{channel: channel, event: event})
+	m.mu.Unlock()
+}
+
+func (m *mockPublisher) Close() error { return nil }
+
+func (m *mockPublisher) records() []publishedRecord {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]publishedRecord, len(m.events))
+	copy(out, m.events)
+	return out
+}
+
+func newTestSchemeAndObjects(t *testing.T) (*runtime.Scheme, *batchv1.Job) {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	require.NoError(t, batchv1.AddToScheme(scheme))
+	require.NoError(t, hibernatorv1alpha1.AddToScheme(scheme))
+
+	job := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "hibernate-runner-test-plan-test-target-abcd",
+			Namespace: "default",
+			Labels: map[string]string{
+				wellknown.LabelExecutionID: "test-plan-test-target-1234567890",
+				wellknown.LabelPlan:        "test-plan",
+				wellknown.LabelTarget:      "test-target",
+			},
+		},
+	}
+	return scheme, job
+}
+
+func TestWithPublisher_DefaultsAndNil(t *testing.T) {
+	s1 := NewExecutionServiceServer(nil, nil, clk)
+	assert.IsType(t, pubsub.NoopPublisher{}, s1.publisher)
+
+	s2 := NewExecutionServiceServer(nil, nil, clk, WithPublisher(nil))
+	assert.IsType(t, pubsub.NoopPublisher{}, s2.publisher)
+
+	mockPub := &mockPublisher{}
+	s3 := NewExecutionServiceServer(nil, nil, clk, WithPublisher(mockPub))
+	assert.Same(t, mockPub, s3.publisher)
+}
+
+func TestEmitLog_PublishesEvent(t *testing.T) {
+	scheme, job := newTestSchemeAndObjects(t)
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(job).Build()
+
+	mockPub := &mockPublisher{}
+	fixedNow := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
+	testClk := clocktesting.NewFakeClock(fixedNow)
+
+	svc := NewExecutionServiceServer(fakeClient, nil, testClk, WithPublisher(mockPub))
+
+	parsedTS := time.Date(2026, 11, 30, 9, 59, 0, 0, time.UTC)
+	require.NoError(t, svc.EmitLog(context.Background(), &streamingv1alpha1.LogEntry{
+		ExecutionId: "test-plan-test-target-1234567890",
+		Timestamp:   parsedTS.Format(time.RFC3339),
+		Level:       "INFO",
+		Message:     "stopping rds instance",
+		Fields:      map[string]string{"instance": "db-1"},
+	}))
+
+	// Unparseable timestamp should fall back to s.clock.Now()
+	require.NoError(t, svc.EmitLog(context.Background(), &streamingv1alpha1.LogEntry{
+		ExecutionId: "test-plan-test-target-1234567890",
+		Timestamp:   "not-a-timestamp",
+		Level:       "WARN",
+		Message:     "fallback timestamp",
+	}))
+
+	recs := mockPub.records()
+	require.Len(t, recs, 2)
+
+	expectedCh := pubsub.ChannelForExecution("default", "test-plan", "test-plan-test-target-1234567890")
+	assert.Equal(t, expectedCh, recs[0].channel)
+	assert.Equal(t, pubsub.Event{
+		Type:        pubsub.EventTypeLog,
+		Namespace:   "default",
+		PlanName:    "test-plan",
+		TargetName:  "test-target",
+		ExecutionID: "test-plan-test-target-1234567890",
+		Timestamp:   parsedTS,
+		Level:       "INFO",
+		Message:     "stopping rds instance",
+		Fields:      map[string]string{"instance": "db-1"},
+	}, recs[0].event)
+
+	assert.Equal(t, expectedCh, recs[1].channel)
+	assert.Equal(t, fixedNow, recs[1].event.Timestamp)
+	assert.Equal(t, "WARN", recs[1].event.Level)
+}
+
+func TestEmitLog_SkipsPublishWhenMetadataUnknown(t *testing.T) {
+	mockPub := &mockPublisher{}
+
+	// Case 1: nil k8sClient produces "unknown" metadata
+	svcNilClient := NewExecutionServiceServer(nil, nil, clk, WithPublisher(mockPub))
+	require.NoError(t, svcNilClient.EmitLog(context.Background(), &streamingv1alpha1.LogEntry{
+		ExecutionId: "exec-unknown",
+		Level:       "INFO",
+		Message:     "msg",
+	}))
+
+	// Case 2: Job not found in k8sClient
+	scheme := runtime.NewScheme()
+	require.NoError(t, batchv1.AddToScheme(scheme))
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+	svcMissingJob := NewExecutionServiceServer(fakeClient, nil, clk, WithPublisher(mockPub))
+	require.NoError(t, svcMissingJob.EmitLog(context.Background(), &streamingv1alpha1.LogEntry{
+		ExecutionId: "exec-missing",
+		Level:       "ERROR",
+		Message:     "msg",
+	}))
+
+	assert.Empty(t, mockPub.records(), "should not publish when metadata is unknown or missing")
+}
+
+func TestReportProgress_PublishesEvent(t *testing.T) {
+	scheme, job := newTestSchemeAndObjects(t)
+	plan := &hibernatorv1alpha1.HibernatePlan{
+		ObjectMeta: metav1.ObjectMeta{Name: "test-plan", Namespace: "default"},
+	}
+
+	fixedNow := time.Date(2026, 11, 30, 10, 5, 0, 0, time.UTC)
+	testClk := clocktesting.NewFakeClock(fixedNow)
+
+	t.Run("with plan and recorder", func(t *testing.T) {
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(job, plan).Build()
+		recorder := events.NewFakeRecorder(10)
+		mockPub := &mockPublisher{}
+		svc := NewExecutionServiceServer(fakeClient, recorder, testClk, WithPublisher(mockPub))
+
+		resp, err := svc.ReportProgress(context.Background(), &streamingv1alpha1.ProgressReport{
+			ExecutionId:     "test-plan-test-target-1234567890",
+			Phase:           "Draining",
+			ProgressPercent: 65,
+			Message:         "draining nodes",
+		})
+		require.NoError(t, err)
+		assert.True(t, resp.Acknowledged)
+
+		recs := mockPub.records()
+		require.Len(t, recs, 1)
+		assert.Equal(t, pubsub.ChannelForExecution("default", "test-plan", "test-plan-test-target-1234567890"), recs[0].channel)
+		assert.Equal(t, pubsub.Event{
+			Type:            pubsub.EventTypeProgress,
+			Namespace:       "default",
+			PlanName:        "test-plan",
+			TargetName:      "test-target",
+			ExecutionID:     "test-plan-test-target-1234567890",
+			Timestamp:       fixedNow,
+			Phase:           "Draining",
+			ProgressPercent: 65,
+			Message:         "draining nodes",
+		}, recs[0].event)
+	})
+
+	t.Run("still publishes when HibernatePlan fetch fails", func(t *testing.T) {
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(job).Build()
+		mockPub := &mockPublisher{}
+		svc := NewExecutionServiceServer(fakeClient, nil, testClk, WithPublisher(mockPub))
+
+		resp, err := svc.ReportProgress(context.Background(), &streamingv1alpha1.ProgressReport{
+			ExecutionId:     "test-plan-test-target-1234567890",
+			Phase:           "Running",
+			ProgressPercent: 40,
+			Message:         "working",
+		})
+		require.NoError(t, err)
+		assert.True(t, resp.Acknowledged)
+		require.Len(t, mockPub.records(), 1)
+	})
+
+	t.Run("skips publish when job missing or k8sClient nil", func(t *testing.T) {
+		mockPub := &mockPublisher{}
+		svc := NewExecutionServiceServer(nil, nil, testClk, WithPublisher(mockPub))
+
+		resp, err := svc.ReportProgress(context.Background(), &streamingv1alpha1.ProgressReport{
+			ExecutionId:     "exec-no-meta",
+			Phase:           "Running",
+			ProgressPercent: 10,
+		})
+		require.NoError(t, err)
+		assert.True(t, resp.Acknowledged)
+		assert.Empty(t, mockPub.records())
+	})
+}
+
+func TestReportCompletion_PublishesEventBeforeCleanup(t *testing.T) {
+	scheme, job := newTestSchemeAndObjects(t)
+	plan := &hibernatorv1alpha1.HibernatePlan{
+		ObjectMeta: metav1.ObjectMeta{Name: "test-plan", Namespace: "default"},
+	}
+
+	fixedNow := time.Date(2026, 11, 30, 10, 10, 0, 0, time.UTC)
+	testClk := clocktesting.NewFakeClock(fixedNow)
+
+	tests := []struct {
+		name    string
+		success bool
+		errMsg  string
+	}{
+		{name: "success completion", success: true},
+		{name: "failed completion", success: false, errMsg: "api timeout"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(job, plan).Build()
+			recorder := events.NewFakeRecorder(10)
+
+			var cachePresentAtPublish bool
+			var svc *ExecutionServiceServer
+			mockPub := &mockPublisher{
+				publish: func(_ context.Context, _ string, _ pubsub.Event) {
+					svc.metadataCacheMu.RLock()
+					_, cachePresentAtPublish = svc.metadataCache["test-plan-test-target-1234567890"]
+					svc.metadataCacheMu.RUnlock()
+				},
+			}
+			svc = NewExecutionServiceServer(fakeClient, recorder, testClk, WithPublisher(mockPub))
+
+			resp, err := svc.ReportCompletion(context.Background(), &streamingv1alpha1.CompletionReport{
+				ExecutionId:  "test-plan-test-target-1234567890",
+				Success:      tt.success,
+				ErrorMessage: tt.errMsg,
+			})
+			require.NoError(t, err)
+			assert.True(t, resp.Acknowledged)
+			assert.True(t, cachePresentAtPublish, "completion event must be published before cleanupExecution evicts metadataCache")
+
+			// Verify cleanup ran afterwards
+			svc.metadataCacheMu.RLock()
+			_, exists := svc.metadataCache["test-plan-test-target-1234567890"]
+			svc.metadataCacheMu.RUnlock()
+			assert.False(t, exists, "expected metadataCache to be evicted after ReportCompletion")
+
+			recs := mockPub.records()
+			require.Len(t, recs, 1)
+			assert.Equal(t, pubsub.ChannelForExecution("default", "test-plan", "test-plan-test-target-1234567890"), recs[0].channel)
+			require.NotNil(t, recs[0].event.Success)
+			assert.Equal(t, tt.success, *recs[0].event.Success)
+			assert.Equal(t, tt.errMsg, recs[0].event.Error)
+			assert.Equal(t, pubsub.EventTypeCompletion, recs[0].event.Type)
+			assert.Equal(t, fixedNow, recs[0].event.Timestamp)
+		})
+	}
+
+	t.Run("skips publish when metadata unavailable", func(t *testing.T) {
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+		mockPub := &mockPublisher{}
+		svc := NewExecutionServiceServer(fakeClient, nil, testClk, WithPublisher(mockPub))
+
+		resp, err := svc.ReportCompletion(context.Background(), &streamingv1alpha1.CompletionReport{
+			ExecutionId: "missing-exec",
+			Success:     true,
+		})
+		require.NoError(t, err)
+		assert.True(t, resp.Acknowledged)
+		assert.Empty(t, mockPub.records())
+	})
+}
+
+func TestPublisher_FullDropNeverBreaksRPCs(t *testing.T) {
+	scheme, job := newTestSchemeAndObjects(t)
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(job).Build()
+
+	// Closed ValkeyPublisher (or dropping publisher) must never fail or block RPCs.
+	pub := pubsub.NewValkeyPublisherWithClient(nil, logr.Discard())
+	require.NoError(t, pub.Close())
+
+	svc := NewExecutionServiceServer(fakeClient, nil, clk, WithPublisher(pub))
+
+	require.NoError(t, svc.EmitLog(context.Background(), &streamingv1alpha1.LogEntry{
+		ExecutionId: "test-plan-test-target-1234567890",
+		Level:       "INFO",
+		Message:     "after publisher closed",
+	}))
+	pResp, err := svc.ReportProgress(context.Background(), &streamingv1alpha1.ProgressReport{
+		ExecutionId:     "test-plan-test-target-1234567890",
+		Phase:           "Running",
+		ProgressPercent: 50,
+	})
+	require.NoError(t, err)
+	assert.True(t, pResp.Acknowledged)
+
+	cResp, err := svc.ReportCompletion(context.Background(), &streamingv1alpha1.CompletionReport{
+		ExecutionId: "test-plan-test-target-1234567890",
+		Success:     true,
+	})
+	require.NoError(t, err)
+	assert.True(t, cResp.Acknowledged)
 }

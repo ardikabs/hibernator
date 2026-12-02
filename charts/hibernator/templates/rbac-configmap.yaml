@@ -1,0 +1,18 @@
+{{- if and .Values.apiServer.enabled .Values.apiServer.rbacPolicy.create }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "hibernator.rbacConfigMapName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "hibernator.labels" . | nindent 4 }}
+    app.kubernetes.io/component: apiserver
+  {{- with .Values.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+data:
+  policy.default: {{ .Values.apiServer.rbacPolicy.defaultRole | quote }}
+  policy.csv: |
+    {{- .Values.apiServer.rbacPolicy.policyCSV | trim | nindent 4 }}
+{{- end }}

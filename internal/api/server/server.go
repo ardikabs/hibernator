@@ -1,0 +1,343 @@
+/*
+Copyright 2026 Ardika Saputro.
+Licensed under the Apache License, Version 2.0.
+*/
+
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/go-logr/logr"
+	"k8s.io/utils/clock"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
+
+	"github.com/ardikabs/hibernator/internal/api/auth"
+	v1 "github.com/ardikabs/hibernator/internal/api/v1"
+)
+
+const (
+	defaultBindAddr        = ":8090"
+	defaultShutdownTimeout = 10 * time.Second
+)
+
+// Config configures the hibernator-api HTTP server.
+type Config struct {
+	BindAddr          string
+	Client            client.Client
+	Auth              *auth.Middleware
+	Enforcer          *auth.Enforcer
+	Cache             ViewCache
+	Bus               StreamBus
+	Clock             clock.Clock
+	Logger            logr.Logger
+	KeepAliveInterval time.Duration
+	// ValkeyConfigured reports that an operator asked for Valkey. When Cache and
+	// Bus are nonetheless the in-memory fallbacks (Valkey was unreachable at
+	// startup), healthz must say degraded rather than claim Valkey is disabled.
+	ValkeyConfigured bool
+}
+
+// Server implements v1.ServerInterface and controller-runtime manager.Runnable.
+type Server struct {
+	bindAddr          string
+	client            client.Client
+	auth              *auth.Middleware
+	enforcer          *auth.Enforcer
+	cache             ViewCache
+	bus               StreamBus
+	clock             clock.Clock
+	log               logr.Logger
+	keepAliveInterval time.Duration
+	valkeyConfigured  bool
+	// listening is true only while the HTTP listener is bound and serving.
+	listening atomic.Bool
+	// draining is closed when shutdown begins. SSE streams never end on their
+	// own, so they watch it to let http.Server.Shutdown finish instead of waiting
+	// out its timeout. Ordinary requests keep their own context and finish.
+	draining     chan struct{}
+	drainingOnce sync.Once
+}
+
+var (
+	_ v1.ServerInterface             = (*Server)(nil)
+	_ manager.Runnable               = (*Server)(nil)
+	_ manager.LeaderElectionRunnable = (*Server)(nil)
+)
+
+// New validates cfg and constructs a Server instance.
+func New(cfg Config) (*Server, error) {
+	if cfg.Client == nil {
+		return nil, errors.New("api server requires a non-nil Kubernetes client")
+	}
+	if cfg.Auth == nil {
+		return nil, errors.New("api server requires a non-nil Auth middleware")
+	}
+	if cfg.Enforcer == nil {
+		return nil, errors.New("api server requires a non-nil Casbin Enforcer")
+	}
+
+	bindAddr := cfg.BindAddr
+	if bindAddr == "" {
+		bindAddr = defaultBindAddr
+	}
+	viewCache := cfg.Cache
+	if viewCache == nil {
+		viewCache = NoopViewCache{}
+	}
+	bus := cfg.Bus
+	if bus == nil {
+		bus = NewMemoryStreamBus()
+	}
+	clk := cfg.Clock
+	if clk == nil {
+		clk = clock.RealClock{}
+	}
+	logger := cfg.Logger
+	if logger.GetSink() == nil {
+		logger = logr.Discard()
+	}
+	keepAlive := cfg.KeepAliveInterval
+	if keepAlive <= 0 {
+		keepAlive = defaultKeepAliveInterval
+	}
+
+	return &Server{
+		bindAddr:          bindAddr,
+		client:            cfg.Client,
+		auth:              cfg.Auth,
+		enforcer:          cfg.Enforcer,
+		cache:             viewCache,
+		bus:               bus,
+		clock:             clk,
+		log:               logger,
+		keepAliveInterval: keepAlive,
+		valkeyConfigured:  cfg.ValkeyConfigured,
+		draining:          make(chan struct{}),
+	}, nil
+}
+
+// NeedLeaderElection returns false so hibernator-api can scale horizontally across replicas.
+func (s *Server) NeedLeaderElection() bool {
+	return false
+}
+
+// Handler returns the complete HTTP handler with OpenAPI routing and AuthN/AuthZ middleware.
+func (s *Server) Handler() http.Handler {
+	apiHandler := v1.HandlerWithOptions(s, v1.StdHTTPServerOptions{
+		ErrorHandlerFunc: func(w http.ResponseWriter, _ *http.Request, err error) {
+			writeError(w, http.StatusBadRequest, "bad_request", err.Error(), nil)
+		},
+	})
+	return s.auth.Handler(apiHandler)
+}
+
+// ReadyCheck is a controller-runtime readyz checker that passes only while the
+// listener is bound. It deliberately ignores Valkey: the controller's webhook
+// Service shares these pods, so a Valkey outage must not mark them unready.
+func (s *Server) ReadyCheck(_ *http.Request) error {
+	if !s.listening.Load() {
+		return errors.New("hibernator-api listener is not bound")
+	}
+	return nil
+}
+
+// Start runs the HTTP server until ctx is cancelled and then shuts down gracefully.
+func (s *Server) Start(ctx context.Context) error {
+	httpSrv := &http.Server{
+		Handler:           s.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	// Listening before serving lets ReadyCheck flip only once the port accepts
+	// connections, and a bind error still returns so the manager stops.
+	ln, err := net.Listen("tcp", s.bindAddr)
+	if err != nil {
+		return fmt.Errorf("listen on hibernator-api address %q: %w", s.bindAddr, err)
+	}
+	s.listening.Store(true)
+
+	errCh := make(chan error, 1)
+	go func() {
+		s.log.Info("starting hibernator-api HTTP server", "addr", ln.Addr().String())
+		err := httpSrv.Serve(ln)
+		// Cleared before signalling errCh so Start never returns while still
+		// reporting ready.
+		s.listening.Store(false)
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+		}
+		close(errCh)
+	}()
+
+	select {
+	case err := <-errCh:
+		return err
+	case <-ctx.Done():
+		// Drop readiness before draining so the Service stops routing here
+		// while in-flight requests finish.
+		s.listening.Store(false)
+		s.drainingOnce.Do(func() { close(s.draining) })
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), defaultShutdownTimeout)
+		defer cancel()
+		if err := httpSrv.Shutdown(shutdownCtx); err != nil {
+			return fmt.Errorf("shutdown hibernator-api HTTP server: %w", err)
+		}
+		return nil
+	}
+}
+
+// GetHealthz checks API Server and Valkey readiness.
+func (s *Server) GetHealthz(w http.ResponseWriter, r *http.Request) {
+	status := v1.HealthStatusOk
+	valkeyHealth := v1.ValkeyHealth{
+		Status: v1.ValkeyHealthStatusDisabled,
+	}
+
+	switch {
+	case s.cache.Enabled() || s.bus.Enabled():
+		pingCtx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+
+		var pingErr error
+		if s.cache.Enabled() {
+			pingErr = s.cache.Ping(pingCtx)
+		}
+		if pingErr == nil && s.bus.Enabled() {
+			pingErr = s.bus.Ping(pingCtx)
+		}
+
+		if pingErr != nil {
+			status = v1.HealthStatusDegraded
+			valkeyHealth.Status = v1.ValkeyHealthStatusUnavailable
+			valkeyHealth.Message = optString(pingErr.Error())
+		} else {
+			valkeyHealth.Status = v1.ValkeyHealthStatusOk
+		}
+	case s.valkeyConfigured:
+		// Backends are chosen once at startup, so this state lasts until restart:
+		// SSE fan-out is pod-local and cached views are not shared between replicas.
+		status = v1.HealthStatusDegraded
+		valkeyHealth.Status = v1.ValkeyHealthStatusUnavailable
+		valkeyHealth.Message = optString("Valkey is configured but not connected; serving in-memory fallback backends until restart")
+	}
+
+	writeJSON(w, http.StatusOK, v1.HealthResponse{
+		Status: status,
+		Valkey: valkeyHealth,
+	})
+}
+
+// GetCurrentUser returns the authenticated principal and effective Casbin capability summary.
+func (s *Server) GetCurrentUser(w http.ResponseWriter, r *http.Request) {
+	principal, ok := auth.PrincipalFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "missing authenticated principal", nil)
+		return
+	}
+
+	resources := []string{
+		auth.ResourcePlans,
+		auth.ResourceExceptions,
+		auth.ResourceConnectors,
+		auth.ResourceLogs,
+		auth.ResourceTimeline,
+		auth.ResourceStatusBoard,
+	}
+	actions := []string{
+		auth.ActionGet,
+		auth.ActionCreate,
+		auth.ActionUpdate,
+		auth.ActionDelete,
+	}
+
+	rules := make([]v1.PermissionRule, 0, len(resources))
+	for _, res := range resources {
+		var allowed []string
+		allWildcard := true
+		for _, act := range actions {
+			if s.enforcer.CanAccessAny(principal, res, act) {
+				allowed = append(allowed, act)
+				// Probing Enforce with a literal "*/*" object only finds deny rules whose
+				// pattern matches that string, so a prod/* deny would still advertise */*.
+				if !s.enforcer.CanAccessAll(principal, res, act) {
+					allWildcard = false
+				}
+			}
+		}
+		if len(allowed) > 0 {
+			scope := "scoped"
+			if allWildcard {
+				scope = "*/*"
+			}
+			rules = append(rules, v1.PermissionRule{
+				Resource: res,
+				Actions:  allowed,
+				Scope:    &scope,
+			})
+		}
+	}
+
+	groups := slices.Clone(principal.Groups)
+	if groups == nil {
+		groups = []string{}
+	}
+
+	writeJSON(w, http.StatusOK, v1.CurrentUserResponse{
+		Subject: principal.Subject,
+		Email:   optString(principal.Email),
+		Groups:  groups,
+		Permissions: v1.UserPermissions{
+			Rules: rules,
+		},
+	})
+}
+
+func writeJSON(w http.ResponseWriter, statusCode int, payload any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(statusCode)
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func writeError(w http.ResponseWriter, statusCode int, code, message string, own *v1.OwnershipInfo) {
+	writeJSON(w, statusCode, v1.ErrorResponse{
+		Code:      code,
+		Message:   message,
+		Ownership: own,
+	})
+}
+
+// maxJSONBodyBytes caps write request bodies. Plan and exception payloads are a
+// few KiB; 1 MiB leaves ample room while stopping a client from making the
+// server buffer an arbitrarily large body.
+const maxJSONBodyBytes = 1 << 20
+
+// decodeJSON decodes a size-capped request body into dst. On failure it writes
+// the error response (413 when over the cap, 400 otherwise) and returns false.
+func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
+	body := http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
+	defer func() { _ = body.Close() }()
+	dec := json.NewDecoder(body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large",
+				fmt.Sprintf("request body exceeds %d bytes", tooLarge.Limit), nil)
+			return false
+		}
+		writeError(w, http.StatusBadRequest, "bad_request", fmt.Sprintf("invalid JSON body: %v", err), nil)
+		return false
+	}
+	return true
+}

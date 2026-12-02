@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"sync"
 	"time"
 
@@ -15,11 +16,13 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/clock"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	streamingv1alpha1 "github.com/ardikabs/hibernator/api/streaming/v1alpha1"
 	hibernatorv1alpha1 "github.com/ardikabs/hibernator/api/v1alpha1"
+	"github.com/ardikabs/hibernator/internal/streaming/pubsub"
 	"github.com/ardikabs/hibernator/internal/wellknown"
 )
 
@@ -43,6 +46,19 @@ type ExecutionState struct {
 	Error           string
 }
 
+// ExecutionServiceOption configures optional settings for ExecutionServiceServer.
+type ExecutionServiceOption func(*ExecutionServiceServer)
+
+// WithPublisher configures the pubsub Publisher used to broadcast execution events.
+// If p is nil, NoopPublisher is retained.
+func WithPublisher(p pubsub.Publisher) ExecutionServiceOption {
+	return func(s *ExecutionServiceServer) {
+		if p != nil {
+			s.publisher = p
+		}
+	}
+}
+
 // ExecutionServiceServer implements the business logic for execution tracking
 type ExecutionServiceServer struct {
 	streamingv1alpha1.UnimplementedExecutionServiceServer
@@ -52,6 +68,7 @@ type ExecutionServiceServer struct {
 	log           logr.Logger
 	k8sClient     client.Client
 	eventRecorder events.EventRecorder
+	publisher     pubsub.Publisher
 
 	executionStatus   map[string]*ExecutionState
 	executionStatusMu sync.RWMutex
@@ -67,17 +84,27 @@ func NewExecutionServiceServer(
 	k8sClient client.Client,
 	eventRecorder events.EventRecorder,
 	clk clock.Clock,
+	opts ...ExecutionServiceOption,
 ) *ExecutionServiceServer {
 	logger := log.Log.WithName("execution-service")
 
-	return &ExecutionServiceServer{
+	s := &ExecutionServiceServer{
 		clock:           clk,
 		log:             logger,
 		k8sClient:       k8sClient,
 		eventRecorder:   eventRecorder,
+		publisher:       pubsub.NoopPublisher{},
 		executionStatus: make(map[string]*ExecutionState),
 		metadataCache:   make(map[string]*ExecutionMetadata),
 	}
+
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+
+	return s
 }
 
 // StreamLogs receives a stream of log entries from a runner via gRPC.
@@ -203,6 +230,14 @@ func (s *ExecutionServiceServer) EmitLog(ctx context.Context, entry *streamingv1
 		log.V(1).Info(entry.Message, kvs...)
 	}
 
+	s.publishEvent(ctx, meta, pubsub.Event{
+		Type:      pubsub.EventTypeLog,
+		Timestamp: s.parseEventTimestamp(entry.Timestamp),
+		Level:     entry.Level,
+		Message:   entry.Message,
+		Fields:    maps.Clone(entry.Fields),
+	})
+
 	return nil
 }
 
@@ -245,6 +280,14 @@ func (s *ExecutionServiceServer) ReportProgress(ctx context.Context, req *stream
 		"progress", req.ProgressPercent,
 		"message", req.Message,
 	)
+
+	s.publishEvent(ctx, meta, pubsub.Event{
+		Type:            pubsub.EventTypeProgress,
+		Timestamp:       s.clock.Now(),
+		Phase:           req.Phase,
+		ProgressPercent: req.ProgressPercent,
+		Message:         req.Message,
+	})
 
 	// Fetch HibernatePlan for event recording
 	plan, err := s.fetchHibernatePlan(ctx, meta.Namespace, meta.PlanName)
@@ -328,6 +371,13 @@ func (s *ExecutionServiceServer) ReportCompletion(ctx context.Context, req *stre
 				"[%s/%s] target=%s: %s",
 				meta.Namespace, meta.PlanName, meta.TargetName, message)
 		}
+
+		s.publishEvent(ctx, meta, pubsub.Event{
+			Type:      pubsub.EventTypeCompletion,
+			Timestamp: s.clock.Now(),
+			Success:   ptr.To(req.Success),
+			Error:     req.ErrorMessage,
+		})
 	}
 
 	// Clean up all execution state (metadata cache + execution status)
@@ -499,4 +549,30 @@ func (s *ExecutionServiceServer) fetchHibernatePlan(ctx context.Context, namespa
 		return nil, err
 	}
 	return plan, nil
+}
+
+func hasValidMetadata(meta *ExecutionMetadata) bool {
+	return meta != nil &&
+		meta.Namespace != "" && meta.Namespace != "unknown" &&
+		meta.PlanName != "" && meta.PlanName != "unknown"
+}
+
+func (s *ExecutionServiceServer) parseEventTimestamp(raw string) time.Time {
+	if raw != "" {
+		if ts, err := time.Parse(time.RFC3339, raw); err == nil {
+			return ts
+		}
+	}
+	return s.clock.Now()
+}
+
+func (s *ExecutionServiceServer) publishEvent(ctx context.Context, meta *ExecutionMetadata, event pubsub.Event) {
+	if s.publisher == nil || !hasValidMetadata(meta) {
+		return
+	}
+	event.Namespace = meta.Namespace
+	event.PlanName = meta.PlanName
+	event.TargetName = meta.TargetName
+	event.ExecutionID = meta.ExecutionID
+	s.publisher.Publish(ctx, pubsub.ChannelForExecution(meta.Namespace, meta.PlanName, meta.ExecutionID), event)
 }

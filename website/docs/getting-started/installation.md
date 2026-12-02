@@ -32,6 +32,10 @@ helm install hibernator oci://ghcr.io/ardikabs/charts/hibernator \
   -f values.yaml
 ```
 
+### Web UI (Optional)
+
+The Web UI and its API are off by default. Enabling them needs a Valkey address, an OAuth application and two Secrets, so they are covered in their own guide: [Web UI](../user-guides/web-ui.md#enabling-the-web-ui).
+
 ## Using kubectl
 
 ```bash

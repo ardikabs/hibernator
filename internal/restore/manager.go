@@ -132,7 +132,8 @@ func (m *Manager) PrepareRestorePoint(ctx context.Context, namespace, planName s
 				Name:      cmName,
 				Namespace: namespace,
 				Labels: map[string]string{
-					wellknown.LabelPlan: planName,
+					wellknown.LabelPlan:   planName,
+					wellknown.LabelPartOf: wellknown.AppName,
 				},
 			},
 			Data: make(map[string]string),

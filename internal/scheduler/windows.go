@@ -84,39 +84,12 @@ func isInTimeWindows(windows []OffHourWindow, now time.Time) bool {
 // E.g., for a window 20:00-06:00 (base schedule) with 60-minute lead time, for a suspend exception from 21:00 - 23:59,
 // at 20:00 - 21:00 it prevents a hibernation to kick in
 func isInLeadTimeWindow(windows []OffHourWindow, now time.Time, leadTime time.Duration) bool {
-	currentDay := strings.ToUpper(now.Weekday().String()[:3])
-	currentHour := now.Hour()
-	currentMin := now.Minute()
-	currentTimeMinutes := currentHour*60 + currentMin
+	currentTimeMinutes := now.Hour()*60 + now.Minute()
 	leadTimeMinutes := int(leadTime.Minutes())
+	today := now.Weekday()
+	tomorrow := now.AddDate(0, 0, 1).Weekday()
 
 	for _, w := range windows {
-		// Check if today is in the window's days
-		dayMatch := false
-		checkDays := []string{currentDay}
-
-		if currentHour > 12 {
-			nextDay := now.Add(24 * time.Hour).Weekday()
-			checkDays = append(checkDays, strings.ToUpper(nextDay.String()[:3]))
-		}
-
-		for _, checkDay := range checkDays {
-			for _, day := range w.DaysOfWeek {
-				if strings.EqualFold(day, checkDay) {
-					dayMatch = true
-					break
-				}
-			}
-			if dayMatch {
-				break
-			}
-		}
-
-		if !dayMatch {
-			continue
-		}
-
-		// Parse window start time
 		startHour, startMin, err := parseTime(w.Start)
 		if err != nil {
 			continue
@@ -124,23 +97,25 @@ func isInLeadTimeWindow(windows []OffHourWindow, now time.Time, leadTime time.Du
 
 		startMinutes := startHour*60 + startMin
 		leadStartMinutes := startMinutes - leadTimeMinutes
-
-		// Handle wrap-around for lead time crossing midnight
 		if leadStartMinutes < 0 {
-			leadStartMinutes += 24 * 60
+			leadStartMinutes += 24 * 60 // lead time crosses midnight
 		}
 
-		// Check if current time is in lead time window (before start, within lead time)
 		if leadStartMinutes < startMinutes {
-			// Normal case: lead time window doesn't cross midnight
-			if currentTimeMinutes >= leadStartMinutes && currentTimeMinutes < startMinutes {
+			// The lead window sits entirely on the window's own day.
+			if currentTimeMinutes >= leadStartMinutes && currentTimeMinutes < startMinutes && dayInDays(today, w.DaysOfWeek) {
 				return true
 			}
-		} else {
-			// Lead time crosses midnight
-			if currentTimeMinutes >= leadStartMinutes || currentTimeMinutes < startMinutes {
-				return true
-			}
+			continue
+		}
+
+		// The lead window wraps midnight: its evening part belongs to the day
+		// before the window's listed day, its after-midnight part to the day itself.
+		if currentTimeMinutes >= leadStartMinutes && dayInDays(tomorrow, w.DaysOfWeek) {
+			return true
+		}
+		if currentTimeMinutes < startMinutes && dayInDays(today, w.DaysOfWeek) {
+			return true
 		}
 	}
 
