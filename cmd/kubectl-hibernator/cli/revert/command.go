@@ -171,7 +171,7 @@ func waitForRevert(ctx context.Context, c client.Client, out output.Formatter, p
 			out.Success("Revert completed. Plan is now Active.")
 			return nil
 		case hibernatorv1alpha1.PhaseSuspended:
-			out.Success("Revert completed. Plan is now Suspended (revert during hibernation window).")
+			out.Success("Revert completed. Plan is now Suspended until the hibernation window ends (revert during hibernation window).")
 			out.Info("Use 'kubectl hibernator resume %s' to resume normal schedule.", planName)
 			return nil
 		case hibernatorv1alpha1.PhaseError:

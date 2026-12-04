@@ -270,7 +270,7 @@ kubectl annotate hibernateplan <plan-name> hibernator.ardikabs.com/revert=true
 ### Revert During Hibernation Window
 
 If revert completes during an active window → plan becomes **PhaseActive**.
-If revert completes during a hibernation window → plan becomes **PhaseSuspended** with `spec.suspend=true` to prevent immediate re-hibernation.
+If revert completes during a hibernation window → plan becomes **PhaseSuspended** with `suspend-reason: revert` and a `suspend-until` annotation set to the next scheduled wake-up, to prevent immediate re-hibernation. `spec` is left untouched, so GitOps tools have nothing to undo, and the plan resumes its schedule at that wake-up. Only when the schedule has no upcoming wake-up does the controller fall back to `spec.suspend=true`, which holds until the plan is resumed.
 
 ### Common Revert Issues
 

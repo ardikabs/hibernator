@@ -59,7 +59,9 @@ const (
 	// When set on a plan in PhaseError, the controller will transition the plan
 	// to WakingUp to restore successfully hibernated targets and skip failed ones.
 	// The annotation is consumed during the revert flow:
-	//   - During hibernation window: sets spec.suspend=true + AnnotationSuspendReason="revert"
+	//   - During hibernation window: sets AnnotationSuspendUntil to the next wake-up (annotation-only,
+	//     spec untouched) + AnnotationSuspendReason="revert"; falls back to spec.suspend=true when the
+	//     schedule has no upcoming wake-up
 	//   - During active window: removed after successful revert to Active
 	AnnotationRevert = "hibernator.ardikabs.com/revert"
 
