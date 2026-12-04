@@ -79,7 +79,7 @@ func (s *Server) GetUpcomingEvents(w http.ResponseWriter, r *http.Request, param
 			continue
 		}
 		// Annotation-only suspension: nothing runs before the deadline, so project from it.
-		var projectClock clock.Clock = s.clock
+		var projectClock = s.clock
 		if suspension.AnnotationSuspended(p, s.clock.Now()) {
 			deadline, _, _ := suspension.Deadline(p.Annotations)
 			projectClock = startingAt{Clock: s.clock, now: deadline}

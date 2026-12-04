@@ -970,7 +970,7 @@ _Appears in:_
 | `Hibernating` | PhaseHibernating means a shutdown operation is in progress.<br />Runner Jobs are being dispatched to stop the configured targets.<br /> |
 | `Hibernated` | PhaseHibernated means all targets have been successfully shut down.<br />The plan stays in this phase until the off-hour window ends, then transitions to WakingUp.<br /> |
 | `WakingUp` | PhaseWakingUp means a wakeup (restore) operation is in progress.<br />Runner Jobs are being dispatched to restore targets using persisted restore data.<br /> |
-| `Suspended` | PhaseSuspended means the plan has been administratively paused via spec.suspend=true.<br />No schedule evaluation or execution occurs while suspended.<br /> |
+| `Suspended` | PhaseSuspended means the plan has been administratively paused, through spec.suspend=true<br />or a future hibernator.ardikabs.com/suspend-until annotation.<br />No schedule evaluation or execution occurs while suspended.<br /> |
 | `Error` | PhaseError means an execution operation failed and all configured retries have been exhausted.<br />Manual intervention or the retry-now annotation is required to recover.<br /> |
 
 

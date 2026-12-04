@@ -123,12 +123,7 @@ func (p *JSONPrinter) exceptionOperationToJSON(out *ExceptionOperationOutput) Ex
 		Items:  make([]ExceptionOperationResultJSON, len(out.Items)),
 	}
 	for i, item := range out.Items {
-		result.Items[i] = ExceptionOperationResultJSON{
-			Plan:    item.Plan,
-			Name:    item.Name,
-			Result:  item.Result,
-			Message: item.Message,
-		}
+		result.Items[i] = ExceptionOperationResultJSON(item)
 	}
 	return result
 }

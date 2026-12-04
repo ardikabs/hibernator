@@ -156,7 +156,7 @@ func toV1Behavior(b hibernatorv1alpha1.Behavior) v1.Behavior {
 	return v1.Behavior{
 		Mode:     mode,
 		Retries:  b.Retries,
-		FailFast: failFast,
+		FailFast: failFast, //nolint:staticcheck // deprecated field is still mapped for API compatibility
 	}
 }
 
@@ -519,7 +519,7 @@ func fromV1Behavior(b v1.Behavior) hibernatorv1alpha1.Behavior {
 	}
 	return hibernatorv1alpha1.Behavior{
 		Mode:     mode,
-		FailFast: ptr.Deref(b.FailFast, false),
+		FailFast: ptr.Deref(b.FailFast, false), //nolint:staticcheck // deprecated field is still mapped for API compatibility
 		Retries:  b.Retries,
 	}
 }

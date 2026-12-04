@@ -30,8 +30,11 @@ DOCS_IMAGE ?= squidfunk/mkdocs-material:9.6.14
 DOCS_DIR   := website
 
 # Tool binaries
-CONTROLLER_GEN_VERSION ?= v0.17.2
+CONTROLLER_GEN_VERSION ?= v0.21.0
 CONTROLLER_GEN ?= $(CURDIR)/bin/controller-gen-$(CONTROLLER_GEN_VERSION)
+# Keep in sync with .github/workflows/helm.yaml
+HELM_DOCS_VERSION ?= v1.14.2
+HELM_DOCS ?= $(CURDIR)/bin/helm-docs-$(HELM_DOCS_VERSION)
 ENVTEST ?= $(GOBIN)/setup-envtest
 GINKGO ?= $(GOBIN)/ginkgo
 MOCKERY ?= $(GOBIN)/mockery
@@ -76,13 +79,14 @@ help: ## Display this help.
 # ============================================================================
 
 .PHONY: generate
-generate: controller-gen docs-api-gen docs-executor-params-gen docs-sink-gen docs-cli-gen generate-executor-schemas ## Generate code (DeepCopy, CRDs), sync to Helm chart, and generate API reference docs.
+generate: controller-gen helm-docs docs-api-gen docs-executor-params-gen docs-sink-gen docs-cli-gen generate-executor-schemas ## Generate code (DeepCopy, CRDs), sync to Helm chart, and generate API reference and Helm chart docs.
 	$(CONTROLLER_GEN) object:headerFile="hack/boilerplate.go.txt" paths="./api/..."
 	$(CONTROLLER_GEN) crd paths="./api/..." output:crd:artifacts:config=config/crd/bases
 	$(MAKE) --no-print-directory manifests
 	@echo "$(CYAN)Syncing CRDs to Helm chart...$(RESET)"
 	@cp -f config/crd/bases/*.yaml charts/hibernator/crds/
 	@echo "$(GREEN)CRDs synced to charts/hibernator/crds/$(RESET)"
+	$(HELM_DOCS) -t hack/CHART_README.md.gotmpl -c charts
 
 .PHONY: manifests
 manifests: controller-gen ## Generate the controller ClusterRole (config/rbac/role.yaml) from +kubebuilder:rbac markers.
@@ -340,6 +344,14 @@ controller-gen: ## Download controller-gen (pinned to CONTROLLER_GEN_VERSION) in
 		echo "$(CYAN)Installing controller-gen $(CONTROLLER_GEN_VERSION)...$(RESET)"; \
 		GOBIN=$(CURDIR)/bin go install sigs.k8s.io/controller-tools/cmd/controller-gen@$(CONTROLLER_GEN_VERSION) && \
 		mv $(CURDIR)/bin/controller-gen $(CONTROLLER_GEN); \
+	}
+
+.PHONY: helm-docs
+helm-docs: ## Download helm-docs (pinned to HELM_DOCS_VERSION) into bin/ if necessary.
+	@test -s $(HELM_DOCS) || { \
+		echo "$(CYAN)Installing helm-docs $(HELM_DOCS_VERSION)...$(RESET)"; \
+		GOBIN=$(CURDIR)/bin go install github.com/norwoodj/helm-docs/cmd/helm-docs@$(HELM_DOCS_VERSION) && \
+		mv $(CURDIR)/bin/helm-docs $(HELM_DOCS); \
 	}
 
 .PHONY: envtest

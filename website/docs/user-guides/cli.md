@@ -672,8 +672,6 @@ enabling proper restoration during wakeup with correct configuration and state.
 
 Restore data is stored in a ConfigMap named hibernator-restore-<plan-name>.
 
-The Web UI can make the common fixes (exclude, edit state, remove, export and import) without a terminal: see the [Restore Data explorer](web-ui.md#restore-data-explorer).
-
 Understanding Restore Point Timestamps:
 
 Restore point data contains two important timestamps that serve different purposes:
