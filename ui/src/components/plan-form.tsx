@@ -1,5 +1,7 @@
 "use client";
 
+import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog";
+import { describePlanDeletion } from "@/lib/views/delete-confirmation";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { createBrowserApiClient } from "@/lib/api/client";
@@ -26,32 +28,22 @@ import {
   parseRetries,
   validateScheduleWindow,
 } from "@/lib/forms/validation";
+import { isValidTimezone } from "@/lib/forms/timezones";
+import { convertWindow, describeWindow, findOffsetChange, formatShift } from "@/lib/forms/zoned-time";
 import { downloadYamlFile, exportHibernatePlanYaml } from "@/lib/yaml/export";
 import { formatGitOpsTool, OwnershipBadge } from "./ownership-badge";
+import { useTimezonePreference } from "./timezone-context";
+import { TimezoneCombobox } from "./timezone-combobox";
+import { formatInTimezone } from "./timezone-timestamp";
+import { DEFAULT_NAMESPACE } from "@/lib/forms/defaults";
+import { executorEditorKey, executorOptions, findExecutor } from "@/lib/executors/catalog";
+import { useExecutorCatalog } from "@/lib/executors/use-executor-catalog";
+import { findBlockingParamErrors } from "@/lib/executors/validate";
+import { parseParams } from "@/lib/params/schema";
+import { Combobox } from "./combobox";
+import { ParamsEditor } from "./params-editor";
 
 const ALL_DAYS: DayOfWeek[] = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"];
-
-const COMMON_TIMEZONES = [
-  "UTC",
-  "Asia/Jakarta",
-  "Asia/Singapore",
-  "Asia/Tokyo",
-  "Europe/London",
-  "Europe/Berlin",
-  "America/New_York",
-  "America/Chicago",
-  "America/Los_Angeles",
-];
-
-const EXECUTOR_TYPES = [
-  "eks",
-  "rds",
-  "ec2",
-  "karpenter",
-  "cloudsql",
-  "gke",
-  "workloadscaler",
-];
 
 interface LabelRow {
   key: string;
@@ -140,7 +132,7 @@ export function PlanForm({ mode, initialPlan, onSuccess, onDeleted }: PlanFormPr
 
   const [name, setName] = useState<string>(initialPlan?.metadata.name ?? "");
   const [namespace, setNamespace] = useState<string>(
-    initialPlan?.metadata.namespace ?? "default",
+    initialPlan?.metadata.namespace ?? DEFAULT_NAMESPACE,
   );
   const [labelRows, setLabelRows] = useState<LabelRow[]>(() =>
     toLabelRows(initialPlan?.metadata.labels),
@@ -149,6 +141,16 @@ export function PlanForm({ mode, initialPlan, onSuccess, onDeleted }: PlanFormPr
   const [timezone, setTimezone] = useState<string>(
     initialPlan?.spec.schedule.timezone ?? "UTC",
   );
+  const { mode: displayMode, viewerTimezone } = useTimezonePreference();
+  // A new plan starts on the operator's own zone when the console shows local times, until they
+  // pick one. An existing plan's timezone is never changed for them.
+  const [timezoneTouched, setTimezoneTouched] = useState<boolean>(Boolean(initialPlan));
+  useEffect(() => {
+    if (timezoneTouched) {
+      return;
+    }
+    setTimezone(displayMode === "viewer" ? viewerTimezone : "UTC");
+  }, [timezoneTouched, displayMode, viewerTimezone]);
   const [offHours, setOffHours] = useState<OffHourWindow[]>(
     () =>
       initialPlan?.spec.schedule.offHours.map((w) => ({
@@ -194,11 +196,12 @@ export function PlanForm({ mode, initialPlan, onSuccess, onDeleted }: PlanFormPr
     toTargetDrafts(initialPlan?.spec.targets),
   );
 
+  const executorCatalog = useExecutorCatalog();
   const [connectors, setConnectors] = useState<ConnectorSummary[]>([]);
   const [connectorNotice, setConnectorNotice] = useState<string>("");
+  const [connectorsLoaded, setConnectorsLoaded] = useState<boolean>(false);
 
   const [submitting, setSubmitting] = useState<boolean>(false);
-  const [deleting, setDeleting] = useState<boolean>(false);
   const [confirmDelete, setConfirmDelete] = useState<boolean>(false);
   const [validationError, setValidationError] = useState<string>("");
   const [apiError, setApiError] = useState<ParsedApiError | null>(null);
@@ -223,6 +226,7 @@ export function PlanForm({ mode, initialPlan, onSuccess, onDeleted }: PlanFormPr
           return;
         }
         setConnectors(data.items ?? []);
+        setConnectorsLoaded(true);
       })
       .catch(() => {
         // Manual connector input fallback remains available.
@@ -255,6 +259,9 @@ export function PlanForm({ mode, initialPlan, onSuccess, onDeleted }: PlanFormPr
     if (!timezone.trim()) {
       return { error: "Schedule timezone is required." };
     }
+    if (!isValidTimezone(timezone.trim())) {
+      return { error: `"${timezone.trim()}" is not a known IANA timezone. Pick one from the list.` };
+    }
     if (offHours.length === 0) {
       return { error: "At least one off-hours schedule window is required." };
     }
@@ -281,22 +288,11 @@ export function PlanForm({ mode, initialPlan, onSuccess, onDeleted }: PlanFormPr
       if (!draft.connectorName.trim()) {
         return { error: `Target "${draft.name}" requires a connector name.` };
       }
-      let parsedParams: Record<string, unknown> | undefined;
-      if (draft.parametersJson.trim().length > 0) {
-        try {
-          const parsed: unknown = JSON.parse(draft.parametersJson);
-          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-            return { error: `Target "${draft.name}" parameters must be a JSON object.` };
-          }
-          parsedParams = parsed as Record<string, unknown>;
-        } catch (err) {
-          return {
-            error: `Target "${draft.name}" has invalid JSON parameters: ${
-              err instanceof Error ? err.message : "parse error"
-            }`,
-          };
-        }
+      const parsed = parseParams(draft.parametersJson);
+      if (!parsed.ok) {
+        return { error: `Target "${draft.name}" has invalid JSON parameters: ${parsed.error}` };
       }
+      const parsedParams = Object.keys(parsed.value).length > 0 ? parsed.value : undefined;
 
       builtTargets.push({
         name: draft.name.trim(),
@@ -401,6 +397,33 @@ export function PlanForm({ mode, initialPlan, onSuccess, onDeleted }: PlanFormPr
     };
   }
 
+  // Plan windows are typed in the plan's own zone, never converted: a plan repeats with no end
+  // date, so a converted window would drift at every daylight-saving change the zones do not
+  // share. The local equivalent is shown beside each window instead.
+  const localEquivalent = useMemo(() => {
+    const planTz = timezone.trim();
+    if (!isValidTimezone(planTz) || planTz === viewerTimezone) {
+      return { windows: [] as (string | null)[], zoneNote: "" };
+    }
+    const nowMs = Date.now();
+    const windows = offHours.map((win) => {
+      const converted = convertWindow(win, planTz, viewerTimezone, nowMs);
+      return converted ? describeWindow(converted) : null;
+    });
+    const change = findOffsetChange(planTz, viewerTimezone, nowMs, nowMs + 365 * 86_400_000);
+    let zoneNote = "";
+    if (change) {
+      const direction = change.afterMinutes > change.beforeMinutes ? "later" : "earlier";
+      zoneNote = `Daylight saving changes the gap between ${planTz} and your zone (${viewerTimezone}) on ${formatInTimezone(
+        new Date(change.atMs).toISOString(),
+        viewerTimezone,
+      )}. From then, the local times shown under each window are ${formatShift(
+        change.afterMinutes - change.beforeMinutes,
+      )} ${direction}; the plan itself keeps running on ${planTz} time.`;
+    }
+    return { windows, zoneNote };
+  }, [timezone, viewerTimezone, offHours]);
+
   const previewYaml = useMemo(() => {
     const built = buildPayload();
     if (built.request) {
@@ -442,6 +465,21 @@ export function PlanForm({ mode, initialPlan, onSuccess, onDeleted }: PlanFormPr
     setSubmitting(true);
     try {
       const client = createBrowserApiClient();
+      // Same validators as the admission webhook: errors block saving, warnings don't.
+      const paramErrors = await findBlockingParamErrors(
+        client,
+        (built.request.spec.targets ?? [])
+          .filter((t) => executorCatalog.source === "server" && findExecutor(executorCatalog.executors, t.type))
+          .map((t) => ({
+            subject: `Target "${t.name}"`,
+            type: t.type,
+            params: (t.parameters ?? {}) as Record<string, unknown>,
+          })),
+      );
+      if (paramErrors) {
+        setValidationError(paramErrors);
+        return;
+      }
       if (isEdit && initialPlan) {
         const { data, error, response } = await client.PUT("/api/v1/plans/{namespace}/{name}", {
           params: {
@@ -500,40 +538,25 @@ export function PlanForm({ mode, initialPlan, onSuccess, onDeleted }: PlanFormPr
     }
   }
 
-  async function handleDelete() {
-    if (!isEdit || !initialPlan || isReadOnly) {
-      return;
+  async function deleteResource(): Promise<ParsedApiError | null> {
+    if (!initialPlan) {
+      return null;
     }
-    setApiError(null);
-    setDeleting(true);
     try {
-      const client = createBrowserApiClient();
-      const { error, response } = await client.DELETE("/api/v1/plans/{namespace}/{name}", {
-        params: {
-          path: {
-            namespace: initialPlan.metadata.namespace,
-            name: initialPlan.metadata.name,
-          },
-        },
+      const { error, response } = await createBrowserApiClient().DELETE("/api/v1/plans/{namespace}/{name}", {
+        params: { path: { namespace: initialPlan.metadata.namespace, name: initialPlan.metadata.name } },
       });
-      if (error || !response.ok) {
-        setApiError(parseApiError(error, response.status));
-        return;
-      }
-      if (onDeleted) {
-        onDeleted();
-      } else if (typeof window !== "undefined") {
-        window.location.assign("/");
-      }
+      return error || !response.ok ? parseApiError(error, response.status) : null;
     } catch {
-      setApiError({
-        status: 500,
-        code: "network_error",
-        message: "Failed to delete HibernatePlan due to a network error.",
-      });
-    } finally {
-      setDeleting(false);
-      setConfirmDelete(false);
+      return { status: 500, code: "network_error", message: "Couldn't reach the server to delete the plan." };
+    }
+  }
+
+  function afterDelete() {
+    if (onDeleted) {
+      onDeleted();
+    } else if (typeof window !== "undefined") {
+      window.location.assign("/");
     }
   }
 
@@ -647,7 +670,7 @@ export function PlanForm({ mode, initialPlan, onSuccess, onDeleted }: PlanFormPr
                 onChange={(e) => setNamespace(e.target.value)}
                 readOnly={isEdit}
                 disabled={isEdit || isReadOnly}
-                placeholder="default"
+                placeholder={DEFAULT_NAMESPACE}
                 required
               />
             </label>
@@ -725,24 +748,23 @@ export function PlanForm({ mode, initialPlan, onSuccess, onDeleted }: PlanFormPr
 
         <fieldset disabled={isReadOnly} style={{ border: "none", padding: 0, margin: 0 }}>
           <div className="grid-2" style={{ marginBottom: "1rem" }}>
-            <label className="field">
-              <span className="field__label">IANA Timezone</span>
-              <input
-                type="text"
-                className="input"
-                list="hibernator-timezone-options"
-                value={timezone}
-                onChange={(e) => setTimezone(e.target.value)}
-                placeholder="UTC"
-                required
-              />
-              <datalist id="hibernator-timezone-options">
-                {COMMON_TIMEZONES.map((tz) => (
-                  <option key={tz} value={tz} />
-                ))}
-              </datalist>
-            </label>
+            <TimezoneCombobox
+              label="Timezone"
+              value={timezone}
+              onChange={(next) => {
+                setTimezoneTouched(true);
+                setTimezone(next);
+              }}
+              disabled={isReadOnly}
+              hint="The schedule runs on this zone. Type the windows below in it."
+            />
           </div>
+
+          {localEquivalent.zoneNote ? (
+            <p className="zone-note" data-plan-zone-note="true">
+              {localEquivalent.zoneNote}
+            </p>
+          ) : null}
 
           <div className="stack">
             {offHours.map((win, idx) => (
@@ -797,6 +819,11 @@ export function PlanForm({ mode, initialPlan, onSuccess, onDeleted }: PlanFormPr
                     />
                   </label>
                 </div>
+                {localEquivalent.windows[idx] ? (
+                  <p className="field__echo" style={{ margin: "-0.35rem 0 0.65rem" }} data-local-equivalent="true">
+                    Your time ({viewerTimezone}): {localEquivalent.windows[idx]}
+                  </p>
+                ) : null}
 
                 <div className="field">
                   <span className="field__label">Days of Week</span>
@@ -1158,21 +1185,19 @@ export function PlanForm({ mode, initialPlan, onSuccess, onDeleted }: PlanFormPr
                       />
                     </label>
 
-                    <label className="field">
-                      <span className="field__label">Executor Type</span>
-                      <input
-                        type="text"
-                        className="input"
-                        list="hibernator-executor-types"
-                        value={target.type}
-                        onChange={(e) =>
-                          setTargets((prev) =>
-                            prev.map((item, i) => (i === idx ? { ...item, type: e.target.value } : item)),
-                          )
-                        }
-                        placeholder="eks, rds, ec2, karpenter..."
-                      />
-                    </label>
+                    <Combobox
+                      label="Executor Type"
+                      value={target.type}
+                      options={executorOptions(executorCatalog.executors, target.connectorKind)}
+                      onChange={(value) =>
+                        setTargets((prev) =>
+                          prev.map((item, i) => (i === idx ? { ...item, type: value } : item)),
+                        )
+                      }
+                      placeholder="Pick or type, e.g. rds"
+                      disabled={isReadOnly}
+                      error={target.type.trim() ? undefined : "Pick an executor type."}
+                    />
 
                     <label className="field">
                       <span className="field__label">Connector Kind</span>
@@ -1235,6 +1260,19 @@ export function PlanForm({ mode, initialPlan, onSuccess, onDeleted }: PlanFormPr
                           ))}
                         </select>
                       </label>
+                    ) : connectorsLoaded && target.type.trim() !== "noop" ? (
+                      <div className="field" data-no-connectors="true">
+                        <span className="field__label">No {target.connectorKind} connectors yet</span>
+                        <span className="field__hint">
+                          This executor needs one.{" "}
+                          <Link
+                            href={`/connectors/new?namespace=${encodeURIComponent(namespace.trim() || DEFAULT_NAMESPACE)}`}
+                          >
+                            New connector
+                          </Link>
+                          , or type the name of one you are about to create.
+                        </span>
+                      </div>
                     ) : null}
 
                     <label className="field">
@@ -1274,30 +1312,26 @@ export function PlanForm({ mode, initialPlan, onSuccess, onDeleted }: PlanFormPr
                     </label>
                   </div>
 
-                  <label className="field" style={{ marginTop: "0.7rem" }}>
-                    <span className="field__label">Parameters (optional JSON object)</span>
-                    <textarea
-                      className="textarea mono"
-                      value={target.parametersJson}
-                      onChange={(e) =>
-                        setTargets((prev) =>
-                          prev.map((item, i) =>
-                            i === idx ? { ...item, parametersJson: e.target.value } : item,
-                          ),
-                        )
-                      }
-                      placeholder='{"clusterName": "staging-eks", "nodeGroups": [{"name": "workers"}]}'
-                    />
-                  </label>
+                  <ParamsEditor
+                    // A new executor starts a new editor: its own choices and raw/form mode.
+                    // Keyed on the resolved executor, not the text, so typing does not remount it.
+                    key={executorEditorKey(executorCatalog.executors, target.type)}
+                    label="Parameters"
+                    executorType={target.type}
+                    executor={findExecutor(executorCatalog.executors, target.type)}
+                    value={target.parametersJson}
+                    disabled={isReadOnly}
+                    onChange={(value) =>
+                      setTargets((prev) =>
+                        prev.map((item, i) => (i === idx ? { ...item, parametersJson: value } : item)),
+                      )
+                    }
+                    placeholder='{"clusterName": "staging-eks", "nodeGroups": [{"name": "workers"}]}'
+                  />
                 </div>
               );
             })}
           </div>
-          <datalist id="hibernator-executor-types">
-            {EXECUTOR_TYPES.map((t) => (
-              <option key={t} value={t} />
-            ))}
-          </datalist>
         </fieldset>
       </section>
 
@@ -1376,36 +1410,25 @@ export function PlanForm({ mode, initialPlan, onSuccess, onDeleted }: PlanFormPr
 
         {isEdit ? (
           <div className="actions">
-            {confirmDelete ? (
-              <>
-                <span className="field__hint">Confirm permanent deletion?</span>
-                <button
-                  type="button"
-                  className="btn btn--danger btn--sm"
-                  disabled={isReadOnly || deleting}
-                  onClick={handleDelete}
-                >
-                  {deleting ? "Deleting..." : "Yes, Delete Plan"}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn--sm"
-                  onClick={() => setConfirmDelete(false)}
-                  disabled={deleting}
-                >
-                  Keep Plan
-                </button>
-              </>
-            ) : (
-              <button
-                type="button"
-                className="btn btn--danger"
-                disabled={isReadOnly || deleting}
-                onClick={() => setConfirmDelete(true)}
-              >
-                Delete Plan
-              </button>
-            )}
+            <button
+              type="button"
+              className="btn btn--danger"
+              disabled={isReadOnly}
+              onClick={() => setConfirmDelete(true)}
+            >
+              Delete Plan
+            </button>
+            {confirmDelete && initialPlan ? (
+              <ConfirmDeleteDialog
+                noun="plan"
+                namespace={initialPlan.metadata.namespace}
+                name={initialPlan.metadata.name}
+                consequences={describePlanDeletion(initialPlan)}
+                onConfirm={deleteResource}
+                onCancel={() => setConfirmDelete(false)}
+                onDeleted={afterDelete}
+              />
+            ) : null}
           </div>
         ) : null}
       </div>

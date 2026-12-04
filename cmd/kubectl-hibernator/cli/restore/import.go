@@ -8,9 +8,9 @@ package restore
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
-	"sort"
 
 	"github.com/samber/lo"
 	"github.com/spf13/cobra"
@@ -93,30 +93,30 @@ func runImport(ctx context.Context, opts *importOptions, planName string) error 
 		return fmt.Errorf("no restore point found for plan %q: %w", planName, err)
 	}
 
-	key, _, current, err := loadTargetEntry(&cm, opts.target)
+	current, err := restore.LoadEntry(&cm, opts.target)
 	if err != nil {
 		return err
 	}
 
 	if opts.resourceID == "" {
-		return importTarget(ctx, c, out, opts, planName, &cm, key, current, raw)
+		return importTarget(ctx, c, out, opts, planName, &cm, current, raw)
 	}
-	return importResource(ctx, c, out, opts, planName, &cm, key, current, raw)
+	return importResource(ctx, c, out, opts, planName, &cm, current, raw)
 }
 
 // importTarget replaces the whole target entry. The backup must belong to
 // the same target: importing another target's data is never what you want.
-func importTarget(ctx context.Context, c client.Client, out output.Formatter, opts *importOptions, planName string, cm *corev1.ConfigMap, key string, current restore.Data, raw []byte) error {
-	var incoming restore.Data
-	if err := json.Unmarshal(raw, &incoming); err != nil {
+func importTarget(ctx context.Context, c client.Client, out output.Formatter, opts *importOptions, planName string, cm *corev1.ConfigMap, current restore.Data, raw []byte) error {
+	incoming, err := restore.ParseBackup(raw, opts.target)
+	if errors.Is(err, restore.ErrNotAnEntry) {
 		return fmt.Errorf("invalid target backup in %q: %w", opts.file, err)
 	}
-	if incoming.Target != opts.target {
-		return fmt.Errorf("backup targets %q, not %q: refusing cross-target import", incoming.Target, opts.target)
+	if err != nil {
+		return err
 	}
 
 	if opts.dryRun {
-		added, removed, changed := diffResourceIDs(current, incoming)
+		added, removed, changed := restore.DiffResourceIDs(current, incoming)
 		out.Info("[DRY-RUN] Would replace target %q (%d resources: +%d ~%d -%d)",
 			opts.target, len(current.State), len(added), len(changed), len(removed))
 		return nil
@@ -130,11 +130,9 @@ func importTarget(ctx context.Context, c client.Client, out output.Formatter, op
 		}
 	}
 
-	dataBytes, err := json.Marshal(&incoming)
-	if err != nil {
-		return fmt.Errorf("marshal restore data: %w", err)
+	if err := restore.StoreEntry(cm, opts.target, incoming); err != nil {
+		return err
 	}
-	cm.Data[key] = string(dataBytes)
 	if err := c.Update(ctx, cm); err != nil {
 		return fmt.Errorf("failed to update restore point: %w", err)
 	}
@@ -145,7 +143,7 @@ func importTarget(ctx context.Context, c client.Client, out output.Formatter, op
 
 // importResource replaces a single resource state inside the target entry.
 // Any JSON value is accepted and stored as-is.
-func importResource(ctx context.Context, c client.Client, out output.Formatter, opts *importOptions, planName string, cm *corev1.ConfigMap, key string, current restore.Data, raw []byte) error {
+func importResource(ctx context.Context, c client.Client, out output.Formatter, opts *importOptions, planName string, cm *corev1.ConfigMap, current restore.Data, raw []byte) error {
 	var value any
 	if err := json.Unmarshal(raw, &value); err != nil {
 		return fmt.Errorf("invalid resource backup in %q: %w", opts.file, err)
@@ -182,51 +180,13 @@ func importResource(ctx context.Context, c client.Client, out output.Formatter, 
 		current.State = make(map[string]any)
 	}
 	current.State[opts.resourceID] = value
-	dataBytes, err := json.Marshal(&current)
-	if err != nil {
-		return fmt.Errorf("marshal restore data: %w", err)
+	if err := restore.StoreEntry(cm, opts.target, current); err != nil {
+		return err
 	}
-	cm.Data[key] = string(dataBytes)
 	if err := c.Update(ctx, cm); err != nil {
 		return fmt.Errorf("failed to update restore point: %w", err)
 	}
 
 	out.Success("Imported resource %q in target %q from %q", opts.resourceID, opts.target, opts.file)
 	return nil
-}
-
-// diffResourceIDs partitions the incoming resource set against the current
-// one into added/removed/changed ID lists (sorted for stable output).
-// Maps marshal with sorted keys, so byte comparison is deterministic.
-func diffResourceIDs(current, incoming restore.Data) (added, removed, changed []string) {
-	oldBytes := map[string][]byte{}
-	for id, val := range current.State {
-		raw, err := json.Marshal(val)
-		if err != nil {
-			continue
-		}
-		oldBytes[id] = raw
-	}
-	for id, val := range incoming.State {
-		raw, err := json.Marshal(val)
-		if err != nil {
-			added = append(added, id)
-			continue
-		}
-		old, ok := oldBytes[id]
-		if !ok {
-			added = append(added, id)
-		} else if string(old) != string(raw) {
-			changed = append(changed, id)
-		}
-	}
-	for id := range current.State {
-		if _, ok := incoming.State[id]; !ok {
-			removed = append(removed, id)
-		}
-	}
-	sort.Strings(added)
-	sort.Strings(removed)
-	sort.Strings(changed)
-	return added, removed, changed
 }

@@ -26,6 +26,12 @@ const (
 	// AnnotationRestoredPrefix is the prefix for per-target restoration tracking annotations.
 	AnnotationRestoredPrefix = "hibernator.ardikabs.com/restored-"
 
+	// AnnotationRestoreModifiedBy records who last edited a restore entry by hand (CLI or Web UI).
+	AnnotationRestoreModifiedBy = "hibernator.ardikabs.com/restore-modified-by"
+
+	// AnnotationRestoreModifiedAt records when a restore entry was last edited by hand (RFC3339, UTC).
+	AnnotationRestoreModifiedAt = "hibernator.ardikabs.com/restore-modified-at"
+
 	// AnnotationRetryNow is the annotation key used to trigger a manual retry of a failed plan.
 	AnnotationRetryNow = "hibernator.ardikabs.com/retry-now"
 
@@ -35,9 +41,18 @@ const (
 
 	// AnnotationSuspendUntil is the annotation key for the deadline when auto-resume should occur.
 	// Value format: RFC3339 timestamp (e.g., "2026-01-15T06:00:00Z").
+	//
+	// The annotation suspends the plan on its own: while the deadline is in the future the plan
+	// is suspended even with spec.suspend=false (annotation-only suspension). The controller
+	// never writes spec for that form, so it does not drift from a GitOps source of truth.
+	// At the deadline the controller removes this annotation and AnnotationSuspendReason, and
+	// also clears spec.suspend when the plan was suspended through spec. A value that is not
+	// RFC3339 is ignored (logged), never read as an indefinite suspension.
+	// See internal/suspension.
 	AnnotationSuspendUntil = "hibernator.ardikabs.com/suspend-until"
 
 	// AnnotationSuspendReason is the annotation key for recording the reason for suspension.
+	// Removed by the controller when the plan resumes.
 	AnnotationSuspendReason = "hibernator.ardikabs.com/suspend-reason"
 
 	// AnnotationRevert is the annotation key used to trigger a revert operation.
@@ -58,7 +73,8 @@ const (
 	//
 	// Must be accompanied by AnnotationOverridePhaseTarget to specify the direction.
 	//
-	// Priority: Spec.Suspend=true always takes precedence over this annotation.
+	// Priority: suspension (Spec.Suspend=true or a future AnnotationSuspendUntil) always takes
+	// precedence over this annotation.
 	AnnotationOverrideAction = "hibernator.ardikabs.com/override-action"
 
 	// AnnotationOverridePhaseTarget is the companion to AnnotationOverrideAction.

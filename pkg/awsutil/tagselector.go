@@ -35,7 +35,7 @@ type TagSelectorRequirement struct {
 
 	// Operator represents a key's relationship to a set of values.
 	// Valid operators are `In`, `NotIn`, `Exists`, `DoesNotExist`, `Matches`, and `NotMatches`.
-	Operator string `json:"operator"`
+	Operator string `json:"operator" schema:"enum=In|NotIn|Exists|DoesNotExist|Matches|NotMatches"`
 
 	// Values is an array of string values. If the operator is `In`, `NotIn`, `Matches`, or `NotMatches`,
 	// the values array must be non-empty. If the operator is `Exists` or `DoesNotExist`,

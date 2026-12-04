@@ -8,6 +8,7 @@ package state
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/ardikabs/hibernator/internal/restore"
 	"github.com/ardikabs/hibernator/internal/wellknown"
@@ -297,11 +298,35 @@ func TestIdleState_Handle_ActiveRevertAnnotationActiveWindow_RemovesAnnotation(t
 	assert.False(t, updatedPlan.Spec.Suspend)
 }
 
+func TestIdleState_Handle_ActiveRevertAnnotationHibernationWindow_SuspendsUntilWindowEnds(t *testing.T) {
+	plan := basePlanForState("p", hibernatorv1alpha1.PhaseActive)
+	plan.Annotations = map[string]string{
+		wellknown.AnnotationRevert: "true",
+	}
+	sr := &message.ScheduleEvaluation{ShouldHibernate: true}
+	st := newIdleState(plan, sr, false)
+	wake := st.Clock.Now().Add(6 * time.Hour).Truncate(time.Second)
+	sr.NextEvent = wake
+	h := &idleState{state: st}
+
+	result, err := h.Handle(context.Background())
+	require.NoError(t, err)
+	assert.True(t, result.Requeue)
+
+	var updatedPlan hibernatorv1alpha1.HibernatePlan
+	require.NoError(t, st.Client.Get(context.Background(), client.ObjectKeyFromObject(plan), &updatedPlan))
+	assert.Empty(t, updatedPlan.Annotations[wellknown.AnnotationRevert])
+	assert.False(t, updatedPlan.Spec.Suspend, "spec stays untouched so GitOps self-heal has nothing to revert")
+	assert.Equal(t, wake.UTC().Format(time.RFC3339), updatedPlan.Annotations[wellknown.AnnotationSuspendUntil])
+	assert.Equal(t, "revert", updatedPlan.Annotations[wellknown.AnnotationSuspendReason])
+}
+
 func TestIdleState_Handle_ActiveRevertAnnotationHibernationWindow_SuspendsPlan(t *testing.T) {
 	plan := basePlanForState("p", hibernatorv1alpha1.PhaseActive)
 	plan.Annotations = map[string]string{
 		wellknown.AnnotationRevert: "true",
 	}
+	// No known end of the window: fall back to spec.suspend.
 	sr := &message.ScheduleEvaluation{ShouldHibernate: true}
 	st := newIdleState(plan, sr, false)
 	h := &idleState{state: st}

@@ -149,8 +149,7 @@ func (s *Server) CreateException(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, "already_exists", err.Error(), nil)
 			return
 		}
-		if apierrors.IsInvalid(err) || apierrors.IsBadRequest(err) {
-			writeError(w, http.StatusBadRequest, "validation_failed", err.Error(), nil)
+		if writeKubeRejection(w, err) {
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "create_failed", err.Error(), nil)
@@ -163,8 +162,10 @@ func (s *Server) CreateException(w http.ResponseWriter, r *http.Request) {
 
 // UpdateException updates an editable ScheduleException, returning 409 Conflict for GitOps-managed objects (D10).
 func (s *Server) UpdateException(w http.ResponseWriter, r *http.Request, namespace string, name string) {
+	// Read live, not from the cache, so the guards below never compare against a version
+	// older than the caller's previous save.
 	var existing hibernatorv1alpha1.ScheduleException
-	if err := s.client.Get(r.Context(), types.NamespacedName{Namespace: namespace, Name: name}, &existing); err != nil {
+	if err := s.apiReader.Get(r.Context(), types.NamespacedName{Namespace: namespace, Name: name}, &existing); err != nil {
 		if apierrors.IsNotFound(err) {
 			writeError(w, http.StatusNotFound, "not_found", fmt.Sprintf("ScheduleException %s/%s not found", namespace, name), nil)
 			return
@@ -213,8 +214,7 @@ func (s *Server) UpdateException(w http.ResponseWriter, r *http.Request, namespa
 			writeError(w, http.StatusConflict, "conflict", err.Error(), nil)
 			return
 		}
-		if apierrors.IsInvalid(err) || apierrors.IsBadRequest(err) {
-			writeError(w, http.StatusBadRequest, "validation_failed", err.Error(), nil)
+		if writeKubeRejection(w, err) {
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "update_failed", err.Error(), nil)
@@ -227,8 +227,10 @@ func (s *Server) UpdateException(w http.ResponseWriter, r *http.Request, namespa
 
 // DeleteException deletes an editable ScheduleException, returning 409 Conflict for GitOps-managed objects (D10).
 func (s *Server) DeleteException(w http.ResponseWriter, r *http.Request, namespace string, name string) {
+	// Read live, not from the cache, so the guards below never compare against a version
+	// older than the caller's previous save.
 	var existing hibernatorv1alpha1.ScheduleException
-	if err := s.client.Get(r.Context(), types.NamespacedName{Namespace: namespace, Name: name}, &existing); err != nil {
+	if err := s.apiReader.Get(r.Context(), types.NamespacedName{Namespace: namespace, Name: name}, &existing); err != nil {
 		if apierrors.IsNotFound(err) {
 			writeError(w, http.StatusNotFound, "not_found", fmt.Sprintf("ScheduleException %s/%s not found", namespace, name), nil)
 			return
@@ -243,8 +245,8 @@ func (s *Server) DeleteException(w http.ResponseWriter, r *http.Request, namespa
 		return
 	}
 
-	// The read above may come from a lagging cache. Preconditions make the API
-	// server refuse the delete if the object changed since (e.g. GitOps adopted it).
+	// Preconditions make the API server refuse the delete if the object changed
+	// between the read above and now (e.g. GitOps adopted it).
 	preconditions := client.Preconditions{UID: &existing.UID, ResourceVersion: &existing.ResourceVersion}
 	if err := s.client.Delete(r.Context(), &existing, preconditions); err != nil {
 		if apierrors.IsConflict(err) {

@@ -20,7 +20,7 @@ Pending → Active → Hibernating → Hibernated → WakingUp → Active → ..
 | `Hibernating` | Shutdown operation is in progress |
 | `Hibernated` | All targets successfully hibernated |
 | `WakingUp` | Wakeup operation is in progress |
-| `Suspended` | Plan is manually suspended via `spec.suspend: true` |
+| `Suspended` | Plan is manually suspended via `spec.suspend: true` or a future `suspend-until` annotation |
 | `Error` | An error occurred; may auto-retry based on configuration |
 
 ## Schedule
@@ -213,7 +213,7 @@ Base:   Schedule        (default when no user intent is active)
 | Tier | Trigger | Description |
 |------|---------|-------------|
 | **Deletion** | `kubectl delete` or `deletionTimestamp` | Immediate cleanup; no other intent can override |
-| **Suspension** | `spec.suspend=true` | Pauses all operations; auto-clears conflicting annotations |
+| **Suspension** | `spec.suspend=true`, or a future `suspend-until` annotation | Pauses all operations; auto-clears conflicting annotations. The annotation alone suspends without touching spec ([annotation-only suspension](../user-guides/plan-suspension.md#annotation-only-suspension-gitops-friendly)) |
 | **Revert** | `hibernator/revert=true` | Recovers from partial failure; only valid in `PhaseError` |
 | **Override** | `override-action=true` + `override-phase-target` | Manual phase control; suppresses schedule |
 | **Restart** | `restart=true` | One-shot re-execution of last operation |

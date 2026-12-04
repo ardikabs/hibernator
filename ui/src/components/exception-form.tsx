@@ -1,5 +1,7 @@
 "use client";
 
+import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog";
+import { describeExceptionDeletion } from "@/lib/views/delete-confirmation";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { createBrowserApiClient } from "@/lib/api/client";
@@ -10,16 +12,47 @@ import {
   type ExceptionType,
   type ExecutionOverride,
   type HibernatePlan,
-  type OffHourWindow,
   type ParsedApiError,
   type ScheduleException,
   type ScheduleExceptionSpec,
   type TargetOverride,
 } from "@/lib/api/types";
-import { datetimeLocalToRfc3339, isoToDatetimeLocal } from "@/lib/forms/datetime";
+import { isoToDatetimeLocal } from "@/lib/forms/datetime";
+import { findExecutor } from "@/lib/executors/catalog";
+import { useExecutorCatalog } from "@/lib/executors/use-executor-catalog";
+import { findBlockingParamErrors } from "@/lib/executors/validate";
+import { parseParams } from "@/lib/params/schema";
+import { Combobox } from "./combobox";
+import { ParamsEditor } from "./params-editor";
+import {
+  editWindow,
+  loadStoredWindow,
+  moveWindowToPlanZone,
+  PLAN_ZONE,
+  reconcileValidity,
+  reconcileWindows,
+  resolveEntryZones,
+  resolveZone,
+  toStoredWindows,
+  type ValidityDraft,
+  type WindowDraft,
+  type ZoneRef,
+} from "@/lib/forms/exception-zones";
+import { formatOffset, isValidTimezone, offsetMinutes } from "@/lib/forms/timezones";
 import { leadTimeApplies, resolveLeadTime, validateScheduleWindow } from "@/lib/forms/validation";
+import {
+  convertWindow,
+  describeWindow,
+  findOffsetChange,
+  formatDays,
+  formatShift,
+  zonedWallToInstant,
+} from "@/lib/forms/zoned-time";
 import { downloadYamlFile, exportScheduleExceptionYaml } from "@/lib/yaml/export";
 import { formatGitOpsTool, OwnershipBadge } from "./ownership-badge";
+import { useTimezonePreference } from "./timezone-context";
+import { formatInTimezone } from "./timezone-timestamp";
+import { DEFAULT_NAMESPACE } from "@/lib/forms/defaults";
 
 const ALL_DAYS: DayOfWeek[] = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"];
 
@@ -48,6 +81,21 @@ function defaultEndLocal(): string {
   const end = new Date(Date.now() + 24 * 3600 * 1000);
   end.setUTCMinutes(0, 0, 0);
   return isoToDatetimeLocal(end.toISOString());
+}
+
+function zoneWithOffset(tz: string, atMs: number): string {
+  return `${tz} (${formatOffset(offsetMinutes(tz, atMs))})`;
+}
+
+function validityError(label: string, draft: ValidityDraft): string | undefined {
+  const result = zonedWallToInstant(draft.wall, draft.zone);
+  if (result.ok) {
+    return undefined;
+  }
+  if (result.reason === "nonexistent") {
+    return `${label} ${draft.wall.replace("T", " ")} does not exist in ${draft.zone}: the clocks jump forward then. Pick a later time.`;
+  }
+  return `${label} must be a valid date and time.`;
 }
 
 function toTargetOverrideDrafts(overrides?: TargetOverride[]): TargetOverrideDraft[] {
@@ -83,7 +131,7 @@ export function ExceptionForm({
   mode,
   initialException,
   defaultPlanName = "",
-  defaultNamespace = "default",
+  defaultNamespace = DEFAULT_NAMESPACE,
   onSuccess,
   onDeleted,
 }: ExceptionFormProps) {
@@ -106,29 +154,32 @@ export function ExceptionForm({
   const [exceptionType, setExceptionType] = useState<ExceptionType>(
     initialException?.spec.type ?? "suspend",
   );
-  const [validFrom, setValidFrom] = useState<string>(() =>
-    initialException?.spec.validFrom
+  // Validity times are typed as wall times in a zone and kept as typed; they become UTC instants
+  // on save. They start out in UTC (stored values, or the defaults) and follow the entry zone.
+  const [validFrom, setValidFrom] = useState<ValidityDraft>(() => ({
+    wall: initialException?.spec.validFrom
       ? isoToDatetimeLocal(initialException.spec.validFrom)
       : defaultStartLocal(),
-  );
-  const [validUntil, setValidUntil] = useState<string>(() =>
-    initialException?.spec.validUntil
+    zone: "UTC",
+  }));
+  const [validUntil, setValidUntil] = useState<ValidityDraft>(() => ({
+    wall: initialException?.spec.validUntil
       ? isoToDatetimeLocal(initialException.spec.validUntil)
       : defaultEndLocal(),
-  );
+    zone: "UTC",
+  }));
   const [leadTime, setLeadTime] = useState<string>(initialException?.spec.leadTime ?? "");
 
-  const [windows, setWindows] = useState<OffHourWindow[]>(
+  // Windows remember the zone they are written in. Stored windows are in the plan's zone.
+  const [windows, setWindows] = useState<WindowDraft[]>(
     () =>
-      initialException?.spec.windows.map((w) => ({
-        start: w.start,
-        end: w.end,
-        daysOfWeek: [...w.daysOfWeek],
-      })) ?? [
+      initialException?.spec.windows.map(loadStoredWindow) ?? [
         {
           start: "00:00",
           end: "23:59",
           daysOfWeek: ["MON", "TUE", "WED", "THU", "FRI"],
+          zone: PLAN_ZONE,
+          pristine: true,
         },
       ],
   );
@@ -143,12 +194,47 @@ export function ExceptionForm({
 
   const [availablePlans, setAvailablePlans] = useState<HibernatePlan[]>([]);
   const [submitting, setSubmitting] = useState<boolean>(false);
-  const [deleting, setDeleting] = useState<boolean>(false);
   const [confirmDelete, setConfirmDelete] = useState<boolean>(false);
   const [validationError, setValidationError] = useState<string>("");
   const [apiError, setApiError] = useState<ParsedApiError | null>(null);
   const [showYaml, setShowYaml] = useState<boolean>(false);
   const [copyFeedback, setCopyFeedback] = useState<string>("");
+
+  const { mode: displayMode, viewerTimezone } = useTimezonePreference();
+  const executorCatalog = useExecutorCatalog();
+  const selectedPlan = availablePlans.find(
+    (p) => p.metadata.name === planName.trim() && p.metadata.namespace === (planNamespace.trim() || namespace.trim()),
+  );
+  const planTimezone =
+    selectedPlan && isValidTimezone(selectedPlan.spec.schedule.timezone) ? selectedPlan.spec.schedule.timezone : undefined;
+  const entryZones = resolveEntryZones(displayMode, viewerTimezone, planTimezone);
+
+  const fromInstant = zonedWallToInstant(validFrom.wall, validFrom.zone);
+  const untilInstant = zonedWallToInstant(validUntil.wall, validUntil.zone);
+  const fromMs = fromInstant.ok ? Date.parse(fromInstant.iso) : NaN;
+  const untilMs = untilInstant.ok ? Date.parse(untilInstant.iso) : NaN;
+  // Windows typed in another zone convert with the offsets in effect when the exception starts.
+  const conversionRefMs = Number.isNaN(fromMs) ? Date.now() : fromMs;
+
+  useEffect(() => {
+    setValidFrom((draft) => reconcileValidity(draft, entryZones.validity));
+    setValidUntil((draft) => reconcileValidity(draft, entryZones.validity));
+  }, [entryZones.validity]);
+
+  useEffect(() => {
+    setWindows((drafts) => reconcileWindows(drafts, entryZones.windows, planTimezone, conversionRefMs));
+  }, [entryZones.windows, planTimezone, conversionRefMs]);
+
+  function zoneLabel(zone: ZoneRef): string {
+    if (zone === PLAN_ZONE) {
+      return planTimezone ? `${planTimezone}, the plan's timezone` : "the plan's timezone";
+    }
+    return zone === viewerTimezone ? `${zone}, your timezone` : zone;
+  }
+
+  function updateWindow(idx: number, patch: Partial<WindowDraft>) {
+    setWindows((prev) => prev.map((item, i) => (i === idx ? editWindow(item, patch) : item)));
+  }
 
   useEffect(() => {
     let active = true;
@@ -184,19 +270,24 @@ export function ExceptionForm({
     if (!trimmedPlanName) {
       return { error: "Target HibernatePlan name is required." };
     }
-    if (!validFrom.trim() || !validUntil.trim()) {
-      return { error: "Both validFrom and validUntil timestamps are required." };
+    if (!validFrom.wall.trim() || !validUntil.wall.trim()) {
+      return { error: "Both Valid From and Valid Until are required." };
     }
-
-    const rfcFrom = datetimeLocalToRfc3339(validFrom);
-    const rfcUntil = datetimeLocalToRfc3339(validUntil);
-    const fromMs = Date.parse(rfcFrom);
-    const untilMs = Date.parse(rfcUntil);
-    if (Number.isNaN(fromMs) || Number.isNaN(untilMs)) {
-      return { error: "validFrom and validUntil must be valid date-time values." };
+    const fromError = validityError("Valid From", validFrom);
+    if (fromError) {
+      return { error: fromError };
     }
+    const untilError = validityError("Valid Until", validUntil);
+    if (untilError) {
+      return { error: untilError };
+    }
+    if (!fromInstant.ok || !untilInstant.ok) {
+      return { error: "Valid From and Valid Until must be valid date-time values." };
+    }
+    const rfcFrom = fromInstant.iso;
+    const rfcUntil = untilInstant.iso;
     if (untilMs <= fromMs) {
-      return { error: "validUntil must be after validFrom." };
+      return { error: "Valid Until must be after Valid From." };
     }
 
     if (windows.length === 0) {
@@ -207,6 +298,25 @@ export function ExceptionForm({
       if (windowError) {
         return { error: windowError };
       }
+    }
+    const stored = toStoredWindows(windows, planTimezone, conversionRefMs);
+    if (!stored.ok) {
+      const draft = windows[stored.index];
+      const label = `Window #${stored.index + 1}`;
+      if (stored.reason === "plan-unknown") {
+        return {
+          error: `${label} is typed in ${resolveZone(draft.zone, planTimezone) ?? "another zone"}, but the console cannot find the target plan's timezone to convert it. Pick the plan from the list.`,
+        };
+      }
+      if (stored.reason === "inexact" && planTimezone) {
+        const converted = convertWindow(draft, resolveZone(draft.zone, planTimezone) ?? planTimezone, planTimezone, conversionRefMs);
+        return {
+          error: `${label} cannot be stored in ${planTimezone}: there it would hibernate on ${formatDays(
+            converted?.startDays ?? [],
+          )} but wake on ${formatDays(converted?.endDays ?? [])}. Type it in ${planTimezone} instead.`,
+        };
+      }
+      return { error: `${label} has times the console cannot read.` };
     }
 
     const resolvedLeadTime = resolveLeadTime(exceptionType, leadTime);
@@ -220,22 +330,11 @@ export function ExceptionForm({
       if (!ov.targetName.trim()) {
         return { error: `Target override #${i + 1} requires a target name.` };
       }
-      let parsedParams: Record<string, unknown> | undefined;
-      if (ov.parametersJson.trim().length > 0) {
-        try {
-          const parsed: unknown = JSON.parse(ov.parametersJson);
-          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-            return { error: `Target override "${ov.targetName}" parameters must be a JSON object.` };
-          }
-          parsedParams = parsed as Record<string, unknown>;
-        } catch (err) {
-          return {
-            error: `Target override "${ov.targetName}" has invalid JSON parameters: ${
-              err instanceof Error ? err.message : "parse error"
-            }`,
-          };
-        }
+      const parsed = parseParams(ov.parametersJson);
+      if (!parsed.ok) {
+        return { error: `Target override "${ov.targetName}" has invalid JSON parameters: ${parsed.error}` };
       }
+      const parsedParams = Object.keys(parsed.value).length > 0 ? parsed.value : undefined;
       builtOverrides.push({
         targetName: ov.targetName.trim(),
         ...(ov.disabled ? { disabled: true } : {}),
@@ -252,11 +351,7 @@ export function ExceptionForm({
       validFrom: rfcFrom,
       validUntil: rfcUntil,
       ...(resolvedLeadTime.value ? { leadTime: resolvedLeadTime.value } : {}),
-      windows: windows.map((w) => ({
-        start: w.start.trim(),
-        end: w.end.trim(),
-        daysOfWeek: [...w.daysOfWeek],
-      })),
+      windows: stored.windows,
       ...(builtOverrides.length > 0 ? { targetOverrides: builtOverrides } : {}),
     };
 
@@ -289,6 +384,8 @@ export function ExceptionForm({
     leadTime,
     windows,
     targetOverrides,
+    planTimezone,
+    conversionRefMs,
   ]);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -309,6 +406,20 @@ export function ExceptionForm({
     setSubmitting(true);
     try {
       const client = createBrowserApiClient();
+      // The webhook checks override parameters on their own with the executor's validators.
+      const paramErrors = await findBlockingParamErrors(
+        client,
+        (built.request.spec.targetOverrides ?? []).flatMap((ov) => {
+          const type = selectedPlan?.spec.targets.find((t) => t.name === ov.targetName)?.type;
+          return ov.parameters && type && executorCatalog.source === "server" && findExecutor(executorCatalog.executors, type)
+            ? [{ subject: `Target override "${ov.targetName}"`, type, params: ov.parameters as Record<string, unknown> }]
+            : [];
+        }),
+      );
+      if (paramErrors) {
+        setValidationError(paramErrors);
+        return;
+      }
       if (isEdit && initialException) {
         const { data, error, response } = await client.PUT(
           "/api/v1/exceptions/{namespace}/{name}",
@@ -363,43 +474,25 @@ export function ExceptionForm({
     }
   }
 
-  async function handleDelete() {
-    if (!isEdit || !initialException || isReadOnly) {
-      return;
+  async function deleteResource(): Promise<ParsedApiError | null> {
+    if (!initialException) {
+      return null;
     }
-    setApiError(null);
-    setDeleting(true);
     try {
-      const client = createBrowserApiClient();
-      const { error, response } = await client.DELETE(
-        "/api/v1/exceptions/{namespace}/{name}",
-        {
-          params: {
-            path: {
-              namespace: initialException.metadata.namespace,
-              name: initialException.metadata.name,
-            },
-          },
-        },
-      );
-      if (error || !response.ok) {
-        setApiError(parseApiError(error, response.status));
-        return;
-      }
-      if (onDeleted) {
-        onDeleted();
-      } else if (typeof window !== "undefined") {
-        window.location.assign("/exceptions");
-      }
-    } catch {
-      setApiError({
-        status: 500,
-        code: "network_error",
-        message: "Failed to delete ScheduleException due to a network error.",
+      const { error, response } = await createBrowserApiClient().DELETE("/api/v1/exceptions/{namespace}/{name}", {
+        params: { path: { namespace: initialException.metadata.namespace, name: initialException.metadata.name } },
       });
-    } finally {
-      setDeleting(false);
-      setConfirmDelete(false);
+      return error || !response.ok ? parseApiError(error, response.status) : null;
+    } catch {
+      return { status: 500, code: "network_error", message: "Couldn't reach the server to delete the exception." };
+    }
+  }
+
+  function afterDelete() {
+    if (onDeleted) {
+      onDeleted();
+    } else if (typeof window !== "undefined") {
+      window.location.assign("/exceptions");
     }
   }
 
@@ -411,6 +504,59 @@ export function ExceptionForm({
     } catch {
       setCopyFeedback("Unable to access clipboard. Use Download YAML instead.");
     }
+  }
+
+  const zoneNote = planTimezone
+    ? planTimezone === viewerTimezone
+      ? `This plan runs on ${zoneWithOffset(planTimezone, conversionRefMs)}, the same as your browser.`
+      : `This plan runs on ${zoneWithOffset(planTimezone, conversionRefMs)}. You're on ${zoneWithOffset(viewerTimezone, conversionRefMs)}.`
+    : `No plan picked from the list yet, so the validity period is in your timezone (${zoneWithOffset(viewerTimezone, conversionRefMs)}) and windows are in the plan's own timezone.`;
+  const entryNote = planTimezone
+    ? `Times below are in ${entryZones.validity}, following the Time selector at the top.`
+    : "";
+
+  // A daylight-saving change inside the validity period moves converted windows by the change.
+  const convertedFrom = Array.from(
+    new Set(
+      windows
+        .map((w) => resolveZone(w.zone, planTimezone))
+        .filter((tz): tz is string => Boolean(tz) && tz !== planTimezone),
+    ),
+  );
+  const offsetWarnings =
+    planTimezone && !Number.isNaN(fromMs) && !Number.isNaN(untilMs)
+      ? convertedFrom.flatMap((tz) => {
+          const change = findOffsetChange(planTimezone, tz, fromMs, untilMs);
+          if (!change) {
+            return [];
+          }
+          const direction = change.afterMinutes > change.beforeMinutes ? "later" : "earlier";
+          return [
+            `Daylight saving changes the gap between ${tz} and ${planTimezone} on ${formatInTimezone(
+              new Date(change.atMs).toISOString(),
+              entryZones.validity,
+            )}. Windows typed in ${tz} are stored with the gap at Valid From, so after that date they run ${formatShift(
+              change.afterMinutes - change.beforeMinutes,
+            )} ${direction} in ${tz} time. Split the exception at that date, or type the windows in ${planTimezone}.`,
+          ];
+        })
+      : [];
+
+  function validityHint(instant: ReturnType<typeof zonedWallToInstant>, draft: ValidityDraft) {
+    if (!instant.ok) {
+      return instant.reason === "nonexistent" ? (
+        <span className="field__hint field__hint--error" role="alert">
+          This time does not exist in {draft.zone}: the clocks jump forward then.
+        </span>
+      ) : null;
+    }
+    const showLocal = displayMode === "both" && draft.zone !== viewerTimezone;
+    return (
+      <span className="field__echo" data-validity-echo="true">
+        {showLocal ? `Your time: ${formatInTimezone(instant.iso, viewerTimezone)}. ` : ""}
+        Stored as {instant.iso.replace(".000Z", "Z")}.
+      </span>
+    );
   }
 
   return (
@@ -498,7 +644,7 @@ export function ExceptionForm({
                 onChange={(e) => setNamespace(e.target.value)}
                 readOnly={isEdit}
                 disabled={isEdit || isReadOnly}
-                placeholder="default"
+                placeholder={DEFAULT_NAMESPACE}
                 required
               />
             </label>
@@ -572,6 +718,10 @@ export function ExceptionForm({
       {/* Exception Type & Validity */}
       <section className="panel">
         <h2 className="section-title">Exception Behavior & Validity Window</h2>
+        <p className="zone-note" data-zone-note="true">
+          <span>{zoneNote}</span>
+          {entryNote ? <span className="zone-note__entry">{entryNote}</span> : null}
+        </p>
         <fieldset disabled={isReadOnly} style={{ border: "none", padding: 0, margin: 0 }}>
           <div className="grid-2">
             <label className="field">
@@ -616,26 +766,29 @@ export function ExceptionForm({
             </label>
 
             <label className="field">
-              <span className="field__label">Valid From (UTC)</span>
+              <span className="field__label">Valid From ({validFrom.zone})</span>
               <input
                 type="datetime-local"
                 className="input"
-                value={validFrom}
-                onChange={(e) => setValidFrom(e.target.value)}
+                value={validFrom.wall}
+                onChange={(e) => setValidFrom({ wall: e.target.value, zone: validFrom.zone })}
                 required
+                data-valid-from="true"
               />
-              <span className="field__hint">Serialized as RFC3339 UTC timestamp.</span>
+              {validityHint(fromInstant, validFrom)}
             </label>
 
             <label className="field">
-              <span className="field__label">Valid Until (UTC)</span>
+              <span className="field__label">Valid Until ({validUntil.zone})</span>
               <input
                 type="datetime-local"
                 className="input"
-                value={validUntil}
-                onChange={(e) => setValidUntil(e.target.value)}
+                value={validUntil.wall}
+                onChange={(e) => setValidUntil({ wall: e.target.value, zone: validUntil.zone })}
                 required
+                data-valid-until="true"
               />
+              {validityHint(untilInstant, validUntil)}
             </label>
           </div>
         </fieldset>
@@ -654,13 +807,28 @@ export function ExceptionForm({
             onClick={() =>
               setWindows((prev) => [
                 ...prev,
-                { start: "00:00", end: "23:59", daysOfWeek: ["SAT", "SUN"] },
+                {
+                  start: "00:00",
+                  end: "23:59",
+                  daysOfWeek: ["SAT", "SUN"],
+                  zone: entryZones.windows,
+                  pristine: true,
+                },
               ])
             }
           >
             Add Window
           </button>
         </div>
+        <p className="field__hint" style={{ margin: "-0.25rem 0 0.75rem" }}>
+          Windows are typed in {zoneLabel(entryZones.windows)}. The controller reads them in the plan&apos;s
+          timezone, so the console converts them and shows what it will store.
+        </p>
+        {offsetWarnings.map((warning) => (
+          <div key={warning} className="banner banner--warning" role="alert" style={{ marginBottom: "0.75rem" }}>
+            {warning}
+          </div>
+        ))}
 
         <fieldset disabled={isReadOnly} style={{ border: "none", padding: 0, margin: 0 }}>
           <div className="stack">
@@ -674,7 +842,12 @@ export function ExceptionForm({
                 }}
               >
                 <div className="row" style={{ justifyContent: "space-between", marginBottom: "0.6rem" }}>
-                  <strong style={{ fontSize: "0.85rem" }}>Window #{idx + 1}</strong>
+                  <strong style={{ fontSize: "0.85rem" }}>
+                    Window #{idx + 1}{" "}
+                    <span className="muted" style={{ fontWeight: 500 }}>
+                      in {zoneLabel(win.zone)}
+                    </span>
+                  </strong>
                   {windows.length > 1 ? (
                     <button
                       type="button"
@@ -693,11 +866,7 @@ export function ExceptionForm({
                       type="text"
                       className="input"
                       value={win.start}
-                      onChange={(e) =>
-                        setWindows((prev) =>
-                          prev.map((item, i) => (i === idx ? { ...item, start: e.target.value } : item)),
-                        )
-                      }
+                      onChange={(e) => updateWindow(idx, { start: e.target.value })}
                       placeholder="00:00"
                     />
                   </label>
@@ -707,11 +876,7 @@ export function ExceptionForm({
                       type="text"
                       className="input"
                       value={win.end}
-                      onChange={(e) =>
-                        setWindows((prev) =>
-                          prev.map((item, i) => (i === idx ? { ...item, end: e.target.value } : item)),
-                        )
-                      }
+                      onChange={(e) => updateWindow(idx, { end: e.target.value })}
                       placeholder="23:59"
                     />
                   </label>
@@ -729,19 +894,11 @@ export function ExceptionForm({
                           className={`btn btn--sm${active ? " btn--active" : ""}`}
                           aria-pressed={active}
                           onClick={() =>
-                            setWindows((prev) =>
-                              prev.map((item, i) => {
-                                if (i !== idx) {
-                                  return item;
-                                }
-                                const nextDays = active
-                                  ? item.daysOfWeek.filter((d) => d !== day)
-                                  : ALL_DAYS.filter(
-                                      (d) => d === day || item.daysOfWeek.includes(d),
-                                    );
-                                return { ...item, daysOfWeek: nextDays };
-                              }),
-                            )
+                            updateWindow(idx, {
+                              daysOfWeek: active
+                                ? win.daysOfWeek.filter((d) => d !== day)
+                                : ALL_DAYS.filter((d) => d === day || win.daysOfWeek.includes(d)),
+                            })
                           }
                         >
                           {day}
@@ -750,6 +907,20 @@ export function ExceptionForm({
                     })}
                   </div>
                 </div>
+                <WindowCaption
+                  draft={win}
+                  planTimezone={planTimezone}
+                  viewerTimezone={viewerTimezone}
+                  windowsEntryZone={entryZones.windows}
+                  showLocal={displayMode !== "plan"}
+                  refMs={conversionRefMs}
+                  readOnly={isReadOnly}
+                  onTypeInPlanZone={() =>
+                    setWindows((prev) =>
+                      prev.map((item, i) => (i === idx ? moveWindowToPlanZone(item, planTimezone, conversionRefMs) : item)),
+                    )
+                  }
+                />
               </div>
             ))}
           </div>
@@ -810,22 +981,21 @@ export function ExceptionForm({
                   </div>
 
                   <div className="grid-2">
-                    <label className="field">
-                      <span className="field__label">Target Name</span>
-                      <input
-                        type="text"
-                        className="input"
-                        value={ov.targetName}
-                        onChange={(e) =>
-                          setTargetOverrides((prev) =>
-                            prev.map((item, i) =>
-                              i === idx ? { ...item, targetName: e.target.value } : item,
-                            ),
-                          )
-                        }
-                        placeholder="e.g. primary-db"
-                      />
-                    </label>
+                    <Combobox
+                      label="Target Name"
+                      value={ov.targetName}
+                      options={(selectedPlan?.spec.targets ?? []).map((t) => ({
+                        value: t.name,
+                        description: `${t.type} on ${t.connectorRef.kind} ${t.connectorRef.name}`,
+                      }))}
+                      onChange={(value) =>
+                        setTargetOverrides((prev) =>
+                          prev.map((item, i) => (i === idx ? { ...item, targetName: value } : item)),
+                        )
+                      }
+                      placeholder="e.g. primary-db"
+                      hint={selectedPlan ? undefined : "Pick the plan first to choose from its targets."}
+                    />
                     <label className="row" style={{ alignSelf: "end", paddingBottom: "0.45rem" }}>
                       <input
                         type="checkbox"
@@ -842,21 +1012,25 @@ export function ExceptionForm({
                     </label>
                   </div>
 
-                  <label className="field" style={{ marginTop: "0.65rem" }}>
-                    <span className="field__label">Override Parameters (optional JSON object)</span>
-                    <textarea
-                      className="textarea mono"
-                      value={ov.parametersJson}
-                      onChange={(e) =>
-                        setTargetOverrides((prev) =>
-                          prev.map((item, i) =>
-                            i === idx ? { ...item, parametersJson: e.target.value } : item,
-                          ),
-                        )
-                      }
-                      placeholder='{"minSize": 2}'
-                    />
-                  </label>
+                  {(() => {
+                    const type = selectedPlan?.spec.targets.find((t) => t.name === ov.targetName.trim())?.type ?? "";
+                    return (
+                      <ParamsEditor
+                        key={type}
+                        label="Override Parameters"
+                        executorType={type}
+                        executor={type ? findExecutor(executorCatalog.executors, type) : undefined}
+                        value={ov.parametersJson}
+                        onChange={(value) =>
+                          setTargetOverrides((prev) =>
+                            prev.map((item, i) => (i === idx ? { ...item, parametersJson: value } : item)),
+                          )
+                        }
+                        placeholder='{"awaitCompletion": {"enabled": true}}'
+                        missingTypeHint="Pick one of the plan's targets to get a form for its parameters."
+                      />
+                    );
+                  })()}
                 </div>
               ))}
             </div>
@@ -932,39 +1106,110 @@ export function ExceptionForm({
 
         {isEdit ? (
           <div className="actions">
-            {confirmDelete ? (
-              <>
-                <span className="field__hint">Confirm permanent deletion?</span>
-                <button
-                  type="button"
-                  className="btn btn--danger btn--sm"
-                  disabled={isReadOnly || deleting}
-                  onClick={handleDelete}
-                >
-                  {deleting ? "Deleting..." : "Yes, Delete Exception"}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn--sm"
-                  onClick={() => setConfirmDelete(false)}
-                  disabled={deleting}
-                >
-                  Keep Exception
-                </button>
-              </>
-            ) : (
-              <button
-                type="button"
-                className="btn btn--danger"
-                disabled={isReadOnly || deleting}
-                onClick={() => setConfirmDelete(true)}
-              >
-                Delete Exception
-              </button>
-            )}
+            <button
+              type="button"
+              className="btn btn--danger"
+              disabled={isReadOnly}
+              onClick={() => setConfirmDelete(true)}
+            >
+              Delete Exception
+            </button>
+            {confirmDelete && initialException ? (
+              <ConfirmDeleteDialog
+                noun="exception"
+                namespace={initialException.metadata.namespace}
+                name={initialException.metadata.name}
+                consequences={describeExceptionDeletion(initialException)}
+                onConfirm={deleteResource}
+                onCancel={() => setConfirmDelete(false)}
+                onDeleted={afterDelete}
+              />
+            ) : null}
           </div>
         ) : null}
       </div>
     </form>
+  );
+}
+
+interface WindowCaptionProps {
+  draft: WindowDraft;
+  planTimezone: string | undefined;
+  viewerTimezone: string;
+  windowsEntryZone: ZoneRef;
+  /** Echo the operator's own time under plan-zone windows (Both, and windows kept in plan time). */
+  showLocal: boolean;
+  refMs: number;
+  readOnly: boolean;
+  onTypeInPlanZone: () => void;
+}
+
+// What the console will store for a window, or why it cannot, under the window's fields.
+function WindowCaption({
+  draft,
+  planTimezone,
+  viewerTimezone,
+  windowsEntryZone,
+  showLocal,
+  refMs,
+  readOnly,
+  onTypeInPlanZone,
+}: WindowCaptionProps) {
+  if (!planTimezone) {
+    return null;
+  }
+  const from = resolveZone(draft.zone, planTimezone) ?? planTimezone;
+
+  if (from !== planTimezone) {
+    const stored = convertWindow(draft, from, planTimezone, refMs);
+    if (!stored) {
+      return null;
+    }
+    if (stored.exact) {
+      return (
+        <p className="field__echo" style={{ margin: "0.6rem 0 0" }} data-window-stored="true">
+          Stored in {planTimezone} as {describeWindow(stored)}.
+        </p>
+      );
+    }
+    return (
+      <div className="banner banner--warning" role="alert" style={{ marginTop: "0.6rem" }} data-window-inexact="true">
+        <p style={{ margin: 0 }}>
+          This window cannot be stored exactly in {planTimezone}: there it would hibernate on{" "}
+          {formatDays(stored.startDays)} but wake on {formatDays(stored.endDays)}, and a window has one set of
+          days for both.
+        </p>
+        <button
+          type="button"
+          className="btn btn--sm"
+          style={{ marginTop: "0.5rem" }}
+          disabled={readOnly}
+          onClick={onTypeInPlanZone}
+        >
+          Type this window in {planTimezone}
+        </button>
+      </div>
+    );
+  }
+
+  // Written in the plan's zone: show the operator's own time beside it.
+  if (viewerTimezone === planTimezone) {
+    return null;
+  }
+  const local = convertWindow(draft, planTimezone, viewerTimezone, refMs);
+  if (!local) {
+    return null;
+  }
+  const keptInPlanZone = windowsEntryZone !== PLAN_ZONE && !draft.pristine;
+  if (!showLocal && !keptInPlanZone) {
+    return null;
+  }
+  return (
+    <p className="field__echo" style={{ margin: "0.6rem 0 0" }} data-window-local="true">
+      {keptInPlanZone && !local.exact
+        ? `Shown in ${planTimezone}: in your timezone this window's start and end fall on different days, so it can only be typed in the plan's time. `
+        : ""}
+      Your time ({viewerTimezone}): {describeWindow(local)}.
+    </p>
   );
 }

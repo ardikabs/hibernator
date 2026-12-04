@@ -187,20 +187,32 @@ func TestPreSuspensionState_Suspension_RecordsTimestampInStatus(t *testing.T) {
 	assert.NotZero(t, plan.Status.LastTransitionTime.Time)
 }
 
-func TestPreSuspensionState_AutoSuspend_SetsSuspendSpec(t *testing.T) {
-	// When triggered via suspend-until (Spec.Suspend=false), performSuspension
-	// must patch Spec.Suspend=true so that PhaseSuspended is always consistent
-	// with Spec.Suspend regardless of how the suspension was triggered.
+func TestPreSuspensionState_AnnotationOnlySuspend_LeavesSpecUntouched(t *testing.T) {
+	// Annotation-only suspension (suspend-until in the future, Spec.Suspend=false) must
+	// not write spec: a GitOps tool that owns spec would revert the change, and the
+	// whole point of the annotation form is that it never drifts from Git.
 	plan := basePlanForState("p", hibernatorv1alpha1.PhaseActive)
-	// Spec.Suspend intentionally left false — simulates annotation-driven path.
-	c := newHandlerFakeClient(plan)
+	plan.Annotations = map[string]string{
+		wellknown.AnnotationSuspendUntil: time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+	}
+	var patches []string
+	c := newPatchRecordingClient(&patches, plan)
 	ps := newPreSuspensionState(plan, c)
 
 	_, err := ps.Handle(context.Background())
 	require.NoError(t, err)
 
-	assert.True(t, plan.Spec.Suspend,
-		"performSuspension should set Spec.Suspend=true even on the auto-suspend path")
+	assert.False(t, plan.Spec.Suspend, "annotation-only suspension must leave Spec.Suspend=false")
+	assert.Equal(t, string(hibernatorv1alpha1.PhaseActive), plan.Annotations[wellknown.AnnotationSuspendedAtPhase],
+		"suspended-at-phase bookkeeping still applies")
+	require.NotEmpty(t, patches)
+	for _, p := range patches {
+		assert.NotContains(t, p, `"spec"`, "no patch may touch spec on the annotation-only path")
+	}
+
+	var live hibernatorv1alpha1.HibernatePlan
+	require.NoError(t, c.Get(context.Background(), client.ObjectKeyFromObject(plan), &live))
+	assert.False(t, live.Spec.Suspend)
 }
 
 // ---------------------------------------------------------------------------

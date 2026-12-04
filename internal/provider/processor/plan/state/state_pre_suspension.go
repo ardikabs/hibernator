@@ -69,11 +69,9 @@ func (s *preSuspensionState) performSuspension(ctx context.Context) (StateResult
 		plan.Annotations = make(map[string]string)
 	}
 
-	if !plan.Spec.Suspend {
-		// auto-suspend path (triggered by suspend-until without explicit Spec.Suspend):
-		// align Spec with the PhaseSuspended status we are about to write.
-		plan.Spec.Suspend = true
-	}
+	// Spec is left alone on the annotation-only path (suspend-until in the future,
+	// Spec.Suspend=false): the annotation itself is the suspension, and writing spec here
+	// would drift from a GitOps source of truth that the GitOps tool then reverts.
 
 	// Clear conflicting operational annotations before entering suspension.
 	// These annotations represent competing user intents that should not persist

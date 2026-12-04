@@ -58,7 +58,8 @@ const (
 	// PhaseWakingUp means a wakeup (restore) operation is in progress.
 	// Runner Jobs are being dispatched to restore targets using persisted restore data.
 	PhaseWakingUp PlanPhase = "WakingUp"
-	// PhaseSuspended means the plan has been administratively paused via spec.suspend=true.
+	// PhaseSuspended means the plan has been administratively paused, through spec.suspend=true
+	// or a future hibernator.ardikabs.com/suspend-until annotation.
 	// No schedule evaluation or execution occurs while suspended.
 	PhaseSuspended PlanPhase = "Suspended"
 	// PhaseError means an execution operation failed and all configured retries have been exhausted.

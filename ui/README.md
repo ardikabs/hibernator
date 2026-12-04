@@ -10,7 +10,7 @@ For operating the UI (installation, sign-in, access control), see the [Web UI gu
 
 | Path | Contents |
 |------|----------|
-| `src/app/(dashboard)/` | Pages: status board, plans, exceptions, upcoming, timeline |
+| `src/app/(dashboard)/` | Pages: status board, connectors, plans, exceptions, upcoming, timeline |
 | `src/app/api/auth/` | Sign-in, OAuth callback, logout and provider-list routes |
 | `src/app/api/v1/[...path]/` | Proxy to `hibernator-api`, including the SSE streams |
 | `src/components/` | Shared components and the fleet-events provider |
@@ -18,7 +18,9 @@ For operating the UI (installation, sign-in, access control), see the [Web UI gu
 | `src/lib/proxy/` | The proxy to `hibernator-api`, including how the BFF authenticates to it |
 | `src/lib/api/` | Generated OpenAPI types and the typed client |
 | `src/lib/views/`, `src/lib/forms/`, `src/lib/hooks/` | View models, form helpers and hooks, with unit tests next to them |
-| `src/lib/theme.ts`, `src/components/theme-*.tsx` | Light, dark and system appearance: the saved choice, the pre-paint script and the top-bar selector |
+| `src/lib/executors/`, `src/lib/params/`, `src/components/params-editor.tsx` | The executor catalog, parameter validation, and the parameters form built from each executor's schema |
+| `src/components/combobox.tsx` | The combobox used for executor types, time zones and connector names |
+| `src/lib/theme.ts`, `src/components/theme-*.tsx`, `app-footer.tsx` | Light, dark and system appearance: the saved choice, the pre-paint script and the Appearance switch in the footer |
 | `src/app/icon.svg` | Source of the browser icon. After editing it, run `node scripts/generate-icons.mjs` to rebuild `favicon.ico` and `apple-icon.png` |
 | `src/lib/brand.ts` | The product name shown in the tab title, top bar and sign-in card (Hibernator Console) |
 
@@ -35,7 +37,9 @@ Sign-in normally goes through GitHub or GitLab, so the demo turns on [developmen
 | User | Access |
 |------|--------|
 | `github:demo-admin` | Everything |
-| `github:alice` | Plans, exceptions and logs in the `team-a` namespace only |
+| `github:alice` | Plans, exceptions and logs in the `team-a` namespace only, and read-only connectors |
+| `github:bob` | On-call: read everything, suspend and resume team-a plans |
+| `github:carol` | View everything, change nothing |
 
 Press Ctrl-C to stop everything. The cluster runs no Jobs, so a plan that is inside its off-hours window stays `Hibernating` and has no logs. The seed data is in `hack/dev-ui/demo/`.
 
@@ -142,6 +146,8 @@ npm run generate:api         # from ui/
 ```
 
 CI fails when either generated file is out of date.
+
+The target parameters form reads each executor's JSON Schema from `GET /api/v1/executors`. The schemas are generated from `pkg/executorparams` and embedded in the API. After changing a parameter struct or `pkg/executorparams/catalog.go`, run `make generate-executor-schemas` and commit `pkg/executorparams/schemas/`. The UI tests read those files too, so they fail if the form and the schemas disagree.
 
 ## Container Image
 

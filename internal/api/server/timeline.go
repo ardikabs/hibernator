@@ -18,6 +18,7 @@ import (
 	"github.com/ardikabs/hibernator/internal/api/auth"
 	v1 "github.com/ardikabs/hibernator/internal/api/v1"
 	"github.com/ardikabs/hibernator/internal/scheduler"
+	"github.com/ardikabs/hibernator/internal/suspension"
 )
 
 const (
@@ -79,6 +80,7 @@ func (s *Server) GetTimeline(w http.ResponseWriter, r *http.Request, params v1.G
 		return authorized[i].Namespace < authorized[j].Namespace
 	})
 
+	now := s.clock.Now()
 	rows := make([]v1.TimelinePlanRow, 0, len(authorized))
 	for i := range authorized {
 		p := &authorized[i]
@@ -88,18 +90,30 @@ func (s *Server) GetTimeline(w http.ResponseWriter, r *http.Request, params v1.G
 
 		schedExcs := timelineExceptionsInRange(excByPlan[p.Namespace+"/"+p.Name], from, to)
 
+		// Annotation-only suspension holds the schedule until its deadline; the schedule
+		// projection takes over from there.
+		projectFrom := from
 		var segments []v1.TimelineSegment
-		if p.Spec.Suspend {
-			segments = []v1.TimelineSegment{{
-				Start:          from,
-				End:            to,
-				EffectiveState: v1.TimelineEffectiveStateActive,
-				Layer:          v1.TimelineLayerSuspend,
-				Cause:          "plan suspended",
-			}}
-		} else if len(p.Spec.Schedule.OffHours) > 0 {
+		if !p.Spec.Suspend && suspension.AnnotationSuspended(p, now) {
+			deadline, _, _ := suspension.Deadline(p.Annotations)
+			if deadline.After(from) {
+				end := deadline
+				if end.After(to) {
+					end = to
+				}
+				segments = append(segments, suspendedSegment(from, end))
+				projectFrom = end
+			}
+		}
+
+		switch {
+		case p.Spec.Suspend:
+			segments = []v1.TimelineSegment{suspendedSegment(from, to)}
+		case !projectFrom.Before(to):
+			// The suspension covers the whole window.
+		case len(p.Spec.Schedule.OffHours) > 0:
 			projected, err := scheduler.ComputeTimeline(
-				from,
+				projectFrom,
 				to,
 				scheduler.ConvertAPIWindows(p.Spec.Schedule.OffHours),
 				p.Spec.Schedule.Timezone,
@@ -109,15 +123,15 @@ func (s *Server) GetTimeline(w http.ResponseWriter, r *http.Request, params v1.G
 				writeError(w, http.StatusInternalServerError, "timeline_failed", fmt.Sprintf("compute timeline for %s/%s: %v", p.Namespace, p.Name, err), nil)
 				return
 			}
-			segments = toV1TimelineSegments(projected)
-		} else {
-			segments = []v1.TimelineSegment{{
-				Start:          from,
+			segments = append(segments, toV1TimelineSegments(projected)...)
+		default:
+			segments = append(segments, v1.TimelineSegment{
+				Start:          projectFrom,
 				End:            to,
 				EffectiveState: v1.TimelineEffectiveStateActive,
 				Layer:          v1.TimelineLayerActive,
 				Cause:          "no off-hours configured",
-			}}
+			})
 		}
 
 		targets := make([]v1.TimelineTargetSummary, 0, len(p.Spec.Targets))
@@ -163,4 +177,14 @@ func timelineExceptionsInRange(exceptions []hibernatorv1alpha1.ScheduleException
 		out = append(out, scheduler.ConvertAPIException(exc))
 	}
 	return out
+}
+
+func suspendedSegment(from, to time.Time) v1.TimelineSegment {
+	return v1.TimelineSegment{
+		Start:          from,
+		End:            to,
+		EffectiveState: v1.TimelineEffectiveStateActive,
+		Layer:          v1.TimelineLayerSuspend,
+		Cause:          "plan suspended",
+	}
 }

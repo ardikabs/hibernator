@@ -3,10 +3,10 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import type { ReactNode } from "react";
-import { PRODUCT_NAME } from "@/lib/brand";
-import { useFleetEvents, type FleetStreamConnectionState } from "./fleet-events-context";
 import { SignOutButton } from "./sign-out-button";
-import { ThemeSwitcher } from "./theme-switcher";
+import { SyncIndicator } from "./sync-indicator";
+import { AppFooter } from "./app-footer";
+import { BrandMarkContent } from "./brand-mark";
 import { useTimezonePreference, type TimezoneDisplayMode } from "./timezone-context";
 
 export interface DashboardPrincipal {
@@ -33,6 +33,11 @@ const NAV_ITEMS: readonly NavItem[] = [
     matches: (pathname) => pathname === "/" || pathname.startsWith("/plans"),
   },
   {
+    href: "/connectors",
+    label: "Connectors",
+    matches: (pathname) => pathname === "/connectors" || pathname.startsWith("/connectors/"),
+  },
+  {
     href: "/timeline",
     label: "Timeline",
     matches: (pathname) => pathname === "/timeline" || pathname.startsWith("/timeline/"),
@@ -49,29 +54,9 @@ const NAV_ITEMS: readonly NavItem[] = [
   },
 ];
 
-function formatStreamStatus(status: FleetStreamConnectionState): {
-  label: string;
-  modifier: string;
-} {
-  switch (status) {
-    case "connected":
-      return { label: "Live", modifier: "stream-indicator--connected" };
-    case "reconnecting":
-      return { label: "Reconnecting", modifier: "stream-indicator--reconnecting" };
-    case "error":
-      return { label: "Offline", modifier: "stream-indicator--error" };
-    case "connecting":
-    default:
-      return { label: "Connecting", modifier: "" };
-  }
-}
-
 export function DashboardShell({ principal, children }: DashboardShellProps) {
   const pathname = usePathname() || "/";
   const { mode, setMode, viewerTimezone } = useTimezonePreference();
-  const { status: streamStatus, lastEventAt } = useFleetEvents();
-
-  const streamMeta = formatStreamStatus(streamStatus);
   const displayIdentity = principal.email?.trim() || principal.subject;
   const identityTitle =
     principal.groups.length > 0
@@ -84,8 +69,7 @@ export function DashboardShell({ principal, children }: DashboardShellProps) {
         <div className="topbar__inner">
           <div className="topbar__brand-nav">
             <Link href="/" className="brand-mark">
-              <span className="brand-mark__accent" aria-hidden="true" />
-              <span>{PRODUCT_NAME}</span>
+              <BrandMarkContent />
             </Link>
 
             <nav className="nav-links" aria-label="Primary navigation">
@@ -121,21 +105,7 @@ export function DashboardShell({ principal, children }: DashboardShellProps) {
               </select>
             </label>
 
-            <ThemeSwitcher />
-
-            <span
-              className={`stream-indicator${streamMeta.modifier ? ` ${streamMeta.modifier}` : ""}`}
-              role="status"
-              aria-live="polite"
-              title={
-                lastEventAt
-                  ? `Fleet SSE stream: ${streamMeta.label}. Last event at ${lastEventAt}`
-                  : `Fleet SSE stream: ${streamMeta.label}`
-              }
-            >
-              <span className="stream-indicator__dot" aria-hidden="true" />
-              <span>{streamMeta.label}</span>
-            </span>
+            <SyncIndicator />
 
             <span className="tag" title={identityTitle}>
               {displayIdentity}
@@ -147,6 +117,7 @@ export function DashboardShell({ principal, children }: DashboardShellProps) {
       </header>
 
       <main className="page-container">{children}</main>
+      <AppFooter />
     </div>
   );
 }

@@ -8,6 +8,7 @@ package executorparams
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"sort"
 	"strings"
 	"time"
@@ -144,28 +145,43 @@ func checkUnknownFields(params []byte, knownFields []string, executorType string
 	return warnings
 }
 
-// init registers all built-in executor validators.
+// init registers all built-in executor validators. Each executor's known fields come from the
+// JSON tags of its parameter struct, so adding a field to a struct can't leave it reported as
+// unknown.
 func init() {
 	// EC2 validator
-	Register("ec2", []string{"selector", "awaitCompletion"}, validateEC2Params)
+	Register("ec2", jsonFieldNames(EC2Parameters{}), validateEC2Params)
 
 	// RDS validator
-	Register("rds", []string{"selector", "snapshotBeforeStop", "awaitCompletion"}, validateRDSParams)
+	Register("rds", jsonFieldNames(RDSParameters{}), validateRDSParams)
 
 	// EKS validator (only handles Managed Node Groups via AWS API)
-	Register("eks", []string{"clusterName", "nodeGroups", "awaitCompletion"}, validateEKSParams)
+	Register("eks", jsonFieldNames(EKSParameters{}), validateEKSParams)
 
 	// Karpenter validator
-	Register("karpenter", []string{"nodePools", "awaitCompletion"}, validateKarpenterParams)
+	Register("karpenter", jsonFieldNames(KarpenterParameters{}), validateKarpenterParams)
 
 	// GKE validator
-	Register("gke", []string{"nodePools"}, validateGKEParams)
+	Register("gke", jsonFieldNames(GKEParameters{}), validateGKEParams)
 
 	// CloudSQL validator
-	Register("cloudsql", []string{"instanceName", "project"}, validateCloudSQLParams)
+	Register("cloudsql", jsonFieldNames(CloudSQLParameters{}), validateCloudSQLParams)
 
 	// WorkloadScaler validator
-	Register("workloadscaler", []string{"includedGroups", "namespace", "workloadSelector", "awaitCompletion"}, validateWorkloadScalerParams)
+	Register("workloadscaler", jsonFieldNames(WorkloadScalerParameters{}), validateWorkloadScalerParams)
+}
+
+// jsonFieldNames returns the top-level JSON field names of a parameter struct, in field order.
+func jsonFieldNames(params any) []string {
+	t := reflect.TypeOf(params)
+	names := make([]string, 0, t.NumField())
+	for i := 0; i < t.NumField(); i++ {
+		name, _, _ := strings.Cut(t.Field(i).Tag.Get("json"), ",")
+		if name != "" && name != "-" {
+			names = append(names, name)
+		}
+	}
+	return names
 }
 
 // validateEC2Params validates EC2 executor parameters.

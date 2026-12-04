@@ -7,7 +7,6 @@ package restore
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 
 	"github.com/samber/lo"
@@ -71,47 +70,28 @@ func runDrop(ctx context.Context, opts *restorePointOptions, planName string) er
 		return fmt.Errorf("no restore point found for plan %q: %w", planName, err)
 	}
 
-	// Find and update the target's restore data
-	found := false
-	for key, val := range cm.Data {
-		var data restore.Data
-		if err := json.Unmarshal([]byte(val), &data); err != nil {
-			continue
-		}
-
-		if data.Target != opts.target {
-			continue
-		}
-
-		// Found the target's restore data
-		found = true
-
-		if _, ok := data.State[opts.resourceID]; !ok {
-			return fmt.Errorf("resource %q not found in target %q", opts.resourceID, opts.target)
-		}
-
-		if opts.dryRun {
-			out.Info("[DRY-RUN] Would drop resource %q from target %q (%d resources would remain)", opts.resourceID, opts.target, len(data.State)-1)
-			return nil
-		}
-
-		// Remove the resource ID from state and tracking
-		delete(data.State, opts.resourceID)
-		delete(data.Status, opts.resourceID)
-
-		// Update ConfigMap
-		dataBytes, err := json.Marshal(&data)
-		if err != nil {
-			return fmt.Errorf("marshal restore data: %w", err)
-		}
-		cm.Data[key] = string(dataBytes)
-		out.Info("Dropped resource %q from target %q (%d resources remaining)", opts.resourceID, opts.target, len(data.State))
-		break
+	data, err := restore.LoadEntry(&cm, opts.target)
+	if err != nil {
+		return err
 	}
 
-	if !found {
-		return fmt.Errorf("target %q not found in restore point", opts.target)
+	if _, ok := data.State[opts.resourceID]; !ok {
+		return fmt.Errorf("resource %q not found in target %q", opts.resourceID, opts.target)
 	}
+
+	if opts.dryRun {
+		out.Info("[DRY-RUN] Would drop resource %q from target %q (%d resources would remain)", opts.resourceID, opts.target, len(data.State)-1)
+		return nil
+	}
+
+	// Remove the resource ID from state and tracking
+	if err := data.Drop(opts.resourceID); err != nil {
+		return err
+	}
+	if err := restore.StoreEntry(&cm, opts.target, data); err != nil {
+		return err
+	}
+	out.Info("Dropped resource %q from target %q (%d resources remaining)", opts.resourceID, opts.target, len(data.State))
 
 	// Update the ConfigMap
 	if err := c.Update(ctx, &cm); err != nil {

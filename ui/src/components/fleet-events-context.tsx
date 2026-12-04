@@ -3,13 +3,15 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import type { FleetStreamEvent, FleetStreamEventType } from "@/lib/api/types";
 import { createReconnectTracker, createReloadEvent } from "@/lib/hooks/reconnect-tracker";
+import { createSyncClock, type SyncTimes } from "@/lib/views/sync-status";
 
 export type FleetStreamConnectionState = "connecting" | "connected" | "reconnecting" | "error";
 
 export interface FleetEventsContextValue {
   status: FleetStreamConnectionState;
   revision: number;
-  lastEventAt: string | null;
+  /** When the console last heard from the server, and when it expects to next, by the browser's clock. */
+  sync: SyncTimes | null;
   lastEvent: FleetStreamEvent | null;
 }
 
@@ -26,7 +28,7 @@ const STREAM_EVENT_TYPES: readonly FleetStreamEventType[] = [
 const FleetEventsContext = createContext<FleetEventsContextValue>({
   status: "connecting",
   revision: 0,
-  lastEventAt: null,
+  sync: null,
   lastEvent: null,
 });
 
@@ -61,7 +63,7 @@ export function FleetEventsProvider({
 }: FleetEventsProviderProps) {
   const [status, setStatus] = useState<FleetStreamConnectionState>("connecting");
   const [revision, setRevision] = useState(0);
-  const [lastEventAt, setLastEventAt] = useState<string | null>(null);
+  const [sync, setSync] = useState<SyncTimes | null>(null);
   const [lastEvent, setLastEvent] = useState<FleetStreamEvent | null>(null);
 
   useEffect(() => {
@@ -74,14 +76,19 @@ export function FleetEventsProvider({
     // The stream only carries changes made while it is open. After a drop the
     // server may have missed events, so a reopen has to make the views reload.
     const reconnects = createReconnectTracker();
+    const clock = createSyncClock();
 
     const handleIncoming = (event: MessageEvent<string>, fallbackType?: FleetStreamEventType) => {
       setStatus("connected");
       const parsed = parseFleetEvent(event.data, fallbackType);
-      const timestamp = parsed?.timestamp ?? new Date().toISOString();
-      setLastEventAt(timestamp);
 
-      if (!parsed || parsed.type === "heartbeat") {
+      if (parsed?.type === "heartbeat") {
+        setSync(clock.beat(Date.now()));
+        return;
+      }
+
+      setSync(clock.change(Date.now()));
+      if (!parsed) {
         return;
       }
 
@@ -91,6 +98,7 @@ export function FleetEventsProvider({
 
     const handleOpen = () => {
       setStatus("connected");
+      clock.reset();
       if (reconnects.open()) {
         setLastEvent(createReloadEvent());
         setRevision((prev) => prev + 1);
@@ -134,7 +142,7 @@ export function FleetEventsProvider({
   }, [streamUrl]);
 
   return (
-    <FleetEventsContext.Provider value={{ status, revision, lastEventAt, lastEvent }}>
+    <FleetEventsContext.Provider value={{ status, revision, sync, lastEvent }}>
       {children}
     </FleetEventsContext.Provider>
   );

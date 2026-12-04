@@ -98,8 +98,9 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
 		Watches(&batchv1.Job{}, handler.EnqueueRequestsFromMapFunc(connectorForJob),
 			builder.WithPredicates(probeJobFinishedPredicate(s.Kind()))).
 		// A plan starts or stops using a connector when it is created, deleted,
-		// suspended or retargeted. All of these are spec changes, and the update
-		// handler maps both the old and the new object.
+		// retargeted or suspended. Suspension through spec is a spec change; the
+		// annotation-only form shows up as the plan entering or leaving the
+		// Suspended phase. The update handler maps both the old and the new object.
 		Watches(&hibernatorv1alpha1.HibernatePlan{}, handler.EnqueueRequestsFromMapFunc(
 			func(_ context.Context, obj client.Object) []reconcile.Request {
 				plan, ok := obj.(*hibernatorv1alpha1.HibernatePlan)
@@ -107,7 +108,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
 					return nil
 				}
 				return connectorRequestsForPlan(s.Kind(), plan)
-			}), builder.WithPredicates(predicate.GenerationChangedPredicate{}))
+			}), builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, planSuspendedPhaseChanged)))
 
 	return s.Watches(b, r).
 		WithOptions(controller.Options{MaxConcurrentReconciles: max(workers, 1)}).

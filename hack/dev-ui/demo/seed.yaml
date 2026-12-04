@@ -1,5 +1,5 @@
-# Demo data for `make demo-ui`: a few plans across namespaces, one noop connector
-# and an active exception. The script fills in the __VALID_*__ dates at run time.
+# Demo data for `make demo-ui`: a few plans across namespaces, one noop connector,
+# an active exception and saved restore data for nightly-shutdown. The script fills in the __VALID_*__ dates at run time.
 # Whether a plan shows Active or Hibernating depends on the current time in its zone;
 # a plan inside its window stays Hibernating because the demo cluster runs no Jobs.
 ---
@@ -143,3 +143,38 @@ spec:
   validUntil: "__VALID_UNTIL__"
   windows:
     - {start: "06:00", end: "09:00", daysOfWeek: [MON, TUE, WED, THU, FRI]}
+---
+# Restore data as the noop executor saves it at hibernation (one resource per
+# target, plus two extra api-workloads resources for the restore explorer: one
+# excluded from wakeup, one missed at the last hibernation). The demo runs no
+# runner Jobs, so this stands in for a past shutdown: api-workloads is waiting
+# for wakeup, reporting-db was already restored.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: hibernator-restore-nightly-shutdown
+  namespace: team-a
+  labels:
+    hibernator.ardikabs.com/plan: nightly-shutdown
+    app.kubernetes.io/part-of: hibernator
+  annotations:
+    hibernator.ardikabs.com/restored-reporting-db: "true"
+data:
+  api-workloads.json: |
+    {"target":"api-workloads","executor":"noop","version":2,"isLive":true,"cycleID":"demo-cycle-1",
+     "createdAt":"__VALID_FROM__","capturedAt":"__VALID_FROM__",
+     "state":{"api-workloads":{"parameters":{"randomDelaySeconds":2,"failureMode":"none"},
+       "operationTime":"__VALID_FROM__","generatedId":"5f0c9a7e-3d4b-4c1a-9e2f-7b8d6a1c0e42","targetName":"api-workloads"},
+       "api-workloads-cache":{"parameters":{"randomDelaySeconds":1,"failureMode":"none"},
+       "operationTime":"__VALID_FROM__","generatedId":"c81d4e90-2b6f-4a37-8d15-0e9a3f7b2c64","targetName":"api-workloads"},
+       "api-workloads-batch":{"parameters":{"randomDelaySeconds":1,"failureMode":"none"},
+       "operationTime":"__VALID_FROM__","generatedId":"e27b5a13-9c08-4d6e-a4f1-6b3d8c0e5917","targetName":"api-workloads"}},
+     "status":{"api-workloads":{"lastReportedAt":"__VALID_FROM__"},
+       "api-workloads-cache":{"lastReportedAt":"__VALID_FROM__","excluded":true},
+       "api-workloads-batch":{"lastReportedAt":"__VALID_FROM__","staleCount":1}}}
+  reporting-db.json: |
+    {"target":"reporting-db","executor":"noop","version":2,"isLive":false,"cycleID":"demo-cycle-1",
+     "createdAt":"__VALID_FROM__","capturedAt":"__VALID_FROM__",
+     "state":{"reporting-db":{"parameters":{"randomDelaySeconds":3,"failureMode":"none"},
+       "operationTime":"__VALID_FROM__","generatedId":"a3e1b6d2-8c47-4f0e-b5a9-2d6c1f8e7b30","targetName":"reporting-db"}},
+     "status":{"reporting-db":{"lastReportedAt":"__VALID_FROM__"}}}

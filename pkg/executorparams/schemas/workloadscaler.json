@@ -1,0 +1,135 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Workload scaler parameters",
+  "description": "Kubernetes workload scaling via scale subresource",
+  "type": "object",
+  "properties": {
+    "includedGroups": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "IncludedGroups specifies which workload kinds to scale. Defaults to [Deployment]."
+    },
+    "namespace": {
+      "type": "object",
+      "properties": {
+        "literals": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Literals is a list of explicit namespace names."
+        },
+        "selector": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "x-hibernator-widget": "keyValue",
+          "description": "Selector is a label selector for namespaces (mutually exclusive with Literals)."
+        }
+      },
+      "description": "Namespace specifies the namespace scope for discovery (exactly one must be set).",
+      "x-hibernator-choices": [
+        {
+          "label": "Select namespaces by",
+          "options": [
+            {
+              "label": "Names",
+              "description": "Explicit namespace names.",
+              "fields": [
+                "literals"
+              ]
+            },
+            {
+              "label": "Labels",
+              "description": "Namespaces whose labels match all of these.",
+              "fields": [
+                "selector"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "workloadSelector": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/labelSelector"
+        }
+      ],
+      "description": "WorkloadSelector filters workloads by labels (optional)."
+    },
+    "awaitCompletion": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Enabled controls whether to wait for operation completion. Default: false"
+        },
+        "timeout": {
+          "type": "string",
+          "description": "Timeout is the maximum duration to wait for operation completion. Format: duration string (e.g., \"5m\", \"10m\", \"15m30s\") Empty string means no timeout (wait indefinitely). Only applies when Enabled=true.",
+          "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$",
+          "x-hibernator-format": "go-duration"
+        }
+      },
+      "description": "AwaitCompletion controls whether to wait for replica counts to match desired state."
+    }
+  },
+  "required": [
+    "namespace"
+  ],
+  "$defs": {
+    "labelSelector": {
+      "type": "object",
+      "description": "A Kubernetes label selector. An empty selector matches everything.",
+      "properties": {
+        "matchLabels": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "x-hibernator-widget": "keyValue",
+          "description": "Labels that must all match, as key/value pairs."
+        },
+        "matchExpressions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "key": {
+                "type": "string",
+                "description": "The label key the requirement applies to."
+              },
+              "operator": {
+                "type": "string",
+                "enum": [
+                  "In",
+                  "NotIn",
+                  "Exists",
+                  "DoesNotExist"
+                ],
+                "description": "How the key relates to the values."
+              },
+              "values": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Values for In and NotIn. Must be empty for Exists and DoesNotExist."
+              }
+            },
+            "required": [
+              "key",
+              "operator"
+            ]
+          },
+          "description": "Label requirements, all of which must match."
+        }
+      },
+      "x-hibernator-widget": "labelSelector"
+    }
+  }
+}

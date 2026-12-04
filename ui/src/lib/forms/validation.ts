@@ -7,8 +7,10 @@ import type { ExceptionType, OffHourWindow } from "@/lib/api/types";
 // OffHourWindow start/end pattern, shared by the CRD and both validators.
 const HH_MM_PATTERN = /^([0-1]?[0-9]|2[0-3]):[0-5][0-9]$/;
 
-// ScheduleExceptionSpec.LeadTime CRD pattern.
-const LEAD_TIME_PATTERN = /^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$/;
+// ScheduleExceptionSpec.LeadTime CRD pattern. The CRD rejects anything outside it before
+// the webhook's time.ParseDuration check runs, so this is the effective rule; a test keeps
+// it equal to the marker in api/v1alpha1/scheduleexception_types.go.
+export const LEAD_TIME_PATTERN = /^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$/;
 
 // Behavior.Retries CRD bounds.
 export const MIN_RETRIES = 0;

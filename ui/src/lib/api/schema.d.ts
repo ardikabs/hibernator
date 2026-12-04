@@ -126,6 +126,127 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/plans/{namespace}/{name}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the restore data saved for a HibernatePlan
+         * @description Read-only view of the plan's restore point: per target, the resource state the
+         *     executor saved at hibernation and uses at wakeup. Mirrors `kubectl hibernator restore
+         *     list` and `restore inspect`. Authorized as Casbin resource `restore`, action `get`,
+         *     object `<namespace>/<name>`. A plan that has never hibernated returns an empty
+         *     `targets` list.
+         */
+        get: operations["GetPlanRestore"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/plans/{namespace}/{name}/restore/changes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Edit the restore data saved for a HibernatePlan
+         * @description Applies one edit to a target's restore data, the same edits the `kubectl hibernator
+         *     restore` commands make. The write is guarded by `resourceVersion`, the value the last
+         *     read returned: if the restore ConfigMap changed since, the call returns 409
+         *     `restore_changed` and writes nothing. While the plan is hibernating or waking, the
+         *     call returns 409 `plan_busy`.
+         *
+         *     | op | needs | effect |
+         *     |---|---|---|
+         *     | `exclude` | `resourceIds` | withholds the resources from wakeup |
+         *     | `include` | `resourceIds` | lets the resources be restored again |
+         *     | `keepOnly` | `resourceIds` | includes these and excludes every other resource of the target, like `restore prune` |
+         *     | `editState` | `resourceIds` (one), `state` | replaces the saved state of the resource |
+         *     | `remove` | `resourceIds` | deletes the resources from the restore data |
+         *     | `import` | `entry` | replaces the target's whole entry, like `restore import` |
+         *
+         *     Authorized as Casbin resource `restore`, action `update`, object `<namespace>/<name>`.
+         */
+        post: operations["ChangePlanRestore"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/plans/{namespace}/{name}/restore/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export one target's restore data
+         * @description Returns the target's restore entry as a JSON document, the same content as
+         *     `kubectl hibernator restore export`, so it can be imported again. Authorized as Casbin
+         *     resource `restore`, action `get`, object `<namespace>/<name>`.
+         */
+        get: operations["ExportPlanRestoreTarget"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/plans/{namespace}/{name}/actions/{action}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Run a manual action on a HibernatePlan (annotation-only, allowed on GitOps-managed plans)
+         * @description Runs one of the kubectl-hibernator manual actions by patching only
+         *     `metadata.annotations`, never spec, so it is allowed on GitOps-managed plans: the
+         *     control annotations are not part of the Git manifest and a GitOps tool does not
+         *     revert them.
+         *
+         *     | action | annotations written | precondition |
+         *     |---|---|---|
+         *     | `suspend` | `suspend-until` (required: `until` or `durationSeconds`), `suspend-reason` | not suspended through `spec.suspend` |
+         *     | `resume` | removes `suspend-until`, `suspend-reason` | suspended through the annotation; a plan suspended through `spec.suspend=true` returns 409 `suspended_in_spec` |
+         *     | `override` | `override-action=true`, `override-phase-target` (`target`), optional `override-until`, optional `fresh` | phase Active or Hibernated |
+         *     | `cancel-override` | removes `override-action`, `override-phase-target`, `override-until` | an override is active |
+         *     | `restart` | `restart=true`, optional `fresh=true` | phase Active or Hibernated with a recorded `currentOperation` |
+         *     | `retry` | `retry-now=true` | phase Error |
+         *     | `revert` | `revert=true` | phase Error |
+         *
+         *     A failed precondition returns 409 `action_not_applicable`. A request the admission
+         *     webhook rejects (for example two control annotations at once) returns 400
+         *     `validation_failed`.
+         *
+         *     Authorized as Casbin resource `plans` with the action name as the Casbin action
+         *     (`cancel-override` is authorized as `override`), object `<namespace>/<name>`.
+         */
+        post: operations["RunPlanAction"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/exceptions": {
         parameters: {
             query?: never;
@@ -173,7 +294,89 @@ export interface paths {
         /** List CloudProvider and K8SCluster connectors and readiness */
         get: operations["ListConnectors"];
         put?: never;
+        /**
+         * Create a CloudProvider or K8SCluster connector managed by hibernator
+         * @description The connector kind is chosen in the body. Credentials are referenced by Secret name
+         *     only; the API never reads or writes Secret contents.
+         */
+        post: operations["CreateConnector"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/connectors/{kind}/{namespace}/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                kind: components["schemas"]["ConnectorKind"];
+                namespace: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        /** Get a connector's spec, probe status, ownership and the plans that use it */
+        get: operations["GetConnector"];
+        /** Update an editable connector (D10 GitOps-guarded) */
+        put: operations["UpdateConnector"];
         post?: never;
+        /**
+         * Delete an unused, editable connector (D10 GitOps-guarded)
+         * @description Refused with 409 `connector_in_use` while any HibernatePlan target references the
+         *     connector, or, for a CloudProvider, while a K8SCluster's `providerRef` points at it.
+         *     The error's `usage` names the references the caller may read and counts the rest.
+         *     This check covers API deletes only; kubectl and GitOps deletes are not blocked.
+         */
+        delete: operations["DeleteConnector"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/executors": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List executor types with the connector kinds they need and their parameter schemas
+         * @description Static product data, the same for every caller: any authenticated user may read it.
+         *     Each `schema` is a JSON Schema (draft 2020-12) generated from `pkg/executorparams`,
+         *     with `x-hibernator-*` keywords for widgets, Go duration strings and mutually
+         *     exclusive field groups (`x-hibernator-choices`).
+         */
+        get: operations["ListExecutors"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/executors/{type}/validate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Executor type, for example `rds`. */
+                type: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Validate executor parameters with the same rules the admission webhook applies
+         * @description Runs the built-in parameter validators and never reads the cluster. An empty body or
+         *     `null` is validated as a target without `parameters`. Executor types without a
+         *     validator (such as `noop`) return no findings.
+         */
+        post: operations["ValidateExecutorParameters"];
         delete?: never;
         options?: never;
         head?: never;
@@ -219,11 +422,12 @@ export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
         ErrorResponse: {
-            /** @description Machine-readable error code (e.g. `gitops_managed`, `forbidden`, `not_found`). */
+            /** @description Machine-readable error code (e.g. `gitops_managed`, `connector_in_use`, `forbidden`, `not_found`). */
             code: string;
             /** @description Human-readable error message. */
             message: string;
             ownership?: components["schemas"]["OwnershipInfo"];
+            usage?: components["schemas"]["ConnectorUsage"];
         };
         /** @enum {string} */
         HealthStatus: "ok" | "degraded";
@@ -352,6 +556,77 @@ export interface components {
              *     that read and the write can still return 409 Conflict.
              */
             resourceVersion?: string;
+        };
+        /**
+         * @description Manual plan action, mirroring the kubectl-hibernator command of the same name.
+         * @enum {string}
+         */
+        PlanAction: "suspend" | "resume" | "override" | "cancel-override" | "restart" | "retry" | "revert";
+        /**
+         * @description Direction of a manual override.
+         * @enum {string}
+         */
+        OverridePhaseTarget: "hibernate" | "wakeup";
+        /**
+         * @description Parameters of a plan action. Fields that do not apply to the action are rejected.
+         *     `until` and `durationSeconds` are mutually exclusive; either one sets the deadline
+         *     of `suspend` (required) or `override` (optional; without one the override lasts
+         *     until cancelled).
+         */
+        PlanActionRequest: {
+            /**
+             * Format: date-time
+             * @description Deadline, which must be in the future.
+             */
+            until?: string;
+            /**
+             * Format: int64
+             * @description Deadline as a duration from now, computed by the server.
+             */
+            durationSeconds?: number;
+            /** @description Suspension reason (`suspend` only). Defaults to "User initiated", like the CLI. */
+            reason?: string;
+            target?: components["schemas"]["OverridePhaseTarget"];
+            /** @description Rebuild the cycle snapshot from the live ScheduleException state (`restart` and `override` only). */
+            fresh?: boolean;
+        };
+        PlanActionResponse: {
+            action: components["schemas"]["PlanAction"];
+            /** @description Human-readable summary of what was requested. */
+            message: string;
+            plan: components["schemas"]["HibernatePlan"];
+        };
+        PlanOverrideControl: {
+            target: components["schemas"]["OverridePhaseTarget"];
+            /** Format: date-time */
+            until?: string;
+        };
+        /**
+         * @description The plan's manual-control state, read from its control annotations and
+         *     `spec.suspend`, so a client can tell which actions apply.
+         */
+        PlanControls: {
+            /** @description Effective suspension: `spec.suspend=true`, or a `suspend-until` deadline in the future. */
+            suspended: boolean;
+            /** @description `spec.suspend=true`. Resume such a plan by editing its spec (in Git when GitOps-managed). */
+            suspendedInSpec: boolean;
+            /** Format: date-time */
+            suspendUntil?: string;
+            suspendReason?: string;
+            /**
+             * Format: date-time
+             * @description The plan's next scheduled wakeup, skipping a hibernation that comes first and
+             *     ignoring any suspension. A client can offer it as a suspension deadline. Set
+             *     on single-plan reads and status board items; absent when the plan has no
+             *     schedule.
+             */
+            nextWakeUp?: string;
+            override?: components["schemas"]["PlanOverrideControl"];
+            /**
+             * @description A one-shot action requested but not yet picked up by the controller.
+             * @enum {string}
+             */
+            pendingAction?: "restart" | "retry" | "revert";
         };
         /** @enum {string} */
         PlanPhase: "Pending" | "Active" | "Hibernating" | "Hibernated" | "WakingUp" | "Suspended" | "Error";
@@ -526,9 +801,99 @@ export interface components {
             readiness: components["schemas"]["PlanReadiness"];
             /** @description Optional GitOps-ready YAML export representation of the HibernatePlan manifest. */
             yaml?: string;
+            controls?: components["schemas"]["PlanControls"];
         };
         PlanListResponse: {
             items: components["schemas"]["HibernatePlan"][];
+        };
+        /** @description One resource in a target's restore data, keyed by the executor's resource ID. */
+        RestoreResource: {
+            /** @description Executor resource identifier (e.g. `instance:i-123`, `default/Deployment/app`). */
+            id: string;
+            /**
+             * @description Executor-specific saved state, as stored. A value that is not a JSON object is
+             *     returned as `{"value": <value>}`.
+             */
+            state: {
+                [key: string]: unknown;
+            };
+            /** @description Consecutive hibernations in which the executor did not report this resource. */
+            staleCount: number;
+            /** @description Withheld from wakeup by an operator (`kubectl hibernator restore prune`). */
+            excluded: boolean;
+            /**
+             * Format: date-time
+             * @description When the executor last reported this resource.
+             */
+            lastReportedAt?: string;
+        };
+        /** @description Restore data for one target, from the `<target>.json` entry of the plan's restore ConfigMap. */
+        RestoreTarget: {
+            target: string;
+            executor: string;
+            /** @description False when the plan no longer defines this target. */
+            inPlan: boolean;
+            /**
+             * @description True when the data was captured from running resources and has not been consumed
+             *     by a wakeup yet.
+             */
+            isLive: boolean;
+            /** @description True when a wakeup in the current cycle has restored this target. */
+            restored: boolean;
+            /** Format: int64 */
+            version: number;
+            /** @description Hibernation cycle that captured the data; cleared once all targets are restored. */
+            cycleId?: string;
+            /** Format: date-time */
+            createdAt?: string;
+            /**
+             * Format: date-time
+             * @description When the data was last captured.
+             */
+            capturedAt?: string;
+            /** @description Set when the entry could not be read; the other fields are then empty. */
+            error?: string;
+            resources: components["schemas"]["RestoreResource"][];
+        };
+        PlanRestoreResponse: {
+            namespace: string;
+            plan: string;
+            /** @description Targets the plan defines first, in spec order, then any other entries by name. */
+            targets: components["schemas"]["RestoreTarget"][];
+            /**
+             * @description Version of the restore ConfigMap at read time. Send it back as `resourceVersion` in
+             *     a change request so the edit fails if the data changed in between.
+             */
+            resourceVersion?: string;
+            /** @description Who last edited the restore data through the API, when it has been edited. */
+            modifiedBy?: string;
+            /**
+             * Format: date-time
+             * @description When the restore data was last edited through the API.
+             */
+            modifiedAt?: string;
+        };
+        RestoreChangeRequest: {
+            /** @enum {string} */
+            op: "exclude" | "include" | "keepOnly" | "editState" | "remove" | "import";
+            /** @description Target whose restore data to edit. */
+            target: string;
+            /** @description The `resourceVersion` of the last read. A stale value returns 409 `restore_changed`. */
+            resourceVersion: string;
+            /**
+             * @description Resources the edit applies to, for `exclude`, `include`, `keepOnly`, `editState`
+             *     and `remove`. `keepOnly` includes these and excludes every other resource of the
+             *     target, like `restore prune`.
+             */
+            resourceIds?: string[];
+            /** @description New saved state of the resource, for `editState`. */
+            state?: {
+                [key: string]: unknown;
+            };
+            /** @description Whole restore entry for the target, for `import`. */
+            entry?: {
+                [key: string]: unknown;
+            };
         };
         CreatePlanRequest: {
             metadata: components["schemas"]["CreateObjectMetadata"];
@@ -652,6 +1017,7 @@ export interface components {
             readiness: components["schemas"]["PlanReadiness"];
             activeExceptions?: components["schemas"]["ActiveExceptionSummary"][];
             nextEvent?: components["schemas"]["NextScheduleEvent"];
+            controls?: components["schemas"]["PlanControls"];
         };
         FleetSummary: {
             total: number;
@@ -752,9 +1118,172 @@ export interface components {
             labels?: {
                 [key: string]: string;
             };
+            ownership?: components["schemas"]["OwnershipInfo"];
+            /**
+             * @description Reason of the `Ready` condition, for example `NotInUse` when the controller skips a
+             *     connector that no active plan uses.
+             */
+            readyReason?: string;
+            /**
+             * @description How many HibernatePlans (and, for a CloudProvider, K8SClusters) reference this
+             *     connector, across all namespaces, including ones the caller cannot read.
+             */
+            usedByCount?: number;
+        };
+        /** @description Executor-specific parameters, as in a HibernatePlan target's `parameters`. */
+        ExecutorParameters: {
+            [key: string]: unknown;
+        };
+        ExecutorInfo: {
+            /** @description Executor type used in HibernatePlan targets. */
+            type: string;
+            displayName: string;
+            description: string;
+            /** @description Connector kinds the executor runs against. */
+            connectorKinds: components["schemas"]["ConnectorKind"][];
+            /** @description The runner disables this executor by default (pending API integration). */
+            preview: boolean;
+            /** @description JSON Schema (draft 2020-12) of the executor's parameters. */
+            schema: {
+                [key: string]: unknown;
+            };
+        };
+        ExecutorListResponse: {
+            items: components["schemas"]["ExecutorInfo"][];
+        };
+        ExecutorValidationResult: {
+            /** @description Problems that the admission webhook would reject. */
+            errors: string[];
+            /** @description Problems the webhook reports but admits, such as unknown fields. */
+            warnings: string[];
         };
         ConnectorListResponse: {
             items: components["schemas"]["ConnectorSummary"][];
+        };
+        /** @description A Secret referenced by name. The API never reads or returns its contents. */
+        SecretReference: {
+            name: string;
+            /** @description Defaults to the connector's namespace. */
+            namespace?: string;
+        };
+        /**
+         * @description IRSA. Its presence, even empty, means the runner pod's ServiceAccount credentials
+         *     are used. The ServiceAccount needs the cloud provider's annotations.
+         */
+        AWSServiceAccountAuth: Record<string, never>;
+        AWSStaticAuth: {
+            secretRef: components["schemas"]["SecretReference"];
+        };
+        /** @description At least one of `serviceAccount` or `static` must be set. */
+        AWSAuth: {
+            serviceAccount?: components["schemas"]["AWSServiceAccountAuth"];
+            static?: components["schemas"]["AWSStaticAuth"];
+        };
+        AWSConfig: {
+            accountId: string;
+            region: string;
+            assumeRoleArn?: string;
+            auth: components["schemas"]["AWSAuth"];
+        };
+        CloudProviderSpec: {
+            type: components["schemas"]["CloudProviderType"];
+            aws?: components["schemas"]["AWSConfig"];
+        };
+        ProviderRef: {
+            name: string;
+            /** @description Defaults to the K8SCluster's namespace. */
+            namespace?: string;
+        };
+        EKSConfig: {
+            name: string;
+            region: string;
+        };
+        GKEConfig: {
+            name: string;
+            project: string;
+            location: string;
+        };
+        /** @description Exactly one of `kubeconfigRef` or `inCluster` must be set. */
+        K8SAccessConfig: {
+            kubeconfigRef?: components["schemas"]["SecretReference"];
+            inCluster?: boolean;
+        };
+        /** @description Exactly one of `eks`, `gke` or `k8s` must be set. `eks` also needs `providerRef`. */
+        K8SClusterSpec: {
+            providerRef?: components["schemas"]["ProviderRef"];
+            eks?: components["schemas"]["EKSConfig"];
+            gke?: components["schemas"]["GKEConfig"];
+            k8s?: components["schemas"]["K8SAccessConfig"];
+        };
+        /** @description Set `cloudProvider` for kind CloudProvider, or `k8sCluster` for kind K8SCluster. */
+        ConnectorSpec: {
+            cloudProvider?: components["schemas"]["CloudProviderSpec"];
+            k8sCluster?: components["schemas"]["K8SClusterSpec"];
+        };
+        Condition: {
+            type: string;
+            status: string;
+            reason?: string;
+            message?: string;
+            /** Format: date-time */
+            lastTransitionTime?: string;
+            /** Format: int64 */
+            observedGeneration?: number;
+        };
+        ConnectorStatus: {
+            ready: boolean;
+            message?: string;
+            /** Format: date-time */
+            lastValidated?: string;
+            /** Format: date-time */
+            lastProbeTime?: string;
+            /** Format: int64 */
+            observedGeneration?: number;
+            clusterType?: components["schemas"]["K8SClusterType"];
+            conditions?: components["schemas"]["Condition"][];
+            allowedExecutors?: string[];
+            executorAccess?: components["schemas"]["ExecutorAccess"][];
+        };
+        /** @enum {string} */
+        ConnectorReferenceKind: "HibernatePlan" | "K8SCluster";
+        ConnectorReference: {
+            kind: components["schemas"]["ConnectorReferenceKind"];
+            namespace: string;
+            name: string;
+            /** @description For a HibernatePlan, the names of the targets that use the connector. */
+            targets?: string[];
+        };
+        /**
+         * @description Objects that reference a connector. `references` lists the ones the caller may read;
+         *     `hiddenCount` counts the rest without naming them.
+         */
+        ConnectorUsage: {
+            references: components["schemas"]["ConnectorReference"][];
+            hiddenCount: number;
+        };
+        /**
+         * @description A connector with its spec, probe status and ownership. `usage` is absent when the server
+         *     could not determine it (the cluster-wide reference scan failed); absent does not mean
+         *     unused, and a delete is refused until usage can be checked.
+         */
+        Connector: {
+            kind: components["schemas"]["ConnectorKind"];
+            metadata: components["schemas"]["ObjectMetadata"];
+            spec: components["schemas"]["ConnectorSpec"];
+            status: components["schemas"]["ConnectorStatus"];
+            ownership: components["schemas"]["OwnershipInfo"];
+            usage?: components["schemas"]["ConnectorUsage"];
+            /** @description Optional GitOps-ready YAML export of the connector manifest. */
+            yaml?: string;
+        };
+        CreateConnectorRequest: {
+            kind: components["schemas"]["ConnectorKind"];
+            metadata: components["schemas"]["CreateObjectMetadata"];
+            spec: components["schemas"]["ConnectorSpec"];
+        };
+        UpdateConnectorRequest: {
+            metadata?: components["schemas"]["UpdateObjectMetadata"];
+            spec: components["schemas"]["ConnectorSpec"];
         };
         /** @enum {string} */
         FleetStreamEventType: "plan.updated" | "plan.deleted" | "exception.updated" | "exception.deleted" | "connector.updated" | "connector.deleted" | "heartbeat";
@@ -1153,6 +1682,135 @@ export interface operations {
             500: components["responses"]["InternalError"];
         };
     };
+    GetPlanRestore: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                namespace: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Restore data for the plan */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanRestoreResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    ChangePlanRestore: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                namespace: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RestoreChangeRequest"];
+            };
+        };
+        responses: {
+            /** @description Edit applied; the restore data as read after the write */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanRestoreResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    ExportPlanRestoreTarget: {
+        parameters: {
+            query: {
+                /** @description Target whose restore entry to export. */
+                target: string;
+            };
+            header?: never;
+            path: {
+                namespace: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The target's restore entry */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    RunPlanAction: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                namespace: string;
+                name: string;
+                action: components["schemas"]["PlanAction"];
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["PlanActionRequest"];
+            };
+        };
+        responses: {
+            /** @description Action applied; the controller acts on it at its next reconcile */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanActionResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            500: components["responses"]["InternalError"];
+        };
+    };
     ListExceptions: {
         parameters: {
             query?: {
@@ -1329,6 +1987,181 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    CreateConnector: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateConnectorRequest"];
+            };
+        };
+        responses: {
+            /** @description Created connector */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Connector"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    GetConnector: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                kind: components["schemas"]["ConnectorKind"];
+                namespace: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Connector details */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Connector"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    UpdateConnector: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                kind: components["schemas"]["ConnectorKind"];
+                namespace: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateConnectorRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated connector */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Connector"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    DeleteConnector: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                kind: components["schemas"]["ConnectorKind"];
+                namespace: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Connector deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    ListExecutors: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Executor catalog */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExecutorListResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    ValidateExecutorParameters: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Executor type, for example `rds`. */
+                type: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ExecutorParameters"];
+            };
+        };
+        responses: {
+            /** @description Validation findings. Errors block admission; warnings don't. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExecutorValidationResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
             500: components["responses"]["InternalError"];
         };
     };

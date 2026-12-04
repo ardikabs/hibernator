@@ -38,9 +38,13 @@ function readStoredPreference(): ThemePreference {
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const [preference, setPreferenceState] = useState<ThemePreference>(DEFAULT_THEME_PREFERENCE);
   const [systemDark, setSystemDark] = useState(false);
+  // Until the saved and system preferences are read, the server-rendered defaults above are
+  // guesses. Writing them to <html> would undo the pre-paint script, so wait.
+  const [ready, setReady] = useState(false);
 
   useEffect(() => {
     setPreferenceState(readStoredPreference());
+    setReady(true);
 
     const media = window.matchMedia(DARK_QUERY);
     setSystemDark(media.matches);
@@ -63,8 +67,10 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const resolved = resolveTheme(preference, systemDark);
 
   useEffect(() => {
-    document.documentElement.setAttribute("data-theme", resolved);
-  }, [resolved]);
+    if (ready) {
+      document.documentElement.setAttribute("data-theme", resolved);
+    }
+  }, [ready, resolved]);
 
   const setPreference = useCallback((next: ThemePreference) => {
     setPreferenceState(next);

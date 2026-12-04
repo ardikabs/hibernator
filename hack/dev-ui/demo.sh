@@ -124,7 +124,7 @@ else
   valid_from="$(date -u -v-1d +%Y-%m-%dT%H:%M:%SZ)"
   valid_until="$(date -u -v+30d +%Y-%m-%dT%H:%M:%SZ)"
 fi
-sed -e "s|__VALID_FROM__|${valid_from}|" -e "s|__VALID_UNTIL__|${valid_until}|" \
+sed -e "s|__VALID_FROM__|${valid_from}|g" -e "s|__VALID_UNTIL__|${valid_until}|g" \
   "${DEMO_DIR}/seed.yaml" | "${KUBECTL}" apply -f - >/dev/null
 "${KUBECTL}" apply -f "${DEMO_DIR}/rbac.yaml" >/dev/null
 
@@ -164,7 +164,7 @@ echo "==> Starting Web UI on :${UI_PORT}"
     "BFF_SESSION_SECRET=${SECRET}" \
     BFF_SESSION_TTL_SECONDS=28800 \
     BFF_DEV_LOGIN=true \
-    BFF_DEV_LOGIN_USERS="github:demo-admin,github:alice" \
+    BFF_DEV_LOGIN_USERS="github:demo-admin,github:alice,github:bob,github:carol" \
     PORT="${UI_PORT}" \
     ./node_modules/.bin/next dev
 ) >"${WORK}/ui.log" 2>&1 &
@@ -180,6 +180,8 @@ sign-in instead. Open the page and choose a user:
 
   github:demo-admin  full access
   github:alice       team-a only, to see access control at work
+  github:bob         on-call: read everything, suspend and resume team-a plans
+  github:carol       read-only: view everything, change nothing
 
 The demo cluster runs no Jobs, so a plan inside its off-hours window stays
 Hibernating and has no logs. Press Ctrl-C to stop everything.

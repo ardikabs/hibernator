@@ -6,6 +6,7 @@
 package v1
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -59,6 +60,24 @@ func (e ConnectorKind) Valid() bool {
 	case ConnectorKindCloudProvider:
 		return true
 	case ConnectorKindK8SCluster:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ConnectorReferenceKind.
+const (
+	ConnectorReferenceKindHibernatePlan ConnectorReferenceKind = "HibernatePlan"
+	ConnectorReferenceKindK8SCluster    ConnectorReferenceKind = "K8SCluster"
+)
+
+// Valid indicates whether the value is a known member of the ConnectorReferenceKind enum.
+func (e ConnectorReferenceKind) Valid() bool {
+	switch e {
+	case ConnectorReferenceKindHibernatePlan:
+		return true
+	case ConnectorReferenceKindK8SCluster:
 		return true
 	default:
 		return false
@@ -362,6 +381,24 @@ func (e OperationTrigger) Valid() bool {
 	}
 }
 
+// Defines values for OverridePhaseTarget.
+const (
+	OverridePhaseTargetHibernate OverridePhaseTarget = "hibernate"
+	OverridePhaseTargetWakeup    OverridePhaseTarget = "wakeup"
+)
+
+// Valid indicates whether the value is a known member of the OverridePhaseTarget enum.
+func (e OverridePhaseTarget) Valid() bool {
+	switch e {
+	case OverridePhaseTargetHibernate:
+		return true
+	case OverridePhaseTargetWakeup:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for OwnershipSource.
 const (
 	OwnershipSourceGitops     OwnershipSource = "gitops"
@@ -377,6 +414,60 @@ func (e OwnershipSource) Valid() bool {
 	case OwnershipSourceHibernator:
 		return true
 	case OwnershipSourceNaked:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PlanAction.
+const (
+	PlanActionCancelOverride PlanAction = "cancel-override"
+	PlanActionOverride       PlanAction = "override"
+	PlanActionRestart        PlanAction = "restart"
+	PlanActionResume         PlanAction = "resume"
+	PlanActionRetry          PlanAction = "retry"
+	PlanActionRevert         PlanAction = "revert"
+	PlanActionSuspend        PlanAction = "suspend"
+)
+
+// Valid indicates whether the value is a known member of the PlanAction enum.
+func (e PlanAction) Valid() bool {
+	switch e {
+	case PlanActionCancelOverride:
+		return true
+	case PlanActionOverride:
+		return true
+	case PlanActionRestart:
+		return true
+	case PlanActionResume:
+		return true
+	case PlanActionRetry:
+		return true
+	case PlanActionRevert:
+		return true
+	case PlanActionSuspend:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PlanControlsPendingAction.
+const (
+	PlanControlsPendingActionRestart PlanControlsPendingAction = "restart"
+	PlanControlsPendingActionRetry   PlanControlsPendingAction = "retry"
+	PlanControlsPendingActionRevert  PlanControlsPendingAction = "revert"
+)
+
+// Valid indicates whether the value is a known member of the PlanControlsPendingAction enum.
+func (e PlanControlsPendingAction) Valid() bool {
+	switch e {
+	case PlanControlsPendingActionRestart:
+		return true
+	case PlanControlsPendingActionRetry:
+		return true
+	case PlanControlsPendingActionRevert:
 		return true
 	default:
 		return false
@@ -449,6 +540,36 @@ func (e ReadinessStatus) Valid() bool {
 	case ReadinessStatusReady:
 		return true
 	case ReadinessStatusUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RestoreChangeRequestOp.
+const (
+	RestoreChangeRequestOpEditState RestoreChangeRequestOp = "editState"
+	RestoreChangeRequestOpExclude   RestoreChangeRequestOp = "exclude"
+	RestoreChangeRequestOpImport    RestoreChangeRequestOp = "import"
+	RestoreChangeRequestOpInclude   RestoreChangeRequestOp = "include"
+	RestoreChangeRequestOpKeepOnly  RestoreChangeRequestOp = "keepOnly"
+	RestoreChangeRequestOpRemove    RestoreChangeRequestOp = "remove"
+)
+
+// Valid indicates whether the value is a known member of the RestoreChangeRequestOp enum.
+func (e RestoreChangeRequestOp) Valid() bool {
+	switch e {
+	case RestoreChangeRequestOpEditState:
+		return true
+	case RestoreChangeRequestOpExclude:
+		return true
+	case RestoreChangeRequestOpImport:
+		return true
+	case RestoreChangeRequestOpInclude:
+		return true
+	case RestoreChangeRequestOpKeepOnly:
+		return true
+	case RestoreChangeRequestOpRemove:
 		return true
 	default:
 		return false
@@ -539,6 +660,34 @@ func (e ValkeyHealthStatus) Valid() bool {
 	}
 }
 
+// AWSAuth At least one of `serviceAccount` or `static` must be set.
+type AWSAuth struct {
+	// ServiceAccount IRSA. Its presence, even empty, means the runner pod's ServiceAccount credentials
+	// are used. The ServiceAccount needs the cloud provider's annotations.
+	ServiceAccount *AWSServiceAccountAuth `json:"serviceAccount,omitempty"`
+	Static         *AWSStaticAuth         `json:"static,omitempty"`
+}
+
+// AWSConfig defines model for AWSConfig.
+type AWSConfig struct {
+	AccountId     string  `json:"accountId"`
+	AssumeRoleArn *string `json:"assumeRoleArn,omitempty"`
+
+	// Auth At least one of `serviceAccount` or `static` must be set.
+	Auth   AWSAuth `json:"auth"`
+	Region string  `json:"region"`
+}
+
+// AWSServiceAccountAuth IRSA. Its presence, even empty, means the runner pod's ServiceAccount credentials
+// are used. The ServiceAccount needs the cloud provider's annotations.
+type AWSServiceAccountAuth = map[string]any
+
+// AWSStaticAuth defines model for AWSStaticAuth.
+type AWSStaticAuth struct {
+	// SecretRef A Secret referenced by name. The API never reads or returns its contents.
+	SecretRef SecretReference `json:"secretRef"`
+}
+
 // ActiveExceptionSummary defines model for ActiveExceptionSummary.
 type ActiveExceptionSummary struct {
 	AppliedOverride *bool          `json:"appliedOverride,omitempty"`
@@ -560,8 +709,46 @@ type Behavior struct {
 // BehaviorMode defines model for BehaviorMode.
 type BehaviorMode string
 
+// CloudProviderSpec defines model for CloudProviderSpec.
+type CloudProviderSpec struct {
+	Aws  *AWSConfig        `json:"aws,omitempty"`
+	Type CloudProviderType `json:"type"`
+}
+
 // CloudProviderType defines model for CloudProviderType.
 type CloudProviderType string
+
+// Condition defines model for Condition.
+type Condition struct {
+	LastTransitionTime *time.Time `json:"lastTransitionTime,omitempty"`
+	Message            *string    `json:"message,omitempty"`
+	ObservedGeneration *int64     `json:"observedGeneration,omitempty"`
+	Reason             *string    `json:"reason,omitempty"`
+	Status             string     `json:"status"`
+	Type               string     `json:"type"`
+}
+
+// Connector A connector with its spec, probe status and ownership. `usage` is absent when the server
+// could not determine it (the cluster-wide reference scan failed); absent does not mean
+// unused, and a delete is refused until usage can be checked.
+type Connector struct {
+	Kind     ConnectorKind  `json:"kind"`
+	Metadata ObjectMetadata `json:"metadata"`
+
+	// Ownership Matches `internal/api/ownership.Info` for D10 GitOps editability classification.
+	Ownership OwnershipInfo `json:"ownership"`
+
+	// Spec Set `cloudProvider` for kind CloudProvider, or `k8sCluster` for kind K8SCluster.
+	Spec   ConnectorSpec   `json:"spec"`
+	Status ConnectorStatus `json:"status"`
+
+	// Usage Objects that reference a connector. `references` lists the ones the caller may read;
+	// `hiddenCount` counts the rest without naming them.
+	Usage *ConnectorUsage `json:"usage,omitempty"`
+
+	// Yaml Optional GitOps-ready YAML export of the connector manifest.
+	Yaml *string `json:"yaml,omitempty"`
+}
 
 // ConnectorKind defines model for ConnectorKind.
 type ConnectorKind string
@@ -578,20 +765,90 @@ type ConnectorRef struct {
 	Namespace *string       `json:"namespace,omitempty"`
 }
 
+// ConnectorReference defines model for ConnectorReference.
+type ConnectorReference struct {
+	Kind      ConnectorReferenceKind `json:"kind"`
+	Name      string                 `json:"name"`
+	Namespace string                 `json:"namespace"`
+
+	// Targets For a HibernatePlan, the names of the targets that use the connector.
+	Targets []string `json:"targets,omitempty"`
+}
+
+// ConnectorReferenceKind defines model for ConnectorReferenceKind.
+type ConnectorReferenceKind string
+
+// ConnectorSpec Set `cloudProvider` for kind CloudProvider, or `k8sCluster` for kind K8SCluster.
+type ConnectorSpec struct {
+	CloudProvider *CloudProviderSpec `json:"cloudProvider,omitempty"`
+
+	// K8sCluster Exactly one of `eks`, `gke` or `k8s` must be set. `eks` also needs `providerRef`.
+	K8sCluster *K8SClusterSpec `json:"k8sCluster,omitempty"`
+}
+
+// ConnectorStatus defines model for ConnectorStatus.
+type ConnectorStatus struct {
+	AllowedExecutors   []string         `json:"allowedExecutors,omitempty"`
+	ClusterType        *K8SClusterType  `json:"clusterType,omitempty"`
+	Conditions         []Condition      `json:"conditions,omitempty"`
+	ExecutorAccess     []ExecutorAccess `json:"executorAccess,omitempty"`
+	LastProbeTime      *time.Time       `json:"lastProbeTime,omitempty"`
+	LastValidated      *time.Time       `json:"lastValidated,omitempty"`
+	Message            *string          `json:"message,omitempty"`
+	ObservedGeneration *int64           `json:"observedGeneration,omitempty"`
+	Ready              bool             `json:"ready"`
+}
+
 // ConnectorSummary defines model for ConnectorSummary.
 type ConnectorSummary struct {
-	AllowedExecutors []string           `json:"allowedExecutors,omitempty"`
-	ClusterType      *K8SClusterType    `json:"clusterType,omitempty"`
-	ExecutorAccess   []ExecutorAccess   `json:"executorAccess,omitempty"`
-	Kind             ConnectorKind      `json:"kind"`
-	Labels           map[string]string  `json:"labels,omitempty"`
-	LastProbeTime    *time.Time         `json:"lastProbeTime,omitempty"`
-	LastValidated    *time.Time         `json:"lastValidated,omitempty"`
-	Message          *string            `json:"message,omitempty"`
-	Name             string             `json:"name"`
-	Namespace        string             `json:"namespace"`
-	ProviderType     *CloudProviderType `json:"providerType,omitempty"`
-	Ready            bool               `json:"ready"`
+	AllowedExecutors []string          `json:"allowedExecutors,omitempty"`
+	ClusterType      *K8SClusterType   `json:"clusterType,omitempty"`
+	ExecutorAccess   []ExecutorAccess  `json:"executorAccess,omitempty"`
+	Kind             ConnectorKind     `json:"kind"`
+	Labels           map[string]string `json:"labels,omitempty"`
+	LastProbeTime    *time.Time        `json:"lastProbeTime,omitempty"`
+	LastValidated    *time.Time        `json:"lastValidated,omitempty"`
+	Message          *string           `json:"message,omitempty"`
+	Name             string            `json:"name"`
+	Namespace        string            `json:"namespace"`
+
+	// Ownership Matches `internal/api/ownership.Info` for D10 GitOps editability classification.
+	Ownership    *OwnershipInfo     `json:"ownership,omitempty"`
+	ProviderType *CloudProviderType `json:"providerType,omitempty"`
+	Ready        bool               `json:"ready"`
+
+	// ReadyReason Reason of the `Ready` condition, for example `NotInUse` when the controller skips a
+	// connector that no active plan uses.
+	ReadyReason *string `json:"readyReason,omitempty"`
+
+	// UsedByCount How many HibernatePlans (and, for a CloudProvider, K8SClusters) reference this
+	// connector, across all namespaces, including ones the caller cannot read.
+	UsedByCount *int `json:"usedByCount,omitempty"`
+}
+
+// ConnectorUsage Objects that reference a connector. `references` lists the ones the caller may read;
+// `hiddenCount` counts the rest without naming them.
+type ConnectorUsage struct {
+	HiddenCount int                  `json:"hiddenCount"`
+	References  []ConnectorReference `json:"references"`
+}
+
+// CreateConnectorRequest defines model for CreateConnectorRequest.
+type CreateConnectorRequest struct {
+	Kind ConnectorKind `json:"kind"`
+
+	// Metadata Metadata for a new object. The API always stamps
+	// `app.kubernetes.io/managed-by: hibernator` and `app.kubernetes.io/part-of: hibernator`.
+	// Requests that set a GitOps ownership marker (Argo CD instance/tracking-id, Flux
+	// kustomize/helm name or namespace) or a privileged Hibernator control annotation
+	// (override-action, override-phase-target, override-until, retry-now, retry-at, revert,
+	// restart, fresh, suspend-until, suspend-reason) are rejected with 400. Other
+	// `hibernator.ardikabs.com/*` annotations are controller-owned and dropped, except
+	// `hibernator.ardikabs.com/purpose`.
+	Metadata CreateObjectMetadata `json:"metadata"`
+
+	// Spec Set `cloudProvider` for kind CloudProvider, or `k8sCluster` for kind K8SCluster.
+	Spec ConnectorSpec `json:"spec"`
 }
 
 // CreateExceptionRequest defines model for CreateExceptionRequest.
@@ -655,9 +912,15 @@ type Dependency struct {
 	To   string `json:"to"`
 }
 
+// EKSConfig defines model for EKSConfig.
+type EKSConfig struct {
+	Name   string `json:"name"`
+	Region string `json:"region"`
+}
+
 // ErrorResponse defines model for ErrorResponse.
 type ErrorResponse struct {
-	// Code Machine-readable error code (e.g. `gitops_managed`, `forbidden`, `not_found`).
+	// Code Machine-readable error code (e.g. `gitops_managed`, `connector_in_use`, `forbidden`, `not_found`).
 	Code string `json:"code"`
 
 	// Message Human-readable error message.
@@ -665,6 +928,10 @@ type ErrorResponse struct {
 
 	// Ownership Matches `internal/api/ownership.Info` for D10 GitOps editability classification.
 	Ownership *OwnershipInfo `json:"ownership,omitempty"`
+
+	// Usage Objects that reference a connector. `references` lists the ones the caller may read;
+	// `hiddenCount` counts the rest without naming them.
+	Usage *ConnectorUsage `json:"usage,omitempty"`
 }
 
 // ExceptionListResponse defines model for ExceptionListResponse.
@@ -779,6 +1046,40 @@ type ExecutorAccess struct {
 	Verification *ExecutorVerification `json:"verification,omitempty"`
 }
 
+// ExecutorInfo defines model for ExecutorInfo.
+type ExecutorInfo struct {
+	// ConnectorKinds Connector kinds the executor runs against.
+	ConnectorKinds []ConnectorKind `json:"connectorKinds"`
+	Description    string          `json:"description"`
+	DisplayName    string          `json:"displayName"`
+
+	// Preview The runner disables this executor by default (pending API integration).
+	Preview bool `json:"preview"`
+
+	// Schema JSON Schema (draft 2020-12) of the executor's parameters.
+	Schema json.RawMessage `json:"schema"`
+
+	// Type Executor type used in HibernatePlan targets.
+	Type string `json:"type"`
+}
+
+// ExecutorListResponse defines model for ExecutorListResponse.
+type ExecutorListResponse struct {
+	Items []ExecutorInfo `json:"items"`
+}
+
+// ExecutorParameters Executor-specific parameters, as in a HibernatePlan target's `parameters`.
+type ExecutorParameters map[string]any
+
+// ExecutorValidationResult defines model for ExecutorValidationResult.
+type ExecutorValidationResult struct {
+	// Errors Problems that the admission webhook would reject.
+	Errors []string `json:"errors"`
+
+	// Warnings Problems the webhook reports but admits, such as unknown fields.
+	Warnings []string `json:"warnings"`
+}
+
 // ExecutorVerification defines model for ExecutorVerification.
 type ExecutorVerification string
 
@@ -814,6 +1115,13 @@ type FleetSummary struct {
 	WakingUp     int `json:"wakingUp"`
 }
 
+// GKEConfig defines model for GKEConfig.
+type GKEConfig struct {
+	Location string `json:"location"`
+	Name     string `json:"name"`
+	Project  string `json:"project"`
+}
+
 // HealthResponse defines model for HealthResponse.
 type HealthResponse struct {
 	Status HealthStatus `json:"status"`
@@ -825,6 +1133,9 @@ type HealthStatus string
 
 // HibernatePlan defines model for HibernatePlan.
 type HibernatePlan struct {
+	// Controls The plan's manual-control state, read from its control annotations and
+	// `spec.suspend`, so a client can tell which actions apply.
+	Controls *PlanControls  `json:"controls,omitempty"`
 	Metadata ObjectMetadata `json:"metadata"`
 
 	// Ownership Matches `internal/api/ownership.Info` for D10 GitOps editability classification.
@@ -867,6 +1178,24 @@ type HibernatePlanStatus struct {
 	RetryCount               *int32               `json:"retryCount,omitempty"`
 }
 
+// K8SAccessConfig Exactly one of `kubeconfigRef` or `inCluster` must be set.
+type K8SAccessConfig struct {
+	InCluster *bool `json:"inCluster,omitempty"`
+
+	// KubeconfigRef A Secret referenced by name. The API never reads or returns its contents.
+	KubeconfigRef *SecretReference `json:"kubeconfigRef,omitempty"`
+}
+
+// K8SClusterSpec Exactly one of `eks`, `gke` or `k8s` must be set. `eks` also needs `providerRef`.
+type K8SClusterSpec struct {
+	Eks *EKSConfig `json:"eks,omitempty"`
+	Gke *GKEConfig `json:"gke,omitempty"`
+
+	// K8s Exactly one of `kubeconfigRef` or `inCluster` must be set.
+	K8s         *K8SAccessConfig `json:"k8s,omitempty"`
+	ProviderRef *ProviderRef     `json:"providerRef,omitempty"`
+}
+
 // K8SClusterType defines model for K8SClusterType.
 type K8SClusterType string
 
@@ -900,6 +1229,9 @@ type OffHourWindow struct {
 // OperationTrigger defines model for OperationTrigger.
 type OperationTrigger string
 
+// OverridePhaseTarget Direction of a manual override.
+type OverridePhaseTarget string
+
 // OwnershipInfo Matches `internal/api/ownership.Info` for D10 GitOps editability classification.
 type OwnershipInfo struct {
 	Editable  bool            `json:"editable"`
@@ -921,6 +1253,65 @@ type PermissionRule struct {
 	Scope *string `json:"scope,omitempty"`
 }
 
+// PlanAction Manual plan action, mirroring the kubectl-hibernator command of the same name.
+type PlanAction string
+
+// PlanActionRequest Parameters of a plan action. Fields that do not apply to the action are rejected.
+// `until` and `durationSeconds` are mutually exclusive; either one sets the deadline
+// of `suspend` (required) or `override` (optional; without one the override lasts
+// until cancelled).
+type PlanActionRequest struct {
+	// DurationSeconds Deadline as a duration from now, computed by the server.
+	DurationSeconds *int64 `json:"durationSeconds,omitempty"`
+
+	// Fresh Rebuild the cycle snapshot from the live ScheduleException state (`restart` and `override` only).
+	Fresh *bool `json:"fresh,omitempty"`
+
+	// Reason Suspension reason (`suspend` only). Defaults to "User initiated", like the CLI.
+	Reason *string `json:"reason,omitempty"`
+
+	// Target Direction of a manual override.
+	Target *OverridePhaseTarget `json:"target,omitempty"`
+
+	// Until Deadline, which must be in the future.
+	Until *time.Time `json:"until,omitempty"`
+}
+
+// PlanActionResponse defines model for PlanActionResponse.
+type PlanActionResponse struct {
+	// Action Manual plan action, mirroring the kubectl-hibernator command of the same name.
+	Action PlanAction `json:"action"`
+
+	// Message Human-readable summary of what was requested.
+	Message string        `json:"message"`
+	Plan    HibernatePlan `json:"plan"`
+}
+
+// PlanControls The plan's manual-control state, read from its control annotations and
+// `spec.suspend`, so a client can tell which actions apply.
+type PlanControls struct {
+	// NextWakeUp The plan's next scheduled wakeup, skipping a hibernation that comes first and
+	// ignoring any suspension. A client can offer it as a suspension deadline. Set
+	// on single-plan reads and status board items; absent when the plan has no
+	// schedule.
+	NextWakeUp *time.Time           `json:"nextWakeUp,omitempty"`
+	Override   *PlanOverrideControl `json:"override,omitempty"`
+
+	// PendingAction A one-shot action requested but not yet picked up by the controller.
+	PendingAction *PlanControlsPendingAction `json:"pendingAction,omitempty"`
+	SuspendReason *string                    `json:"suspendReason,omitempty"`
+	SuspendUntil  *time.Time                 `json:"suspendUntil,omitempty"`
+
+	// Suspended Effective suspension: `spec.suspend=true`, or a `suspend-until` deadline in the future.
+	Suspended bool `json:"suspended"`
+
+	// SuspendedInSpec `spec.suspend=true`. Resume such a plan by editing its spec (in Git when GitOps-managed).
+	SuspendedInSpec bool `json:"suspendedInSpec"`
+}
+
+// PlanControlsPendingAction A one-shot action requested but not yet picked up by the controller.
+type PlanControlsPendingAction string
+
 // PlanListResponse defines model for PlanListResponse.
 type PlanListResponse struct {
 	Items []HibernatePlan `json:"items"`
@@ -928,6 +1319,13 @@ type PlanListResponse struct {
 
 // PlanOperation defines model for PlanOperation.
 type PlanOperation string
+
+// PlanOverrideControl defines model for PlanOverrideControl.
+type PlanOverrideControl struct {
+	// Target Direction of a manual override.
+	Target OverridePhaseTarget `json:"target"`
+	Until  *time.Time          `json:"until,omitempty"`
+}
 
 // PlanPhase defines model for PlanPhase.
 type PlanPhase string
@@ -945,6 +1343,24 @@ type PlanReference struct {
 	Namespace *string `json:"namespace,omitempty"`
 }
 
+// PlanRestoreResponse defines model for PlanRestoreResponse.
+type PlanRestoreResponse struct {
+	// ModifiedAt When the restore data was last edited through the API.
+	ModifiedAt *time.Time `json:"modifiedAt,omitempty"`
+
+	// ModifiedBy Who last edited the restore data through the API, when it has been edited.
+	ModifiedBy *string `json:"modifiedBy,omitempty"`
+	Namespace  string  `json:"namespace"`
+	Plan       string  `json:"plan"`
+
+	// ResourceVersion Version of the restore ConfigMap at read time. Send it back as `resourceVersion` in
+	// a change request so the edit fails if the data changed in between.
+	ResourceVersion *string `json:"resourceVersion,omitempty"`
+
+	// Targets Targets the plan defines first, in spec order, then any other entries by name.
+	Targets []RestoreTarget `json:"targets"`
+}
+
 // PlanSnapshot defines model for PlanSnapshot.
 type PlanSnapshot struct {
 	Behavior      *Behavior  `json:"behavior,omitempty"`
@@ -954,8 +1370,86 @@ type PlanSnapshot struct {
 	Targets       []Target   `json:"targets,omitempty"`
 }
 
+// ProviderRef defines model for ProviderRef.
+type ProviderRef struct {
+	Name string `json:"name"`
+
+	// Namespace Defaults to the K8SCluster's namespace.
+	Namespace *string `json:"namespace,omitempty"`
+}
+
 // ReadinessStatus defines model for ReadinessStatus.
 type ReadinessStatus string
+
+// RestoreChangeRequest defines model for RestoreChangeRequest.
+type RestoreChangeRequest struct {
+	// Entry Whole restore entry for the target, for `import`.
+	Entry map[string]any         `json:"entry,omitempty"`
+	Op    RestoreChangeRequestOp `json:"op"`
+
+	// ResourceIds Resources the edit applies to, for `exclude`, `include`, `keepOnly`, `editState`
+	// and `remove`. `keepOnly` includes these and excludes every other resource of the
+	// target, like `restore prune`.
+	ResourceIds []string `json:"resourceIds,omitempty"`
+
+	// ResourceVersion The `resourceVersion` of the last read. A stale value returns 409 `restore_changed`.
+	ResourceVersion string `json:"resourceVersion"`
+
+	// State New saved state of the resource, for `editState`.
+	State map[string]any `json:"state,omitempty"`
+
+	// Target Target whose restore data to edit.
+	Target string `json:"target"`
+}
+
+// RestoreChangeRequestOp defines model for RestoreChangeRequest.Op.
+type RestoreChangeRequestOp string
+
+// RestoreResource One resource in a target's restore data, keyed by the executor's resource ID.
+type RestoreResource struct {
+	// Excluded Withheld from wakeup by an operator (`kubectl hibernator restore prune`).
+	Excluded bool `json:"excluded"`
+
+	// Id Executor resource identifier (e.g. `instance:i-123`, `default/Deployment/app`).
+	Id string `json:"id"`
+
+	// LastReportedAt When the executor last reported this resource.
+	LastReportedAt *time.Time `json:"lastReportedAt,omitempty"`
+
+	// StaleCount Consecutive hibernations in which the executor did not report this resource.
+	StaleCount int `json:"staleCount"`
+
+	// State Executor-specific saved state, as stored. A value that is not a JSON object is
+	// returned as `{"value": <value>}`.
+	State map[string]any `json:"state"`
+}
+
+// RestoreTarget Restore data for one target, from the `<target>.json` entry of the plan's restore ConfigMap.
+type RestoreTarget struct {
+	// CapturedAt When the data was last captured.
+	CapturedAt *time.Time `json:"capturedAt,omitempty"`
+	CreatedAt  *time.Time `json:"createdAt,omitempty"`
+
+	// CycleId Hibernation cycle that captured the data; cleared once all targets are restored.
+	CycleId *string `json:"cycleId,omitempty"`
+
+	// Error Set when the entry could not be read; the other fields are then empty.
+	Error    *string `json:"error,omitempty"`
+	Executor string  `json:"executor"`
+
+	// InPlan False when the plan no longer defines this target.
+	InPlan bool `json:"inPlan"`
+
+	// IsLive True when the data was captured from running resources and has not been consumed
+	// by a wakeup yet.
+	IsLive    bool              `json:"isLive"`
+	Resources []RestoreResource `json:"resources"`
+
+	// Restored True when a wakeup in the current cycle has restored this target.
+	Restored bool   `json:"restored"`
+	Target   string `json:"target"`
+	Version  int64  `json:"version"`
+}
 
 // Schedule defines model for Schedule.
 type Schedule struct {
@@ -1002,6 +1496,14 @@ type ScheduleExceptionStatus struct {
 	State      *ExceptionState `json:"state,omitempty"`
 }
 
+// SecretReference A Secret referenced by name. The API never reads or returns its contents.
+type SecretReference struct {
+	Name string `json:"name"`
+
+	// Namespace Defaults to the connector's namespace.
+	Namespace *string `json:"namespace,omitempty"`
+}
+
 // Stage defines model for Stage.
 type Stage struct {
 	MaxConcurrency *int32   `json:"maxConcurrency,omitempty"`
@@ -1012,18 +1514,22 @@ type Stage struct {
 
 // StatusBoardItem defines model for StatusBoardItem.
 type StatusBoardItem struct {
-	ActiveExceptions   []ActiveExceptionSummary `json:"activeExceptions,omitempty"`
-	AvailableNow       bool                     `json:"availableNow"`
-	Cause              string                   `json:"cause"`
-	CurrentCycleID     *string                  `json:"currentCycleID,omitempty"`
-	CurrentOperation   *PlanOperation           `json:"currentOperation,omitempty"`
-	ErrorMessage       *string                  `json:"errorMessage,omitempty"`
-	Labels             map[string]string        `json:"labels,omitempty"`
-	LastTransitionTime *time.Time               `json:"lastTransitionTime,omitempty"`
-	Name               string                   `json:"name"`
-	Namespace          string                   `json:"namespace"`
-	NextEvent          *NextScheduleEvent       `json:"nextEvent,omitempty"`
-	OperationTrigger   *OperationTrigger        `json:"operationTrigger,omitempty"`
+	ActiveExceptions []ActiveExceptionSummary `json:"activeExceptions,omitempty"`
+	AvailableNow     bool                     `json:"availableNow"`
+	Cause            string                   `json:"cause"`
+
+	// Controls The plan's manual-control state, read from its control annotations and
+	// `spec.suspend`, so a client can tell which actions apply.
+	Controls           *PlanControls      `json:"controls,omitempty"`
+	CurrentCycleID     *string            `json:"currentCycleID,omitempty"`
+	CurrentOperation   *PlanOperation     `json:"currentOperation,omitempty"`
+	ErrorMessage       *string            `json:"errorMessage,omitempty"`
+	Labels             map[string]string  `json:"labels,omitempty"`
+	LastTransitionTime *time.Time         `json:"lastTransitionTime,omitempty"`
+	Name               string             `json:"name"`
+	Namespace          string             `json:"namespace"`
+	NextEvent          *NextScheduleEvent `json:"nextEvent,omitempty"`
+	OperationTrigger   *OperationTrigger  `json:"operationTrigger,omitempty"`
 
 	// Ownership Matches `internal/api/ownership.Info` for D10 GitOps editability classification.
 	Ownership OwnershipInfo `json:"ownership"`
@@ -1163,6 +1669,28 @@ type UpcomingEvent struct {
 type UpcomingEventsResponse struct {
 	Events      []UpcomingEvent `json:"events"`
 	GeneratedAt time.Time       `json:"generatedAt"`
+}
+
+// UpdateConnectorRequest defines model for UpdateConnectorRequest.
+type UpdateConnectorRequest struct {
+	// Metadata Labels and annotations are merged onto the existing object, not replaced wholesale.
+	// Omitting `labels` (or `annotations`, or `metadata` entirely) keeps the existing map
+	// untouched. When a map is sent, it replaces the non-reserved keys: keys missing from
+	// the map are removed, keys present are set.
+	//
+	// Reserved keys always keep their existing values, whatever the payload says:
+	// `hibernator.ardikabs.com/*` annotations (except `hibernator.ardikabs.com/purpose`),
+	// GitOps ownership markers, `app.kubernetes.io/managed-by` and
+	// `app.kubernetes.io/part-of`. On ScheduleExceptions the `hibernator.ardikabs.com/plan`
+	// label is always synced to `spec.planRef.name`.
+	//
+	// A payload that sets a GitOps ownership marker or a privileged control annotation to a
+	// value different from the live object is rejected with 400; echoing the current value
+	// unchanged is accepted.
+	Metadata *UpdateObjectMetadata `json:"metadata,omitempty"`
+
+	// Spec Set `cloudProvider` for kind CloudProvider, or `k8sCluster` for kind K8SCluster.
+	Spec ConnectorSpec `json:"spec"`
 }
 
 // UpdateExceptionRequest defines model for UpdateExceptionRequest.
@@ -1305,6 +1833,12 @@ type ListPlansParams struct {
 	Namespace *string `form:"namespace,omitempty" json:"namespace,omitempty"`
 }
 
+// ExportPlanRestoreTargetParams defines parameters for ExportPlanRestoreTarget.
+type ExportPlanRestoreTargetParams struct {
+	// Target Target whose restore entry to export.
+	Target string `form:"target" json:"target"`
+}
+
 // GetStatusBoardParams defines parameters for GetStatusBoard.
 type GetStatusBoardParams struct {
 	// Namespace Filter plans by Kubernetes namespace.
@@ -1350,11 +1884,20 @@ type GetTimelineParams struct {
 	Plan *string `form:"plan,omitempty" json:"plan,omitempty"`
 }
 
+// CreateConnectorJSONRequestBody defines body for CreateConnector for application/json ContentType.
+type CreateConnectorJSONRequestBody = CreateConnectorRequest
+
+// UpdateConnectorJSONRequestBody defines body for UpdateConnector for application/json ContentType.
+type UpdateConnectorJSONRequestBody = UpdateConnectorRequest
+
 // CreateExceptionJSONRequestBody defines body for CreateException for application/json ContentType.
 type CreateExceptionJSONRequestBody = CreateExceptionRequest
 
 // UpdateExceptionJSONRequestBody defines body for UpdateException for application/json ContentType.
 type UpdateExceptionJSONRequestBody = UpdateExceptionRequest
+
+// ValidateExecutorParametersJSONRequestBody defines body for ValidateExecutorParameters for application/json ContentType.
+type ValidateExecutorParametersJSONRequestBody = ExecutorParameters
 
 // CreatePlanJSONRequestBody defines body for CreatePlan for application/json ContentType.
 type CreatePlanJSONRequestBody = CreatePlanRequest
@@ -1362,11 +1905,29 @@ type CreatePlanJSONRequestBody = CreatePlanRequest
 // UpdatePlanJSONRequestBody defines body for UpdatePlan for application/json ContentType.
 type UpdatePlanJSONRequestBody = UpdatePlanRequest
 
+// RunPlanActionJSONRequestBody defines body for RunPlanAction for application/json ContentType.
+type RunPlanActionJSONRequestBody = PlanActionRequest
+
+// ChangePlanRestoreJSONRequestBody defines body for ChangePlanRestore for application/json ContentType.
+type ChangePlanRestoreJSONRequestBody = RestoreChangeRequest
+
 // ServerInterface represents all server handlers.
 type ServerInterface interface {
 	// ListConnectors List CloudProvider and K8SCluster connectors and readiness
 	// (GET /api/v1/connectors)
 	ListConnectors(w http.ResponseWriter, r *http.Request, params ListConnectorsParams)
+	// CreateConnector Create a CloudProvider or K8SCluster connector managed by hibernator
+	// (POST /api/v1/connectors)
+	CreateConnector(w http.ResponseWriter, r *http.Request)
+	// DeleteConnector Delete an unused, editable connector (D10 GitOps-guarded)
+	// (DELETE /api/v1/connectors/{kind}/{namespace}/{name})
+	DeleteConnector(w http.ResponseWriter, r *http.Request, kind ConnectorKind, namespace string, name string)
+	// GetConnector Get a connector's spec, probe status, ownership and the plans that use it
+	// (GET /api/v1/connectors/{kind}/{namespace}/{name})
+	GetConnector(w http.ResponseWriter, r *http.Request, kind ConnectorKind, namespace string, name string)
+	// UpdateConnector Update an editable connector (D10 GitOps-guarded)
+	// (PUT /api/v1/connectors/{kind}/{namespace}/{name})
+	UpdateConnector(w http.ResponseWriter, r *http.Request, kind ConnectorKind, namespace string, name string)
 	// GetUpcomingEvents Get chronological feed of upcoming hibernate and wakeup events
 	// (GET /api/v1/events/upcoming)
 	GetUpcomingEvents(w http.ResponseWriter, r *http.Request, params GetUpcomingEventsParams)
@@ -1385,6 +1946,12 @@ type ServerInterface interface {
 	// UpdateException Update an editable ScheduleException (D10 GitOps-guarded)
 	// (PUT /api/v1/exceptions/{namespace}/{name})
 	UpdateException(w http.ResponseWriter, r *http.Request, namespace string, name string)
+	// ListExecutors List executor types with the connector kinds they need and their parameter schemas
+	// (GET /api/v1/executors)
+	ListExecutors(w http.ResponseWriter, r *http.Request)
+	// ValidateExecutorParameters Validate executor parameters with the same rules the admission webhook applies
+	// (POST /api/v1/executors/{type}/validate)
+	ValidateExecutorParameters(w http.ResponseWriter, r *http.Request, pType string)
 	// GetHealthz Check API server and Valkey readiness
 	// (GET /api/v1/healthz)
 	GetHealthz(w http.ResponseWriter, r *http.Request)
@@ -1406,6 +1973,18 @@ type ServerInterface interface {
 	// UpdatePlan Update an editable HibernatePlan (D10 GitOps-guarded)
 	// (PUT /api/v1/plans/{namespace}/{name})
 	UpdatePlan(w http.ResponseWriter, r *http.Request, namespace string, name string)
+	// RunPlanAction Run a manual action on a HibernatePlan (annotation-only, allowed on GitOps-managed plans)
+	// (POST /api/v1/plans/{namespace}/{name}/actions/{action})
+	RunPlanAction(w http.ResponseWriter, r *http.Request, namespace string, name string, action PlanAction)
+	// GetPlanRestore Get the restore data saved for a HibernatePlan
+	// (GET /api/v1/plans/{namespace}/{name}/restore)
+	GetPlanRestore(w http.ResponseWriter, r *http.Request, namespace string, name string)
+	// ChangePlanRestore Edit the restore data saved for a HibernatePlan
+	// (POST /api/v1/plans/{namespace}/{name}/restore/changes)
+	ChangePlanRestore(w http.ResponseWriter, r *http.Request, namespace string, name string)
+	// ExportPlanRestoreTarget Export one target's restore data
+	// (GET /api/v1/plans/{namespace}/{name}/restore/export)
+	ExportPlanRestoreTarget(w http.ResponseWriter, r *http.Request, namespace string, name string, params ExportPlanRestoreTargetParams)
 	// GetStatusBoard Get fleet-wide environment status board
 	// (GET /api/v1/status-board)
 	GetStatusBoard(w http.ResponseWriter, r *http.Request, params GetStatusBoardParams)
@@ -1466,6 +2045,152 @@ func (siw *ServerInterfaceWrapper) ListConnectors(w http.ResponseWriter, r *http
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.ListConnectors(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CreateConnector operation middleware
+func (siw *ServerInterfaceWrapper) CreateConnector(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CreateConnector(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// DeleteConnector operation middleware
+func (siw *ServerInterfaceWrapper) DeleteConnector(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "kind" -------------
+	var kind ConnectorKind
+
+	err = runtime.BindStyledParameterWithOptions("simple", "kind", r.PathValue("kind"), &kind, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "kind", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "namespace" -------------
+	var namespace string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "namespace", r.PathValue("namespace"), &namespace, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "namespace", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "name" -------------
+	var name string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "name", r.PathValue("name"), &name, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "name", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DeleteConnector(w, r, kind, namespace, name)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetConnector operation middleware
+func (siw *ServerInterfaceWrapper) GetConnector(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "kind" -------------
+	var kind ConnectorKind
+
+	err = runtime.BindStyledParameterWithOptions("simple", "kind", r.PathValue("kind"), &kind, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "kind", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "namespace" -------------
+	var namespace string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "namespace", r.PathValue("namespace"), &namespace, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "namespace", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "name" -------------
+	var name string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "name", r.PathValue("name"), &name, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "name", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetConnector(w, r, kind, namespace, name)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// UpdateConnector operation middleware
+func (siw *ServerInterfaceWrapper) UpdateConnector(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "kind" -------------
+	var kind ConnectorKind
+
+	err = runtime.BindStyledParameterWithOptions("simple", "kind", r.PathValue("kind"), &kind, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "kind", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "namespace" -------------
+	var namespace string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "namespace", r.PathValue("namespace"), &namespace, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "namespace", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "name" -------------
+	var name string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "name", r.PathValue("name"), &name, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "name", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.UpdateConnector(w, r, kind, namespace, name)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -1712,6 +2437,46 @@ func (siw *ServerInterfaceWrapper) UpdateException(w http.ResponseWriter, r *htt
 	handler.ServeHTTP(w, r)
 }
 
+// ListExecutors operation middleware
+func (siw *ServerInterfaceWrapper) ListExecutors(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListExecutors(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ValidateExecutorParameters operation middleware
+func (siw *ServerInterfaceWrapper) ValidateExecutorParameters(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "type" -------------
+	var pType string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "type", r.PathValue("type"), &pType, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "type", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ValidateExecutorParameters(w, r, pType)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // GetHealthz operation middleware
 func (siw *ServerInterfaceWrapper) GetHealthz(w http.ResponseWriter, r *http.Request) {
 
@@ -1883,6 +2648,171 @@ func (siw *ServerInterfaceWrapper) UpdatePlan(w http.ResponseWriter, r *http.Req
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.UpdatePlan(w, r, namespace, name)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// RunPlanAction operation middleware
+func (siw *ServerInterfaceWrapper) RunPlanAction(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "namespace" -------------
+	var namespace string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "namespace", r.PathValue("namespace"), &namespace, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "namespace", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "name" -------------
+	var name string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "name", r.PathValue("name"), &name, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "name", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "action" -------------
+	var action PlanAction
+
+	err = runtime.BindStyledParameterWithOptions("simple", "action", r.PathValue("action"), &action, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "action", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.RunPlanAction(w, r, namespace, name, action)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetPlanRestore operation middleware
+func (siw *ServerInterfaceWrapper) GetPlanRestore(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "namespace" -------------
+	var namespace string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "namespace", r.PathValue("namespace"), &namespace, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "namespace", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "name" -------------
+	var name string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "name", r.PathValue("name"), &name, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "name", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetPlanRestore(w, r, namespace, name)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ChangePlanRestore operation middleware
+func (siw *ServerInterfaceWrapper) ChangePlanRestore(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "namespace" -------------
+	var namespace string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "namespace", r.PathValue("namespace"), &namespace, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "namespace", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "name" -------------
+	var name string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "name", r.PathValue("name"), &name, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "name", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ChangePlanRestore(w, r, namespace, name)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ExportPlanRestoreTarget operation middleware
+func (siw *ServerInterfaceWrapper) ExportPlanRestoreTarget(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "namespace" -------------
+	var namespace string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "namespace", r.PathValue("namespace"), &namespace, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "namespace", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "name" -------------
+	var name string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "name", r.PathValue("name"), &name, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "name", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ExportPlanRestoreTargetParams
+
+	// ------------- Required query parameter "target" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "target", r.URL.Query(), &params.Target, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "target"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "target", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ExportPlanRestoreTarget(w, r, namespace, name, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -2282,12 +3212,22 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/api/v1/plans/{namespace}/{name}", wrapper.DeletePlan)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/plans/{namespace}/{name}", wrapper.GetPlan)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/api/v1/plans/{namespace}/{name}", wrapper.UpdatePlan)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/plans/{namespace}/{name}/restore", wrapper.GetPlanRestore)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/plans/{namespace}/{name}/restore/changes", wrapper.ChangePlanRestore)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/plans/{namespace}/{name}/restore/export", wrapper.ExportPlanRestoreTarget)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/plans/{namespace}/{name}/actions/{action}", wrapper.RunPlanAction)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/exceptions", wrapper.ListExceptions)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/exceptions", wrapper.CreateException)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/api/v1/exceptions/{namespace}/{name}", wrapper.DeleteException)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/exceptions/{namespace}/{name}", wrapper.GetException)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/api/v1/exceptions/{namespace}/{name}", wrapper.UpdateException)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/connectors", wrapper.ListConnectors)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/connectors", wrapper.CreateConnector)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/api/v1/connectors/{kind}/{namespace}/{name}", wrapper.DeleteConnector)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/connectors/{kind}/{namespace}/{name}", wrapper.GetConnector)
+	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/api/v1/connectors/{kind}/{namespace}/{name}", wrapper.UpdateConnector)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/executors", wrapper.ListExecutors)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/executors/{type}/validate", wrapper.ValidateExecutorParameters)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/stream/events", wrapper.StreamEvents)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/stream/logs/{namespace}/{plan}/{executionId}", wrapper.StreamExecutionLogs)
 

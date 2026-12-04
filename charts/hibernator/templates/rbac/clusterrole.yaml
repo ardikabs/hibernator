@@ -22,18 +22,18 @@ rules:
     resources: ["hibernateplans/finalizers"]
     verbs: ["update"]
 
-  # CloudProvider
+  # CloudProvider (write verbs are for hibernator-api's connector management)
   - apiGroups: ["hibernator.ardikabs.com"]
     resources: ["cloudproviders"]
-    verbs: ["get", "list", "watch"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   - apiGroups: ["hibernator.ardikabs.com"]
     resources: ["cloudproviders/status"]
     verbs: ["get", "patch", "update"]
 
-  # K8SCluster
+  # K8SCluster (write verbs are for hibernator-api's connector management)
   - apiGroups: ["hibernator.ardikabs.com"]
     resources: ["k8sclusters"]
-    verbs: ["get", "list", "watch"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   - apiGroups: ["hibernator.ardikabs.com"]
     resources: ["k8sclusters/status"]
     verbs: ["get", "patch", "update"]

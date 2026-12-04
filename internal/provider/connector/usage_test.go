@@ -14,6 +14,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	hibernatorv1alpha1 "github.com/ardikabs/hibernator/api/v1alpha1"
@@ -36,6 +37,13 @@ func hibernatePlan(name string, targets ...hibernatorv1alpha1.Target) *hibernato
 
 func suspended(p *hibernatorv1alpha1.HibernatePlan) *hibernatorv1alpha1.HibernatePlan {
 	p.Spec.Suspend = true
+	return p
+}
+
+// annotationSuspended is a plan suspended by a suspend-until annotation alone: spec is
+// untouched and the controller has moved it to the Suspended phase.
+func annotationSuspended(p *hibernatorv1alpha1.HibernatePlan) *hibernatorv1alpha1.HibernatePlan {
+	p.Status.Phase = hibernatorv1alpha1.PhaseSuspended
 	return p
 }
 
@@ -74,6 +82,8 @@ func TestPlanUsage(t *testing.T) {
 			want: Usage{InUse: true, ReferencedTypes: []string{"ec2"}}},
 		{name: "suspended plan does not count",
 			plans: []*hibernatorv1alpha1.HibernatePlan{suspended(hibernatePlan("p", target("ec2", kindCP, "aws")))}},
+		{name: "plan suspended by annotation only does not count",
+			plans: []*hibernatorv1alpha1.HibernatePlan{annotationSuspended(hibernatePlan("p", target("ec2", kindCP, "aws")))}},
 		{name: "deleting plan does not count",
 			plans: []*hibernatorv1alpha1.HibernatePlan{deleting(hibernatePlan("p", target("ec2", kindCP, "aws")))}},
 		{name: "other connector name",
@@ -121,4 +131,19 @@ func TestConnectorRequestsForPlan(t *testing.T) {
 	assert.Equal(t, []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: testConnNS, Name: "c1"}}},
 		connectorRequestsForPlan(kindCluster, p))
 	assert.Empty(t, connectorRequestsForPlan("Other", p))
+}
+
+func TestPlanSuspendedPhaseChanged(t *testing.T) {
+	plan := func(phase hibernatorv1alpha1.PlanPhase) *hibernatorv1alpha1.HibernatePlan {
+		p := hibernatePlan("p")
+		p.Status.Phase = phase
+		return p
+	}
+	update := func(from, to hibernatorv1alpha1.PlanPhase) bool {
+		return planSuspendedPhaseChanged.Update(event.UpdateEvent{ObjectOld: plan(from), ObjectNew: plan(to)})
+	}
+	assert.True(t, update(hibernatorv1alpha1.PhaseActive, hibernatorv1alpha1.PhaseSuspended))
+	assert.True(t, update(hibernatorv1alpha1.PhaseSuspended, hibernatorv1alpha1.PhaseHibernated))
+	assert.False(t, update(hibernatorv1alpha1.PhaseActive, hibernatorv1alpha1.PhaseHibernating))
+	assert.False(t, planSuspendedPhaseChanged.Create(event.CreateEvent{Object: plan(hibernatorv1alpha1.PhaseSuspended)}))
 }

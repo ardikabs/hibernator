@@ -286,6 +286,7 @@ apiServer:
       p, role:readonly, exceptions, get, */*, allow
       p, role:readonly, connectors, get, */*, allow
       p, role:readonly, logs, get, */*, allow
+      p, role:readonly, restore, get, */*, allow
       p, role:readonly, timeline, get, */*, allow
       p, role:readonly, statusboard, get, */*, allow
 
@@ -297,8 +298,22 @@ apiServer:
       # p, role:dev-team, exceptions, *, dev-*/*, allow
       # p, role:dev-team, connectors, get, dev-*/*, allow
       # p, role:dev-team, logs, get, dev-*/*, allow
+      # p, role:dev-team, restore, get, dev-*/*, allow
+      # p, role:dev-team, restore, update, dev-*/*, allow
       # p, role:dev-team, timeline, get, dev-*/*, allow
       # p, role:dev-team, statusboard, get, dev-*/*, allow
+      #
+      # Plan actions (Web UI quick actions, POST /api/v1/plans/{ns}/{name}/actions/{action}) are
+      # Casbin actions on `plans`: suspend, resume, override (also covers ending an override),
+      # restart, retry, revert. `plans, *` includes them; `plans, update` (spec edits) does not.
+      # Example on-call role that may run actions but not edit plans:
+      # p, role:oncall, plans, get, */*, allow
+      # p, role:oncall, plans, suspend, */*, allow
+      # p, role:oncall, plans, resume, */*, allow
+      # p, role:oncall, plans, override, */*, allow
+      # p, role:oncall, plans, restart, */*, allow
+      # p, role:oncall, plans, retry, */*, allow
+      # p, role:oncall, plans, revert, */*, allow
       #
       # Group subjects: team:<org>/<team-slug> and org:<org> (GitHub), group:<full/group/path> (GitLab).
       # User subjects: github:<login> or gitlab:<username>.

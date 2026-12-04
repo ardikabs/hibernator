@@ -40,9 +40,9 @@ const EVENT_SOURCE_CLOSED = 2;
 // non-event-stream body), which the browser never retries.
 export function describeStreamError(readyState: number): string {
   if (readyState === EVENT_SOURCE_CLOSED) {
-    return "Log stream closed and will not reconnect. The execution may no longer be available or your session may have expired. Reload the page to retry.";
+    return "Stopped following the logs. The execution may have ended or your session may have expired. Reload the page to try again.";
   }
-  return "Log stream disconnected or unavailable. Waiting to reconnect.";
+  return "Lost the connection to the logs. Trying again.";
 }
 
 function formatLogTime(iso: string): string {
@@ -83,7 +83,7 @@ export function LiveLogViewer({
 
     if (typeof EventSource === "undefined") {
       setConnectionState("error");
-      setStatusMessage("Live log streaming is not supported in this browser environment.");
+      setStatusMessage("This browser can't follow live logs.");
       return;
     }
 
@@ -204,7 +204,7 @@ export function LiveLogViewer({
   }, [filteredLogs, autoScroll]);
 
   return (
-    <section className="panel" aria-labelledby="live-logs-heading">
+    <section id="live-logs" className="panel" aria-labelledby="live-logs-heading">
       <div className="panel__header">
         <div>
           <h2 id="live-logs-heading" className="section-title" style={{ marginBottom: "0.2rem" }}>
@@ -265,7 +265,7 @@ export function LiveLogViewer({
         <div className="state-box">
           <h3 className="state-box__title">No execution selected</h3>
           <p className="state-box__message">
-            Choose Tail Runner Logs on any active target node or historical execution cycle to open the SSE stream.
+            Choose Tail Runner Logs on a running target, or an execution in the history, to follow its logs here.
           </p>
         </div>
       ) : (
@@ -284,8 +284,8 @@ export function LiveLogViewer({
           >
             <div className="row" style={{ justifyContent: "space-between" }}>
               <span>
-                {connectionState === "connecting" && "Connecting to execution log stream..."}
-                {connectionState === "connected" && "Connected to live execution log stream."}
+                {connectionState === "connecting" && "Connecting to the logs…"}
+                {connectionState === "connected" && "Following live logs."}
                 {connectionState === "completed" &&
                   (completion?.success
                     ? "Execution completed successfully. Stream closed."
@@ -360,7 +360,7 @@ export function LiveLogViewer({
                     <span>
                       {entry.message}
                       {fieldPairs.length > 0 ? (
-                        <span style={{ color: "#9bb3a7", marginLeft: "0.5rem" }}>
+                        <span className="log-line__fields">
                           {fieldPairs.map(([k, v]) => `${k}=${v}`).join(" ")}
                         </span>
                       ) : null}

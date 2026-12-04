@@ -206,3 +206,61 @@ function clampPercent(value: number): number {
   }
   return Math.max(0, Math.min(100, Number(value.toFixed(4))));
 }
+
+/**
+ * Where a pointer sits along a track, as a percentage of its width (0 to 100), or null when it
+ * is outside the track or the track has no width.
+ */
+export function pointerPercent(clientX: number, trackLeft: number, trackWidth: number): number | null {
+  if (!Number.isFinite(clientX) || !Number.isFinite(trackLeft) || !(trackWidth > 0)) {
+    return null;
+  }
+  const offset = clientX - trackLeft;
+  if (offset < 0 || offset > trackWidth) {
+    return null;
+  }
+  return clampPercent((offset / trackWidth) * 100);
+}
+
+/** The instant at a percentage along the timeline: the inverse of computeNowMarkerPercent. */
+export function percentToInstant(fromIso: string, toIso: string, percent: number): string | null {
+  const fromMs = Date.parse(fromIso);
+  const toMs = Date.parse(toIso);
+  if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || toMs <= fromMs || !Number.isFinite(percent)) {
+    return null;
+  }
+  const clamped = Math.max(0, Math.min(100, percent));
+  return new Date(Math.round(fromMs + ((toMs - fromMs) * clamped) / 100)).toISOString();
+}
+
+export interface HoverLabelZones {
+  /** The zone the hover time is shown in first. */
+  primary: string;
+  /** A second zone to show beside it, for the Both setting. */
+  secondary?: string;
+  /** True when Plan or Both was asked for but the visible plans run on different zones. */
+  mixedPlanZones: boolean;
+}
+
+/**
+ * The line crosses every row, so it can only use a plan zone that all visible plans share. When
+ * they differ, the viewer's zone is used and the label says so.
+ */
+export function resolveHoverLabelZones(
+  mode: "both" | "plan" | "viewer",
+  viewerTz: string,
+  planZones: readonly string[],
+): HoverLabelZones {
+  const distinct = Array.from(new Set(planZones.filter(Boolean)));
+  const shared = distinct.length === 1 ? distinct[0] : undefined;
+  if (mode === "viewer") {
+    return { primary: viewerTz, mixedPlanZones: false };
+  }
+  if (!shared) {
+    return { primary: viewerTz, mixedPlanZones: distinct.length > 1 };
+  }
+  if (mode === "plan") {
+    return { primary: shared, mixedPlanZones: false };
+  }
+  return { primary: shared, secondary: shared === viewerTz ? undefined : viewerTz, mixedPlanZones: false };
+}

@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -83,7 +84,28 @@ func (s *Server) GetPlan(w http.ResponseWriter, r *http.Request, namespace strin
 
 	cm := s.loadRestoreConfigMap(r.Context(), plan.Namespace, plan.Name)
 	rd := readiness.Summarize(&plan, cm)
-	writeJSON(w, http.StatusOK, toV1Plan(&plan, rd))
+	out := toV1Plan(&plan, rd)
+	controls := toV1PlanControls(&plan, s.clock.Now())
+	controls.NextWakeUp = s.planNextWakeUp(r.Context(), &plan)
+	out.Controls = &controls
+	writeJSON(w, http.StatusOK, out)
+}
+
+// planNextWakeUp is the plan's next scheduled wakeup, honouring its exceptions. It is a
+// convenience for clients, so a failure to list exceptions leaves it out rather than
+// failing the read.
+func (s *Server) planNextWakeUp(ctx context.Context, plan *hibernatorv1alpha1.HibernatePlan) *time.Time {
+	if len(plan.Spec.Schedule.OffHours) == 0 {
+		return nil
+	}
+	var excList hibernatorv1alpha1.ScheduleExceptionList
+	if err := s.client.List(ctx, &excList, client.InNamespace(plan.Namespace)); err != nil {
+		s.log.Error(err, "list exceptions for next wakeup", "namespace", plan.Namespace, "name", plan.Name)
+		return nil
+	}
+	now := s.clock.Now()
+	_, schedExcs := summarizeActivePlanExceptions(plan, indexExceptionsByPlan(excList.Items)[plan.Namespace+"/"+plan.Name], now)
+	return nextScheduledWakeUp(s.clock, plan, schedExcs)
 }
 
 // CreatePlan creates a HibernatePlan stamped with managed-by=hibernator and part-of=hibernator (D11).
@@ -116,6 +138,9 @@ func (s *Server) CreatePlan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error(), nil)
 		return
 	}
+	if !s.authorizeConnectorRefs(w, principal, ns, planConnectorRefs(spec)) {
+		return
+	}
 
 	if err := validateProtectedMetadata(req.Metadata.Labels, req.Metadata.Annotations, nil, nil); err != nil {
 		writeError(w, http.StatusBadRequest, "protected_metadata", err.Error(), nil)
@@ -144,8 +169,7 @@ func (s *Server) CreatePlan(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, "already_exists", err.Error(), nil)
 			return
 		}
-		if apierrors.IsInvalid(err) || apierrors.IsBadRequest(err) {
-			writeError(w, http.StatusBadRequest, "validation_failed", err.Error(), nil)
+		if writeKubeRejection(w, err) {
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "create_failed", err.Error(), nil)
@@ -159,8 +183,16 @@ func (s *Server) CreatePlan(w http.ResponseWriter, r *http.Request) {
 
 // UpdatePlan updates an editable HibernatePlan, returning 409 Conflict for GitOps-managed objects (D10).
 func (s *Server) UpdatePlan(w http.ResponseWriter, r *http.Request, namespace string, name string) {
+	principal, ok := auth.PrincipalFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "missing authenticated principal", nil)
+		return
+	}
+
+	// Read live, not from the cache, so the guards below never compare against a version
+	// older than the caller's previous save.
 	var existing hibernatorv1alpha1.HibernatePlan
-	if err := s.client.Get(r.Context(), types.NamespacedName{Namespace: namespace, Name: name}, &existing); err != nil {
+	if err := s.apiReader.Get(r.Context(), types.NamespacedName{Namespace: namespace, Name: name}, &existing); err != nil {
 		if apierrors.IsNotFound(err) {
 			writeError(w, http.StatusNotFound, "not_found", fmt.Sprintf("HibernatePlan %s/%s not found", namespace, name), nil)
 			return
@@ -195,6 +227,9 @@ func (s *Server) UpdatePlan(w http.ResponseWriter, r *http.Request, namespace st
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error(), nil)
 		return
 	}
+	if !s.authorizeConnectorRefs(w, principal, namespace, planConnectorRefs(spec)) {
+		return
+	}
 
 	// The copy keeps the read object's resourceVersion, and Update sends it, so
 	// the API server rejects the write atomically if the object changed since our
@@ -209,8 +244,7 @@ func (s *Server) UpdatePlan(w http.ResponseWriter, r *http.Request, namespace st
 			writeError(w, http.StatusConflict, "conflict", err.Error(), nil)
 			return
 		}
-		if apierrors.IsInvalid(err) || apierrors.IsBadRequest(err) {
-			writeError(w, http.StatusBadRequest, "validation_failed", err.Error(), nil)
+		if writeKubeRejection(w, err) {
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "update_failed", err.Error(), nil)
@@ -225,8 +259,10 @@ func (s *Server) UpdatePlan(w http.ResponseWriter, r *http.Request, namespace st
 
 // DeletePlan deletes an editable HibernatePlan, returning 409 Conflict for GitOps-managed objects (D10).
 func (s *Server) DeletePlan(w http.ResponseWriter, r *http.Request, namespace string, name string) {
+	// Read live, not from the cache, so the guards below never compare against a version
+	// older than the caller's previous save.
 	var existing hibernatorv1alpha1.HibernatePlan
-	if err := s.client.Get(r.Context(), types.NamespacedName{Namespace: namespace, Name: name}, &existing); err != nil {
+	if err := s.apiReader.Get(r.Context(), types.NamespacedName{Namespace: namespace, Name: name}, &existing); err != nil {
 		if apierrors.IsNotFound(err) {
 			writeError(w, http.StatusNotFound, "not_found", fmt.Sprintf("HibernatePlan %s/%s not found", namespace, name), nil)
 			return
@@ -241,8 +277,8 @@ func (s *Server) DeletePlan(w http.ResponseWriter, r *http.Request, namespace st
 		return
 	}
 
-	// The read above may come from a lagging cache. Preconditions make the API
-	// server refuse the delete if the object changed since (e.g. GitOps adopted it).
+	// Preconditions make the API server refuse the delete if the object changed
+	// between the read above and now (e.g. GitOps adopted it).
 	preconditions := client.Preconditions{UID: &existing.UID, ResourceVersion: &existing.ResourceVersion}
 	if err := s.client.Delete(r.Context(), &existing, preconditions); err != nil {
 		if apierrors.IsConflict(err) {

@@ -7,7 +7,6 @@ package restore
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"sort"
@@ -89,7 +88,7 @@ func runPrune(ctx context.Context, opts *pruneOptions, planName string) error {
 		return fmt.Errorf("no restore point found for plan %q: %w", planName, err)
 	}
 
-	key, _, data, err := loadTargetEntry(&cm, opts.target)
+	data, err := restore.LoadEntry(&cm, opts.target)
 	if err != nil {
 		return err
 	}
@@ -138,24 +137,16 @@ func runPrune(ctx context.Context, opts *pruneOptions, planName string) error {
 
 	if opts.delete {
 		for _, id := range trimmed {
-			delete(data.State, id)
-			delete(data.Status, id)
+			if err := data.Drop(id); err != nil {
+				return err
+			}
 		}
-	} else {
-		if data.Status == nil {
-			data.Status = make(map[string]restore.ResourceStatus)
-		}
-		for _, id := range trimmed {
-			st := data.Status[id]
-			st.Excluded = true
-			data.Status[id] = st
-		}
+	} else if err := data.SetExcluded(trimmed, true); err != nil {
+		return err
 	}
-	dataBytes, err := json.Marshal(&data)
-	if err != nil {
-		return fmt.Errorf("marshal restore data: %w", err)
+	if err := restore.StoreEntry(&cm, opts.target, data); err != nil {
+		return err
 	}
-	cm.Data[key] = string(dataBytes)
 	if err := c.Update(ctx, &cm); err != nil {
 		return fmt.Errorf("failed to update restore point: %w", err)
 	}

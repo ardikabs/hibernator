@@ -7,6 +7,7 @@ package state
 
 import (
 	"context"
+	"time"
 
 	hibernatorv1alpha1 "github.com/ardikabs/hibernator/api/v1alpha1"
 	"github.com/ardikabs/hibernator/internal/notification"
@@ -60,12 +61,22 @@ func (state *idleState) Handle(ctx context.Context) (StateResult, error) {
 			}
 
 			if shouldHibernate {
-				// During hibernation window: suspend the plan after revert
-				log.Info("revert complete during hibernation window, suspending plan")
+				// During hibernation window: keep the plan awake after revert. When the
+				// schedule says when the window ends, suspend with annotations only until
+				// then, so a GitOps tool that owns spec has nothing to undo; the plan
+				// resumes its schedule at that wakeup. Without a known end, fall back to
+				// spec.suspend, which holds until someone resumes the plan.
 				orig := plan.DeepCopy()
-				plan.Spec.Suspend = true
 				if plan.Annotations == nil {
 					plan.Annotations = make(map[string]string)
+				}
+				if wake := planCtx.Schedule.NextEvent; !wake.IsZero() && wake.After(state.Clock.Now()) {
+					log.Info("revert complete during hibernation window, suspending plan until the window ends",
+						"until", wake.UTC().Format(time.RFC3339))
+					plan.Annotations[wellknown.AnnotationSuspendUntil] = wake.UTC().Format(time.RFC3339)
+				} else {
+					log.Info("revert complete during hibernation window, suspending plan")
+					plan.Spec.Suspend = true
 				}
 				plan.Annotations[wellknown.AnnotationSuspendReason] = "revert"
 				delete(plan.Annotations, wellknown.AnnotationRevert)

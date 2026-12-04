@@ -49,11 +49,15 @@ p, role:team-a-rw, statusboard, get, team-a/*, allow
 p, role:team-a-rw, timeline, get, team-a/*, allow
 p, role:team-a-rw, plans, *, team-a/*, allow
 p, role:team-a-rw, exceptions, *, team-a/*, allow
-p, role:team-a-rw, connectors, get, team-a/*, allow
+p, role:team-a-rw, connectors, *, team-a/*, allow
 p, role:team-a-rw, logs, get, team-a/*, allow
+p, role:shared-connector-reader, connectors, get, shared/*, allow
+p, role:team-a-restore, restore, get, team-a/*, allow
 
 g, github:alice, role:admin
 g, group:team-a, role:team-a-rw
+g, group:shared-readers, role:shared-connector-reader
+g, group:team-a-restore, role:team-a-restore
 `
 
 type testEnv struct {
@@ -116,11 +120,25 @@ func newTestEnv(t *testing.T, objects ...client.Object) *testEnv {
 // through funcs, letting tests inject side effects mid-request.
 func newTestEnvWithInterceptor(t *testing.T, funcs interceptor.Funcs, objects ...client.Object) *testEnv {
 	t.Helper()
+	return newTestEnvWithCache(t, funcs, nil, objects...)
+}
+
+// newTestEnvWithCache is newTestEnvWithInterceptor with a separate cached client: when
+// wrapCache is set, the server's Client is wrapCache(fc) and its APIReader is fc itself, as in
+// production where mgr.GetClient() reads an informer cache and mgr.GetAPIReader() does not.
+func newTestEnvWithCache(t *testing.T, funcs interceptor.Funcs, wrapCache func(client.WithWatch) client.Client, objects ...client.Object) *testEnv {
+	t.Helper()
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, hibernatorv1alpha1.AddToScheme(scheme))
 
 	fc := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).WithInterceptorFuncs(funcs).Build()
+	var cached client.Client = fc
+	var apiReader client.Reader
+	if wrapCache != nil {
+		cached = wrapCache(fc)
+		apiReader = fc
+	}
 	clk := clocktesting.NewFakeClock(time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC))
 
 	enforcer, err := auth.NewEnforcer(testRBACPolicy, "")
@@ -136,7 +154,8 @@ func newTestEnvWithInterceptor(t *testing.T, funcs interceptor.Funcs, objects ..
 	bus := NewMemoryStreamBus()
 	cache := newSpyViewCache()
 	srv, err := New(Config{
-		Client:            fc,
+		Client:            cached,
+		APIReader:         apiReader,
 		Auth:              mw,
 		Enforcer:          enforcer,
 		Cache:             cache,
@@ -436,7 +455,7 @@ g, group:team-a, role:team-a-rw
 
 	// Wildcard admin allow, but a prod/* delete deny: plans must not be advertised as */*.
 	require.Contains(t, alice, auth.ResourcePlans)
-	assert.ElementsMatch(t, []string{"get", "create", "update", "delete"}, alice[auth.ResourcePlans].Actions)
+	assert.ElementsMatch(t, append([]string{"get", "create", "update", "delete"}, auth.PlanActions()...), alice[auth.ResourcePlans].Actions)
 	assert.Equal(t, "scoped", *alice[auth.ResourcePlans].Scope)
 
 	// Unaffected resources keep the global scope.

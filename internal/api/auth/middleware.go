@@ -29,6 +29,8 @@ const (
 	ResourceTimeline = "timeline"
 	// ResourceStatusBoard is the Casbin resource name for status-board and fleet event streams.
 	ResourceStatusBoard = "statusboard"
+	// ResourceRestore is the Casbin resource name for a plan's saved restore data.
+	ResourceRestore = "restore"
 
 	// ActionGet represents read access.
 	ActionGet = "get"
@@ -38,6 +40,23 @@ const (
 	ActionUpdate = "update"
 	// ActionDelete represents deletion access.
 	ActionDelete = "delete"
+
+	// Plan actions (POST /api/v1/plans/{namespace}/{name}/actions/{action}). Each is its
+	// own Casbin action on ResourcePlans, separate from ActionUpdate: they write control
+	// annotations only, so a policy can grant them to on-call users who may not edit spec.
+
+	// ActionSuspend allows suspending a plan until a deadline.
+	ActionSuspend = "suspend"
+	// ActionResume allows ending an annotation-driven suspension early.
+	ActionResume = "resume"
+	// ActionOverride allows starting and cancelling a manual phase override.
+	ActionOverride = "override"
+	// ActionRestart allows re-running the last executor operation.
+	ActionRestart = "restart"
+	// ActionRetry allows retrying a plan in Error.
+	ActionRetry = "retry"
+	// ActionRevert allows reverting a plan in Error.
+	ActionRevert = "revert"
 
 	apiV1Prefix = "/api/v1/"
 	healthzPath = "/api/v1/healthz"
@@ -188,7 +207,21 @@ func classifyRoute(method, cleanPath string) routeDecision {
 		return classifyTwoSegmentRoute(method, parts[0], parts[1])
 	case 3:
 		return classifyThreeSegmentRoute(method, parts[0], parts[1], parts[2])
+	case 4:
+		if parts[0] == "plans" {
+			return classifyPlanSubresourceRoute(method, parts[1], parts[2], parts[3])
+		}
+		// /api/v1/connectors/{kind}/{namespace}/{name}
+		return classifyConnectorRoute(method, parts[0], parts[1], parts[2], parts[3])
 	case 5:
+		if parts[0] == "plans" {
+			// /api/v1/plans/{namespace}/{name}/restore/{changes|export}
+			if parts[3] == "restore" {
+				return classifyPlanRestoreRoute(method, parts[1], parts[2], parts[4])
+			}
+			// /api/v1/plans/{namespace}/{name}/actions/{action}
+			return classifyPlanActionRoute(method, parts[1], parts[2], parts[3], parts[4])
+		}
 		// /api/v1/stream/logs/{namespace}/{plan}/{executionId}
 		if method == http.MethodGet && parts[0] == "stream" && parts[1] == "logs" {
 			return routeDecision{
@@ -209,6 +242,11 @@ func classifySingleSegmentRoute(method, seg string) routeDecision {
 		if method == http.MethodGet {
 			return routeDecision{mode: routeModeAuthenticatedOnly}
 		}
+	case "executors":
+		// The executor catalog is static product data, not cluster state.
+		if method == http.MethodGet {
+			return routeDecision{mode: routeModeAuthenticatedOnly}
+		}
 	case "status-board":
 		if method == http.MethodGet {
 			return routeDecision{mode: routeModeCollection, resource: ResourceStatusBoard, action: ActionGet}
@@ -218,8 +256,11 @@ func classifySingleSegmentRoute(method, seg string) routeDecision {
 			return routeDecision{mode: routeModeCollection, resource: ResourceTimeline, action: ActionGet}
 		}
 	case "connectors":
-		if method == http.MethodGet {
+		switch method {
+		case http.MethodGet:
 			return routeDecision{mode: routeModeCollection, resource: ResourceConnectors, action: ActionGet}
+		case http.MethodPost:
+			return routeDecision{mode: routeModeCollection, resource: ResourceConnectors, action: ActionCreate}
 		}
 	case "plans":
 		switch method {
@@ -250,6 +291,15 @@ func classifyTwoSegmentRoute(method, first, second string) routeDecision {
 }
 
 func classifyThreeSegmentRoute(method, resSegment, ns, name string) routeDecision {
+	// /api/v1/executors/{type}/validate checks parameters against the built-in validators and
+	// never reads the cluster.
+	if resSegment == "executors" {
+		if method == http.MethodPost && name == "validate" {
+			return routeDecision{mode: routeModeAuthenticatedOnly}
+		}
+		return routeDecision{mode: routeModeDeny}
+	}
+
 	var resource string
 	switch resSegment {
 	case "plans":
@@ -276,6 +326,99 @@ func classifyThreeSegmentRoute(method, resSegment, ns, name string) routeDecisio
 		mode:     routeModeScoped,
 		resource: resource,
 		action:   action,
+		object:   ns + "/" + name,
+	}
+}
+
+// classifyPlanSubresourceRoute scopes /api/v1/plans/{namespace}/{name}/{subresource}.
+// Restore data is read-only and authorized as its own resource, like runner logs.
+func classifyPlanSubresourceRoute(method, ns, name, sub string) routeDecision {
+	if sub == "restore" && method == http.MethodGet {
+		return routeDecision{
+			mode:     routeModeScoped,
+			resource: ResourceRestore,
+			action:   ActionGet,
+			object:   ns + "/" + name,
+		}
+	}
+	return routeDecision{mode: routeModeDeny}
+}
+
+// classifyConnectorRoute scopes a single connector the same way the list does: Casbin objects
+// are namespace/name, whatever the kind, so one policy line covers both kinds.
+func classifyConnectorRoute(method, resSegment, kind, ns, name string) routeDecision {
+	if resSegment != "connectors" || (kind != "CloudProvider" && kind != "K8SCluster") {
+		return routeDecision{mode: routeModeDeny}
+	}
+	var action string
+	switch method {
+	case http.MethodGet:
+		action = ActionGet
+	case http.MethodPut:
+		action = ActionUpdate
+	case http.MethodDelete:
+		action = ActionDelete
+	default:
+		return routeDecision{mode: routeModeDeny}
+	}
+	return routeDecision{
+		mode:     routeModeScoped,
+		resource: ResourceConnectors,
+		action:   action,
+		object:   ns + "/" + name,
+	}
+}
+
+// PlanActions lists the Casbin actions of the plan-action endpoint, in menu order.
+func PlanActions() []string {
+	return []string{ActionSuspend, ActionResume, ActionOverride, ActionRestart, ActionRetry, ActionRevert}
+}
+
+// planActionCasbinAction maps the {action} path segment to its Casbin action. Ending an
+// override is part of the override permission.
+func planActionCasbinAction(seg string) (string, bool) {
+	switch seg {
+	case ActionSuspend, ActionResume, ActionOverride, ActionRestart, ActionRetry, ActionRevert:
+		return seg, true
+	case "cancel-override":
+		return ActionOverride, true
+	}
+	return "", false
+}
+
+// classifyPlanRestoreRoute authorizes the restore data explorer's sub-routes: export is a read
+// of the restore resource, changes is an edit of it.
+func classifyPlanRestoreRoute(method, ns, name, seg string) routeDecision {
+	var action string
+	switch {
+	case seg == "export" && method == http.MethodGet:
+		action = ActionGet
+	case seg == "changes" && method == http.MethodPost:
+		action = ActionUpdate
+	default:
+		return routeDecision{mode: routeModeDeny}
+	}
+	return routeDecision{
+		mode:     routeModeScoped,
+		resource: ResourceRestore,
+		action:   action,
+		object:   ns + "/" + name,
+	}
+}
+
+// classifyPlanActionRoute scopes POST /api/v1/plans/{namespace}/{name}/actions/{action}.
+func classifyPlanActionRoute(method, ns, name, sub, actionSeg string) routeDecision {
+	if method != http.MethodPost || sub != "actions" {
+		return routeDecision{mode: routeModeDeny}
+	}
+	act, ok := planActionCasbinAction(actionSeg)
+	if !ok {
+		return routeDecision{mode: routeModeDeny}
+	}
+	return routeDecision{
+		mode:     routeModeScoped,
+		resource: ResourcePlans,
+		action:   act,
 		object:   ns + "/" + name,
 	}
 }

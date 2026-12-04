@@ -39,7 +39,17 @@ export type ExecutionOperationSummary = Schema["ExecutionOperationSummary"];
 export type ExecutionCycle = Schema["ExecutionCycle"];
 export type HibernatePlanStatus = Schema["HibernatePlanStatus"];
 export type HibernatePlan = Schema["HibernatePlan"];
+export type RestoreResource = Schema["RestoreResource"];
+export type RestoreTarget = Schema["RestoreTarget"];
+export type PlanRestoreResponse = Schema["PlanRestoreResponse"];
+export type RestoreChangeRequest = Schema["RestoreChangeRequest"];
 export type CreatePlanRequest = Schema["CreatePlanRequest"];
+export type PlanAction = Schema["PlanAction"];
+export type OverridePhaseTarget = Schema["OverridePhaseTarget"];
+export type PlanActionRequest = Schema["PlanActionRequest"];
+export type PlanActionResponse = Schema["PlanActionResponse"];
+export type PlanControls = Schema["PlanControls"];
+export type PlanOverrideControl = Schema["PlanOverrideControl"];
 export type UpdatePlanRequest = Schema["UpdatePlanRequest"];
 
 export type ExceptionType = Schema["ExceptionType"];
@@ -73,6 +83,22 @@ export type UpcomingEventsResponse = Schema["UpcomingEventsResponse"];
 
 export type ConnectorSummary = Schema["ConnectorSummary"];
 export type ConnectorListResponse = Schema["ConnectorListResponse"];
+export type CloudProviderType = Schema["CloudProviderType"];
+export type K8SClusterType = Schema["K8SClusterType"];
+export type ExecutorAccess = Schema["ExecutorAccess"];
+export type SecretReference = Schema["SecretReference"];
+export type ConnectorSpec = Schema["ConnectorSpec"];
+export type ConnectorStatus = Schema["ConnectorStatus"];
+export type ConnectorReference = Schema["ConnectorReference"];
+export type ConnectorUsage = Schema["ConnectorUsage"];
+export type Connector = Schema["Connector"];
+export type CreateConnectorRequest = Schema["CreateConnectorRequest"];
+export type UpdateConnectorRequest = Schema["UpdateConnectorRequest"];
+
+export type ExecutorParameters = Schema["ExecutorParameters"];
+export type ExecutorInfo = Schema["ExecutorInfo"];
+export type ExecutorListResponse = Schema["ExecutorListResponse"];
+export type ExecutorValidationResult = Schema["ExecutorValidationResult"];
 
 export type FleetStreamEventType = Schema["FleetStreamEventType"];
 export type FleetStreamEvent = Schema["FleetStreamEvent"];
@@ -84,6 +110,7 @@ export interface ParsedApiError {
   code: string;
   message: string;
   ownership?: OwnershipInfo;
+  usage?: ConnectorUsage;
 }
 
 export function parseApiError(error: unknown, status = 500): ParsedApiError {
@@ -95,6 +122,7 @@ export function parseApiError(error: unknown, status = 500): ParsedApiError {
         code: typeof err.code === "string" ? err.code : "api_error",
         message: err.message,
         ownership: err.ownership,
+        usage: err.usage,
       };
     }
   }

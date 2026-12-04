@@ -7,10 +7,14 @@ import { createBrowserApiClient } from "@/lib/api/client";
 import { parseApiError, type HibernatePlan, type ParsedApiError } from "@/lib/api/types";
 import { createCoalescer } from "@/lib/hooks/coalescer";
 import { useLatestRequest } from "@/lib/hooks/latest-request";
+import { describePlanDeletion } from "@/lib/views/delete-confirmation";
+import { planActionContextFromPlan } from "@/lib/views/plan-actions";
 import { isFleetEventRelevantToPlan } from "@/lib/views/plan-detail";
 import { downloadYamlFile, exportHibernatePlanYaml } from "@/lib/yaml/export";
 import { useFleetEvents } from "@/components/fleet-events-context";
 import { LiveLogViewer } from "@/components/live-log-viewer";
+import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog";
+import { PlanActionsMenu } from "@/components/plan-actions-menu";
 import { formatGitOpsTool, OwnershipBadge } from "@/components/ownership-badge";
 import {
   canLiveTailExecution,
@@ -18,6 +22,7 @@ import {
   resolveExecutionLogId,
 } from "@/components/plan-dag-view";
 import { formatReadinessLabel, ReadinessPanel } from "@/components/readiness-panel";
+import { RestoreDataPanel } from "@/components/restore-data-panel";
 import { StatusBadge } from "@/components/status-badge";
 import { TimezoneTimestamp } from "@/components/timezone-timestamp";
 
@@ -47,14 +52,18 @@ export default function PlanDetailPage() {
   const [error, setError] = useState<ParsedApiError | null>(null);
   const [refreshError, setRefreshError] = useState<ParsedApiError | null>(null);
   const [actionError, setActionError] = useState<ParsedApiError | null>(null);
+  const [actionNotice, setActionNotice] = useState<string>("");
 
   const [selectedExecutionId, setSelectedExecutionId] = useState<string | undefined>(undefined);
+  // Executions whose logs the user stopped viewing; refreshes don't pick them up again.
+  const stoppedExecutionsRef = useRef(new Set<string>());
   const [selectedTargetName, setSelectedTargetName] = useState<string | undefined>(undefined);
 
   const [confirmDelete, setConfirmDelete] = useState<boolean>(false);
-  const [deleting, setDeleting] = useState<boolean>(false);
   const [showYaml, setShowYaml] = useState<boolean>(false);
   const [copyFeedback, setCopyFeedback] = useState<string>("");
+  // Bumped on every successful plan load, so restore data refreshes with the rest of the page.
+  const [restoreRefreshKey, setRestoreRefreshKey] = useState<number>(0);
 
   // Fleet events can arrive in bursts while a plan runs; only the newest
   // request may write state, so a slow older response cannot overwrite it.
@@ -114,15 +123,21 @@ export default function PlanDetailPage() {
         setPlan(data);
         setError(null);
         setRefreshError(null);
+        setRestoreRefreshKey((key) => key + 1);
 
         // Auto-select a live execution if none is manually selected yet.
         setSelectedExecutionId((current) => {
           if (current) {
             return current;
           }
-          const running = (data.status.executions ?? []).find(
-            (e) => e.state === "Running" && canLiveTailExecution(data, resolveExecutionLogId(e)),
-          );
+          const running = (data.status.executions ?? []).find((e) => {
+            const logId = resolveExecutionLogId(e);
+            return (
+              e.state === "Running" &&
+              canLiveTailExecution(data, logId) &&
+              !(logId && stoppedExecutionsRef.current.has(logId))
+            );
+          });
           const autoId = resolveExecutionLogId(running);
           if (autoId && running) {
             setSelectedTargetName(running.target);
@@ -202,39 +217,17 @@ export default function PlanDetailPage() {
     }
   }
 
-  async function handleDelete() {
-    if (!plan || !plan.ownership.editable) {
-      return;
+  async function deletePlan(): Promise<ParsedApiError | null> {
+    if (!plan) {
+      return null;
     }
-    setActionError(null);
-    setDeleting(true);
     try {
-      const client = createBrowserApiClient();
-      const { error: apiErr, response } = await client.DELETE(
-        "/api/v1/plans/{namespace}/{name}",
-        {
-          params: {
-            path: {
-              namespace: plan.metadata.namespace,
-              name: plan.metadata.name,
-            },
-          },
-        },
-      );
-      if (apiErr || !response.ok) {
-        setActionError(parseApiError(apiErr, response.status));
-        return;
-      }
-      router.push("/");
-    } catch {
-      setActionError({
-        status: 500,
-        code: "network_error",
-        message: "Failed to delete HibernatePlan due to a network error.",
+      const { error: apiErr, response } = await createBrowserApiClient().DELETE("/api/v1/plans/{namespace}/{name}", {
+        params: { path: { namespace: plan.metadata.namespace, name: plan.metadata.name } },
       });
-    } finally {
-      setDeleting(false);
-      setConfirmDelete(false);
+      return apiErr || !response.ok ? parseApiError(apiErr, response.status) : null;
+    } catch {
+      return { status: 500, code: "network_error", message: "Couldn't reach the server to delete the plan." };
     }
   }
 
@@ -316,7 +309,7 @@ export default function PlanDetailPage() {
             <p className="page-subtitle">
               Namespace <span className="mono">{plan.metadata.namespace}</span>, timezone{" "}
               <span className="mono">{planTimezone}</span>
-              {plan.spec.suspend ? " (Suspended)" : ""}
+              {plan.controls?.suspended ?? plan.spec.suspend ? " (Suspended)" : ""}
               {plan.status.lastTransitionTime ? (
                 <>
                   {" "}
@@ -357,53 +350,39 @@ export default function PlanDetailPage() {
                 Edit Plan
               </button>
             )}
-            <button type="button" className="btn btn--sm" onClick={handleCopyYaml}>
-              Copy YAML
-            </button>
             <button
               type="button"
-              className="btn btn--sm"
-              onClick={() => downloadYamlFile(`${plan.metadata.name}.yaml`, exportedYaml)}
+              className="btn btn--danger btn--sm"
+              disabled={!editable}
+              title={!editable ? plan.ownership.reason : "Delete this HibernatePlan"}
+              onClick={() => setConfirmDelete(true)}
             >
-              Download YAML
+              Delete Plan
             </button>
             {confirmDelete ? (
-              <>
-                <button
-                  type="button"
-                  className="btn btn--danger btn--sm"
-                  disabled={!editable || deleting}
-                  onClick={handleDelete}
-                >
-                  {deleting ? "Deleting..." : "Confirm Delete"}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn--sm"
-                  disabled={deleting}
-                  onClick={() => setConfirmDelete(false)}
-                >
-                  Cancel
-                </button>
-              </>
-            ) : (
-              <button
-                type="button"
-                className="btn btn--danger btn--sm"
-                disabled={!editable || deleting}
-                title={!editable ? plan.ownership.reason : "Delete this HibernatePlan"}
-                onClick={() => setConfirmDelete(true)}
-              >
-                Delete Plan
-              </button>
-            )}
+              <ConfirmDeleteDialog
+                noun="plan"
+                namespace={plan.metadata.namespace}
+                name={plan.metadata.name}
+                consequences={describePlanDeletion(plan)}
+                onConfirm={deletePlan}
+                onCancel={() => setConfirmDelete(false)}
+                onDeleted={() => router.push("/")}
+              />
+            ) : null}
+            <PlanActionsMenu
+              namespace={plan.metadata.namespace}
+              name={plan.metadata.name}
+              planTimezone={planTimezone}
+              context={planActionContextFromPlan(plan)}
+              onApplied={(result) => {
+                setActionError(null);
+                setActionNotice(result.message);
+                setPlan(result.plan);
+              }}
+            />
           </div>
         </div>
-        {copyFeedback ? (
-          <div className="field__hint" style={{ marginTop: "0.4rem" }}>
-            {copyFeedback}
-          </div>
-        ) : null}
       </div>
 
       {!editable ? (
@@ -411,7 +390,58 @@ export default function PlanDetailPage() {
           Managed by {formatGitOpsTool(plan.ownership.tool)}
           {plan.ownership.reference ? ` (${plan.ownership.reference})` : ""}. Direct edits are
           disabled to prevent GitOps drift. You can still create a ScheduleException targeting this
-          plan.
+          plan, and run plan actions (suspend, override, restart, retry, revert): they only set
+          control annotations, which are not part of the Git manifest.
+        </div>
+      ) : null}
+
+      {actionNotice ? (
+        <div className="banner banner--success" role="status">
+          <div className="row" style={{ justifyContent: "space-between" }}>
+            <span>{actionNotice}</span>
+            <button type="button" className="btn btn--sm" onClick={() => setActionNotice("")}>
+              Dismiss
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {plan.controls?.suspended ? (
+        <div className="banner banner--warning" role="status">
+          {plan.controls.suspendedInSpec ? (
+            <>
+              Suspended through <span className="mono">spec.suspend</span>
+              {plan.controls.suspendUntil ? (
+                <>
+                  {" "}until{" "}
+                  <TimezoneTimestamp iso={plan.controls.suspendUntil} planTimezone={planTimezone} inline />
+                </>
+              ) : null}
+              . {editable ? "Edit the plan" : "Change it in Git"} to resume it.
+            </>
+          ) : (
+            <>
+              Suspended until{" "}
+              {plan.controls.suspendUntil ? (
+                <TimezoneTimestamp iso={plan.controls.suspendUntil} planTimezone={planTimezone} inline />
+              ) : null}
+              ; it resumes on its own then.
+            </>
+          )}
+          {plan.controls.suspendReason ? ` Reason: ${plan.controls.suspendReason}.` : ""}
+        </div>
+      ) : null}
+
+      {plan.controls?.override ? (
+        <div className="banner banner--warning" role="status">
+          Manual override: forced to {plan.controls.override.target === "wakeup" ? "wake up" : "hibernate"}
+          {plan.controls.override.until ? (
+            <>
+              {" "}until{" "}
+              <TimezoneTimestamp iso={plan.controls.override.until} planTimezone={planTimezone} inline />
+            </>
+          ) : " until someone ends it"}
+          . The schedule is ignored meanwhile.
         </div>
       ) : null}
 
@@ -462,7 +492,7 @@ export default function PlanDetailPage() {
             {plan.spec.behavior?.retries !== undefined ? (
               <span className="tag tabular-nums">Retries: {plan.spec.behavior.retries}</span>
             ) : null}
-            {plan.spec.suspend ? <span className="tag tag--warn">Suspended</span> : null}
+            {plan.controls?.suspended ?? plan.spec.suspend ? <span className="tag tag--warn">Suspended</span> : null}
           </div>
         </div>
 
@@ -550,13 +580,28 @@ export default function PlanDetailPage() {
       {/* F5 Wakeup Readiness */}
       <ReadinessPanel readiness={plan.readiness} planTimezone={planTimezone} />
 
+      <RestoreDataPanel
+        namespace={plan.metadata.namespace}
+        name={plan.metadata.name}
+        planTimezone={planTimezone}
+        refreshKey={restoreRefreshKey}
+      />
+
       {/* F4 Stage/DAG Execution View & Recent History */}
       <PlanDagView
         plan={plan}
         selectedExecutionId={selectedExecutionId}
         onSelectExecution={(execId, targetName) => {
+          stoppedExecutionsRef.current.delete(execId);
           setSelectedExecutionId(execId);
           setSelectedTargetName(targetName);
+        }}
+        onStopViewing={() => {
+          if (selectedExecutionId) {
+            stoppedExecutionsRef.current.add(selectedExecutionId);
+          }
+          setSelectedExecutionId(undefined);
+          setSelectedTargetName(undefined);
         }}
       />
 
@@ -599,6 +644,11 @@ export default function PlanDetailPage() {
             </button>
           </div>
         </div>
+        {copyFeedback ? (
+          <div className="field__hint" role="status" style={{ margin: "0 0 0.5rem" }}>
+            {copyFeedback}
+          </div>
+        ) : null}
         {showYaml ? (
           <pre className="yaml-block">
             <code>{exportedYaml}</code>

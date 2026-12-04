@@ -11,12 +11,14 @@ import (
 	"strings"
 	"time"
 
+	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	hibernatorv1alpha1 "github.com/ardikabs/hibernator/api/v1alpha1"
 	"github.com/ardikabs/hibernator/internal/api/auth"
 	v1 "github.com/ardikabs/hibernator/internal/api/v1"
 	"github.com/ardikabs/hibernator/internal/scheduler"
+	"github.com/ardikabs/hibernator/internal/suspension"
 )
 
 const (
@@ -76,6 +78,12 @@ func (s *Server) GetUpcomingEvents(w http.ResponseWriter, r *http.Request, param
 		if p.Spec.Suspend || len(p.Spec.Schedule.OffHours) == 0 {
 			continue
 		}
+		// Annotation-only suspension: nothing runs before the deadline, so project from it.
+		var projectClock clock.Clock = s.clock
+		if suspension.AnnotationSuspended(p, s.clock.Now()) {
+			deadline, _, _ := suspension.Deadline(p.Annotations)
+			projectClock = startingAt{Clock: s.clock, now: deadline}
+		}
 
 		var schedExcs []*scheduler.Exception
 		for _, exc := range excByPlan[p.Namespace+"/"+p.Name] {
@@ -87,7 +95,7 @@ func (s *Server) GetUpcomingEvents(w http.ResponseWriter, r *http.Request, param
 		}
 
 		events, err := scheduler.ComputeUpcomingEvents(
-			s.clock,
+			projectClock,
 			scheduler.ConvertAPIWindows(p.Spec.Schedule.OffHours),
 			p.Spec.Schedule.Timezone,
 			schedExcs,
@@ -106,7 +114,7 @@ func (s *Server) GetUpcomingEvents(w http.ResponseWriter, r *http.Request, param
 				Timezone:      p.Spec.Schedule.Timezone,
 				Time:          ev.Time,
 				Operation:     v1.ScheduleEventOperation(ev.Operation),
-				InSeconds:     int64(ev.In.Seconds()),
+				InSeconds:     int64(ev.Time.Sub(s.clock.Now()).Seconds()),
 				Cause:         cause,
 				ExceptionName: optString(excName),
 			})
@@ -149,3 +157,12 @@ func (s *Server) deriveEventCause(plan *hibernatorv1alpha1.HibernatePlan, at tim
 	}
 	return cause, excName
 }
+
+// startingAt is a clock that reads a fixed instant, to project a schedule from a future
+// point (the end of a suspension). Everything but Now is the wrapped clock's.
+type startingAt struct {
+	clock.Clock
+	now time.Time
+}
+
+func (c startingAt) Now() time.Time { return c.now }

@@ -1,5 +1,8 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  LEAD_TIME_PATTERN,
   leadTimeApplies,
   parseRetries,
   resolveLeadTime,
@@ -71,6 +74,15 @@ describe("parseRetries", () => {
 });
 
 describe("leadTime rules", () => {
+  it("uses the CRD's leadTime pattern exactly", () => {
+    const types = readFileSync(
+      path.resolve(__dirname, "../../../../../api/v1alpha1/scheduleexception_types.go"),
+      "utf8",
+    );
+    const marker = /Pattern=`([^`]+)`\s*\n\s*LeadTime string/.exec(types);
+    expect(marker?.[1]).toBe(LEAD_TIME_PATTERN.source);
+  });
+
   it("applies only to suspend exceptions", () => {
     expect(leadTimeApplies("suspend")).toBe(true);
     expect(leadTimeApplies("extend")).toBe(false);

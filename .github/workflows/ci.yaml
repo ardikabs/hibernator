@@ -15,6 +15,7 @@ on:
       - cmd/**
       - internal/**
       - pkg/**
+      - hack/tools/gen-executor-schemas/**
       - test/**
       - config/**
       - ui/**
@@ -61,6 +62,9 @@ jobs:
       - name: Generate Go server types
         run: make generate-openapi
 
+      - name: Generate executor parameter schemas
+        run: make generate-executor-schemas
+
       - name: Generate UI client types
         working-directory: ui
         run: |
@@ -69,8 +73,13 @@ jobs:
 
       - name: Verify generated code is committed
         run: |
-          if ! git diff --exit-code -- internal/api/v1 ui/src/lib/api; then
-            echo "::error::Generated OpenAPI code is stale. Run 'make generate-openapi' and 'cd ui && npm run generate:api', then commit the result."
+          if ! git diff --exit-code -- internal/api/v1 ui/src/lib/api pkg/executorparams/schemas; then
+            echo "::error::Generated code is stale. Run 'make generate-openapi', 'make generate-executor-schemas' and 'cd ui && npm run generate:api', then commit the result."
+            exit 1
+          fi
+          if [ -n "$(git status --porcelain -- pkg/executorparams/schemas)" ]; then
+            echo "::error::Executor schemas changed or are untracked. Run 'make generate-executor-schemas' and commit the result."
+            git status --porcelain -- pkg/executorparams/schemas
             exit 1
           fi
 

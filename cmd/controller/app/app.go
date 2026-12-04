@@ -398,6 +398,7 @@ func setupAPIServer(ctx context.Context, mgr ctrl.Manager, opts Options, clk clo
 	apiSrv, err := server.New(server.Config{
 		BindAddr:         opts.APIBindAddress,
 		Client:           mgr.GetClient(),
+		APIReader:        mgr.GetAPIReader(),
 		Auth:             authMW,
 		Enforcer:         enforcer,
 		Cache:            backends.cache,

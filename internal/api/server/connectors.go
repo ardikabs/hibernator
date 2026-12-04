@@ -6,17 +6,29 @@ Licensed under the Apache License, Version 2.0.
 package server
 
 import (
+	"context"
+	"fmt"
 	"maps"
 	"net/http"
 	"sort"
 	"strings"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	hibernatorv1alpha1 "github.com/ardikabs/hibernator/api/v1alpha1"
 	"github.com/ardikabs/hibernator/internal/api/auth"
+	"github.com/ardikabs/hibernator/internal/api/ownership"
 	v1 "github.com/ardikabs/hibernator/internal/api/v1"
+	"github.com/ardikabs/hibernator/internal/wellknown"
 )
+
+// The console creates, edits and deletes connectors with the controller's ServiceAccount; the
+// reconcilers only read them, so these write verbs exist for hibernator-api alone.
+// +kubebuilder:rbac:groups=hibernator.ardikabs.com,resources=cloudproviders,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=hibernator.ardikabs.com,resources=k8sclusters,verbs=get;list;watch;create;update;patch;delete
 
 // ListConnectors lists CloudProvider and K8SCluster connectors and their readiness status.
 func (s *Server) ListConnectors(w http.ResponseWriter, r *http.Request, params v1.ListConnectorsParams) {
@@ -31,68 +43,93 @@ func (s *Server) ListConnectors(w http.ResponseWriter, r *http.Request, params v
 		listOpts = append(listOpts, client.InNamespace(strings.TrimSpace(*params.Namespace)))
 	}
 
-	items := make([]v1.ConnectorSummary, 0)
-
+	var cloudProviders []hibernatorv1alpha1.CloudProvider
 	if params.Kind == nil || *params.Kind == v1.ConnectorKindCloudProvider {
 		var cps hibernatorv1alpha1.CloudProviderList
 		if err := s.client.List(r.Context(), &cps, listOpts...); err != nil {
 			writeError(w, http.StatusInternalServerError, "list_failed", err.Error(), nil)
 			return
 		}
-		authorized := auth.FilterAuthorized(s.enforcer, principal, auth.ResourceConnectors, auth.ActionGet, cps.Items, func(cp hibernatorv1alpha1.CloudProvider) string {
+		cloudProviders = auth.FilterAuthorized(s.enforcer, principal, auth.ResourceConnectors, auth.ActionGet, cps.Items, func(cp hibernatorv1alpha1.CloudProvider) string {
 			return cp.Namespace + "/" + cp.Name
 		})
-		for _, cp := range authorized {
-			var providerType *v1.CloudProviderType
-			if cp.Spec.Type != "" {
-				pt := v1.CloudProviderType(cp.Spec.Type)
-				providerType = &pt
-			}
-			items = append(items, v1.ConnectorSummary{
-				Kind:             v1.ConnectorKindCloudProvider,
-				Namespace:        cp.Namespace,
-				Name:             cp.Name,
-				Ready:            cp.Status.Ready,
-				Message:          optString(cp.Status.Message),
-				LastValidated:    toTimePtr(cp.Status.LastValidated),
-				LastProbeTime:    toTimePtr(cp.Status.LastProbeTime),
-				ProviderType:     providerType,
-				AllowedExecutors: append([]string(nil), cp.Status.AllowedExecutors...),
-				ExecutorAccess:   toV1ExecutorAccess(cp.Status.ExecutorAccess),
-				Labels:           maps.Clone(cp.Labels),
-			})
-		}
 	}
 
+	var clusters []hibernatorv1alpha1.K8SCluster
 	if params.Kind == nil || *params.Kind == v1.ConnectorKindK8SCluster {
 		var kcs hibernatorv1alpha1.K8SClusterList
 		if err := s.client.List(r.Context(), &kcs, listOpts...); err != nil {
 			writeError(w, http.StatusInternalServerError, "list_failed", err.Error(), nil)
 			return
 		}
-		authorized := auth.FilterAuthorized(s.enforcer, principal, auth.ResourceConnectors, auth.ActionGet, kcs.Items, func(kc hibernatorv1alpha1.K8SCluster) string {
+		clusters = auth.FilterAuthorized(s.enforcer, principal, auth.ResourceConnectors, auth.ActionGet, kcs.Items, func(kc hibernatorv1alpha1.K8SCluster) string {
 			return kc.Namespace + "/" + kc.Name
 		})
-		for _, kc := range authorized {
-			var clusterType *v1.K8SClusterType
-			if kc.Status.ClusterType != "" {
-				ct := v1.K8SClusterType(kc.Status.ClusterType)
-				clusterType = &ct
-			}
-			items = append(items, v1.ConnectorSummary{
-				Kind:             v1.ConnectorKindK8SCluster,
-				Namespace:        kc.Namespace,
-				Name:             kc.Name,
-				Ready:            kc.Status.Ready,
-				Message:          optString(kc.Status.Message),
-				LastValidated:    toTimePtr(kc.Status.LastValidated),
-				LastProbeTime:    toTimePtr(kc.Status.LastProbeTime),
-				ClusterType:      clusterType,
-				AllowedExecutors: append([]string(nil), kc.Status.AllowedExecutors...),
-				ExecutorAccess:   toV1ExecutorAccess(kc.Status.ExecutorAccess),
-				Labels:           maps.Clone(kc.Labels),
-			})
+	}
+
+	items := make([]v1.ConnectorSummary, 0, len(cloudProviders)+len(clusters))
+	if len(cloudProviders)+len(clusters) == 0 {
+		writeJSON(w, http.StatusOK, v1.ConnectorListResponse{Items: items})
+		return
+	}
+
+	// Usage counts are optional: if the cluster-wide reference scan fails, list the connectors
+	// without usedByCount rather than failing the whole list. The scan lists every plan and
+	// cluster, so it only runs once the caller can see at least one connector.
+	refs, err := s.collectConnectorReferences(r.Context())
+	if err != nil {
+		s.log.Error(err, "listing connectors without usage counts")
+	}
+	usedByCount := func(key connectorKey) *int {
+		if refs == nil {
+			return nil
 		}
+		n := len(refs[key])
+		return &n
+	}
+
+	for _, cp := range cloudProviders {
+		var providerType *v1.CloudProviderType
+		if cp.Spec.Type != "" {
+			pt := v1.CloudProviderType(cp.Spec.Type)
+			providerType = &pt
+		}
+		items = append(items, v1.ConnectorSummary{
+			Kind:             v1.ConnectorKindCloudProvider,
+			Namespace:        cp.Namespace,
+			Name:             cp.Name,
+			Ready:            cp.Status.Ready,
+			Message:          optString(cp.Status.Message),
+			LastValidated:    toTimePtr(cp.Status.LastValidated),
+			LastProbeTime:    toTimePtr(cp.Status.LastProbeTime),
+			ProviderType:     providerType,
+			AllowedExecutors: append([]string(nil), cp.Status.AllowedExecutors...),
+			ExecutorAccess:   toV1ExecutorAccess(cp.Status.ExecutorAccess),
+			Labels:           maps.Clone(cp.Labels),
+			Ownership:        toV1OwnershipPtr(ownership.Classify(&cp)),
+			ReadyReason:      readyReason(cp.Status.Conditions),
+			UsedByCount:      usedByCount(connectorKey{v1.ConnectorKindCloudProvider, cp.Namespace, cp.Name}),
+		})
+	}
+
+	for _, kc := range clusters {
+		clusterType := k8sClusterTypeOf(&kc)
+		items = append(items, v1.ConnectorSummary{
+			Kind:             v1.ConnectorKindK8SCluster,
+			Namespace:        kc.Namespace,
+			Name:             kc.Name,
+			Ready:            kc.Status.Ready,
+			Message:          optString(kc.Status.Message),
+			LastValidated:    toTimePtr(kc.Status.LastValidated),
+			LastProbeTime:    toTimePtr(kc.Status.LastProbeTime),
+			ClusterType:      clusterType,
+			AllowedExecutors: append([]string(nil), kc.Status.AllowedExecutors...),
+			ExecutorAccess:   toV1ExecutorAccess(kc.Status.ExecutorAccess),
+			Labels:           maps.Clone(kc.Labels),
+			Ownership:        toV1OwnershipPtr(ownership.Classify(&kc)),
+			ReadyReason:      readyReason(kc.Status.Conditions),
+			UsedByCount:      usedByCount(connectorKey{v1.ConnectorKindK8SCluster, kc.Namespace, kc.Name}),
+		})
 	}
 
 	sort.Slice(items, func(i, j int) bool {
@@ -106,4 +143,408 @@ func (s *Server) ListConnectors(w http.ResponseWriter, r *http.Request, params v
 	})
 
 	writeJSON(w, http.StatusOK, v1.ConnectorListResponse{Items: items})
+}
+
+// GetConnector returns one connector's spec, probe status, ownership and usage.
+func (s *Server) GetConnector(w http.ResponseWriter, r *http.Request, kind v1.ConnectorKind, namespace string, name string) {
+	principal, ok := auth.PrincipalFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "missing authenticated principal", nil)
+		return
+	}
+	if !validConnectorKind(kind) {
+		writeError(w, http.StatusBadRequest, "bad_request", fmt.Sprintf("unsupported connector kind %q", kind), nil)
+		return
+	}
+
+	obj, ok := s.getConnectorObject(w, r.Context(), s.client, kind, namespace, name)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, toV1Connector(obj, s.optionalConnectorUsage(r.Context(), principal, kind, namespace, name)))
+}
+
+// CreateConnector creates a connector stamped managed-by=hibernator and part-of=hibernator (D11).
+func (s *Server) CreateConnector(w http.ResponseWriter, r *http.Request) {
+	principal, ok := auth.PrincipalFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "missing authenticated principal", nil)
+		return
+	}
+
+	var req v1.CreateConnectorRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+
+	ns := strings.TrimSpace(req.Metadata.Namespace)
+	name := strings.TrimSpace(req.Metadata.Name)
+	if ns == "" || name == "" {
+		writeError(w, http.StatusBadRequest, "bad_request", "metadata.namespace and metadata.name are required", nil)
+		return
+	}
+	if !validConnectorKind(req.Kind) {
+		writeError(w, http.StatusBadRequest, "bad_request", fmt.Sprintf("unsupported connector kind %q (expected CloudProvider or K8SCluster)", req.Kind), nil)
+		return
+	}
+
+	if !s.enforcer.Enforce(principal, auth.ResourceConnectors, auth.ActionCreate, ns+"/"+name) {
+		writeError(w, http.StatusForbidden, "forbidden", "insufficient permissions", nil)
+		return
+	}
+
+	if err := validateConnectorSpec(req.Kind, req.Spec); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error(), nil)
+		return
+	}
+	if err := validateConnectorSecretRefs(ns, req.Spec); err != nil {
+		writeError(w, http.StatusBadRequest, "validation_failed", err.Error(), nil)
+		return
+	}
+	if !s.authorizeConnectorRefs(w, principal, ns, k8sClusterConnectorRefs(req.Spec)) {
+		return
+	}
+	if err := validateProtectedMetadata(req.Metadata.Labels, req.Metadata.Annotations, nil, nil); err != nil {
+		writeError(w, http.StatusBadRequest, "protected_metadata", err.Error(), nil)
+		return
+	}
+
+	labels := maps.Clone(req.Metadata.Labels)
+	if labels == nil {
+		labels = make(map[string]string)
+	}
+	labels[wellknown.LabelManagedBy] = wellknown.AppName
+	labels[wellknown.LabelPartOf] = wellknown.AppName
+	meta := metav1.ObjectMeta{
+		Name:        name,
+		Namespace:   ns,
+		Labels:      labels,
+		Annotations: createAnnotations(req.Metadata.Annotations),
+	}
+
+	var obj client.Object
+	switch req.Kind {
+	case v1.ConnectorKindCloudProvider:
+		obj = &hibernatorv1alpha1.CloudProvider{ObjectMeta: meta, Spec: fromV1CloudProviderSpec(*req.Spec.CloudProvider)}
+	default:
+		obj = &hibernatorv1alpha1.K8SCluster{ObjectMeta: meta, Spec: fromV1K8SClusterSpec(*req.Spec.K8sCluster)}
+	}
+
+	if err := s.client.Create(r.Context(), obj); err != nil {
+		if apierrors.IsAlreadyExists(err) {
+			writeError(w, http.StatusConflict, "already_exists", err.Error(), nil)
+			return
+		}
+		if writeKubeRejection(w, err) {
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "create_failed", err.Error(), nil)
+		return
+	}
+
+	_ = s.cache.BumpEpoch(r.Context())
+	// Plans may already name the connector before it exists, so a new connector is not
+	// necessarily unused.
+	writeJSON(w, http.StatusCreated, toV1Connector(obj, s.optionalConnectorUsage(r.Context(), principal, req.Kind, ns, name)))
+}
+
+// UpdateConnector replaces an editable connector's spec, returning 409 for GitOps-managed ones (D10).
+func (s *Server) UpdateConnector(w http.ResponseWriter, r *http.Request, kind v1.ConnectorKind, namespace string, name string) {
+	principal, ok := auth.PrincipalFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "missing authenticated principal", nil)
+		return
+	}
+	if !validConnectorKind(kind) {
+		writeError(w, http.StatusBadRequest, "bad_request", fmt.Sprintf("unsupported connector kind %q", kind), nil)
+		return
+	}
+
+	// Read live, not from the cache: the resourceVersion guard below must not see a version
+	// older than the caller's previous save.
+	existing, ok := s.getConnectorObject(w, r.Context(), s.apiReader, kind, namespace, name)
+	if !ok {
+		return
+	}
+	info := ownership.Classify(existing)
+	if !info.Editable {
+		writeError(w, http.StatusConflict, "gitops_managed", info.Reason, toV1OwnershipPtr(info))
+		return
+	}
+
+	var req v1.UpdateConnectorRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+
+	rv, labels, annotations := updateMetadataFields(req.Metadata)
+	if rv != "" && rv != existing.GetResourceVersion() {
+		writeError(w, http.StatusConflict, "conflict", fmt.Sprintf("%s %s/%s was modified (resourceVersion %s, now %s); reload and retry", kind, namespace, name, rv, existing.GetResourceVersion()), nil)
+		return
+	}
+	if err := validateProtectedMetadata(labels, annotations, existing.GetLabels(), existing.GetAnnotations()); err != nil {
+		writeError(w, http.StatusBadRequest, "protected_metadata", err.Error(), nil)
+		return
+	}
+	if err := validateConnectorSpec(kind, req.Spec); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error(), nil)
+		return
+	}
+	if err := validateConnectorSecretRefs(namespace, req.Spec); err != nil {
+		writeError(w, http.StatusBadRequest, "validation_failed", err.Error(), nil)
+		return
+	}
+	if !s.authorizeConnectorRefs(w, principal, namespace, k8sClusterConnectorRefs(req.Spec)) {
+		return
+	}
+
+	// The copy keeps the read object's resourceVersion, so the API server rejects the write
+	// if the object changed since our read, as UpdatePlan does.
+	var updated client.Object
+	switch cur := existing.(type) {
+	case *hibernatorv1alpha1.CloudProvider:
+		cp := cur.DeepCopy()
+		cp.Spec = fromV1CloudProviderSpec(*req.Spec.CloudProvider)
+		updated = cp
+	case *hibernatorv1alpha1.K8SCluster:
+		kc := cur.DeepCopy()
+		kc.Spec = fromV1K8SClusterSpec(*req.Spec.K8sCluster)
+		updated = kc
+	}
+	updated.SetLabels(mergeMetadata(existing.GetLabels(), labels, isReservedLabel))
+	updated.SetAnnotations(mergeMetadata(existing.GetAnnotations(), annotations, isReservedAnnotation))
+
+	if err := s.client.Update(r.Context(), updated); err != nil {
+		if apierrors.IsConflict(err) {
+			writeError(w, http.StatusConflict, "conflict", err.Error(), nil)
+			return
+		}
+		if writeKubeRejection(w, err) {
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "update_failed", err.Error(), nil)
+		return
+	}
+
+	_ = s.cache.BumpEpoch(r.Context())
+	writeJSON(w, http.StatusOK, toV1Connector(updated, s.optionalConnectorUsage(r.Context(), principal, kind, namespace, name)))
+}
+
+// DeleteConnector deletes an editable connector that nothing references.
+//
+// The reference check runs here, not in the admission webhook, so it only covers deletes made
+// through this API; kubectl and GitOps deletes are not blocked. A plan that starts using the
+// connector between the check and the delete is not caught either: the controller then marks
+// that plan's target as missing its connector.
+func (s *Server) DeleteConnector(w http.ResponseWriter, r *http.Request, kind v1.ConnectorKind, namespace string, name string) {
+	principal, ok := auth.PrincipalFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "missing authenticated principal", nil)
+		return
+	}
+	if !validConnectorKind(kind) {
+		writeError(w, http.StatusBadRequest, "bad_request", fmt.Sprintf("unsupported connector kind %q", kind), nil)
+		return
+	}
+
+	// Read live, not from the cache: the resourceVersion guard below must not see a version
+	// older than the caller's previous save.
+	existing, ok := s.getConnectorObject(w, r.Context(), s.apiReader, kind, namespace, name)
+	if !ok {
+		return
+	}
+	info := ownership.Classify(existing)
+	if !info.Editable {
+		writeError(w, http.StatusConflict, "gitops_managed", info.Reason, toV1OwnershipPtr(info))
+		return
+	}
+
+	// Fail closed: a connector whose references cannot be checked is not deleted.
+	usage, err := s.connectorUsageFor(r.Context(), principal, kind, namespace, name)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "list_failed", err.Error(), nil)
+		return
+	}
+	if len(usage.References) > 0 || usage.HiddenCount > 0 {
+		writeJSON(w, http.StatusConflict, v1.ErrorResponse{
+			Code:    "connector_in_use",
+			Message: connectorInUseMessage(kind, namespace, name, usage),
+			Usage:   &usage,
+		})
+		return
+	}
+
+	uid := existing.GetUID()
+	rv := existing.GetResourceVersion()
+	preconditions := client.Preconditions{UID: &uid, ResourceVersion: &rv}
+	if err := s.client.Delete(r.Context(), existing, preconditions); err != nil {
+		if apierrors.IsConflict(err) {
+			writeError(w, http.StatusConflict, "conflict", fmt.Sprintf("%s %s/%s changed since it was read; reload and retry: %v", kind, namespace, name, err), nil)
+			return
+		}
+		if apierrors.IsNotFound(err) {
+			writeError(w, http.StatusNotFound, "not_found", fmt.Sprintf("%s %s/%s not found", kind, namespace, name), nil)
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "delete_failed", err.Error(), nil)
+		return
+	}
+
+	_ = s.cache.BumpEpoch(r.Context())
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// getConnectorObject reads a connector by kind through reader, writing the error response when
+// it fails. Write handlers pass s.apiReader so their guards see the live object.
+func (s *Server) getConnectorObject(w http.ResponseWriter, ctx context.Context, reader client.Reader, kind v1.ConnectorKind, namespace, name string) (client.Object, bool) {
+	var obj client.Object
+	if kind == v1.ConnectorKindCloudProvider {
+		obj = &hibernatorv1alpha1.CloudProvider{}
+	} else {
+		obj = &hibernatorv1alpha1.K8SCluster{}
+	}
+	if err := reader.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, obj); err != nil {
+		if apierrors.IsNotFound(err) {
+			writeError(w, http.StatusNotFound, "not_found", fmt.Sprintf("%s %s/%s not found", kind, namespace, name), nil)
+			return nil, false
+		}
+		writeError(w, http.StatusInternalServerError, "get_failed", err.Error(), nil)
+		return nil, false
+	}
+	return obj, true
+}
+
+func toV1Connector(obj client.Object, usage *v1.ConnectorUsage) v1.Connector {
+	switch o := obj.(type) {
+	case *hibernatorv1alpha1.CloudProvider:
+		return toV1CloudProviderConnector(o, usage)
+	case *hibernatorv1alpha1.K8SCluster:
+		return toV1K8SClusterConnector(o, usage)
+	}
+	return v1.Connector{}
+}
+
+type connectorKey struct {
+	kind      v1.ConnectorKind
+	namespace string
+	name      string
+}
+
+// collectConnectorReferences maps every connector to the objects that use it: HibernatePlan
+// targets (an omitted connectorRef namespace means the plan's own) and, for CloudProviders,
+// K8SCluster providerRefs. It lists across all namespaces, not only the caller's, so delete
+// protection cannot be bypassed by a caller who cannot see the plans.
+func (s *Server) collectConnectorReferences(ctx context.Context) (map[connectorKey][]v1.ConnectorReference, error) {
+	var plans hibernatorv1alpha1.HibernatePlanList
+	if err := s.client.List(ctx, &plans); err != nil {
+		return nil, fmt.Errorf("list HibernatePlans: %w", err)
+	}
+	var clusters hibernatorv1alpha1.K8SClusterList
+	if err := s.client.List(ctx, &clusters); err != nil {
+		return nil, fmt.Errorf("list K8SClusters: %w", err)
+	}
+
+	refs := make(map[connectorKey][]v1.ConnectorReference)
+	for _, p := range plans.Items {
+		perConnector := make(map[connectorKey][]string)
+		var order []connectorKey
+		for _, t := range p.Spec.Targets {
+			ns := t.ConnectorRef.Namespace
+			if ns == "" {
+				ns = p.Namespace
+			}
+			key := connectorKey{v1.ConnectorKind(t.ConnectorRef.Kind), ns, t.ConnectorRef.Name}
+			if _, seen := perConnector[key]; !seen {
+				order = append(order, key)
+			}
+			perConnector[key] = append(perConnector[key], t.Name)
+		}
+		for _, key := range order {
+			refs[key] = append(refs[key], v1.ConnectorReference{
+				Kind:      v1.ConnectorReferenceKindHibernatePlan,
+				Namespace: p.Namespace,
+				Name:      p.Name,
+				Targets:   perConnector[key],
+			})
+		}
+	}
+	for _, kc := range clusters.Items {
+		if kc.Spec.ProviderRef == nil || kc.Spec.ProviderRef.Name == "" {
+			continue
+		}
+		ns := kc.Spec.ProviderRef.Namespace
+		if ns == "" {
+			ns = kc.Namespace
+		}
+		key := connectorKey{v1.ConnectorKindCloudProvider, ns, kc.Spec.ProviderRef.Name}
+		refs[key] = append(refs[key], v1.ConnectorReference{
+			Kind:      v1.ConnectorReferenceKindK8SCluster,
+			Namespace: kc.Namespace,
+			Name:      kc.Name,
+		})
+	}
+
+	for key := range refs {
+		list := refs[key]
+		sort.SliceStable(list, func(i, j int) bool {
+			if list[i].Kind != list[j].Kind {
+				return list[i].Kind < list[j].Kind
+			}
+			if list[i].Namespace != list[j].Namespace {
+				return list[i].Namespace < list[j].Namespace
+			}
+			return list[i].Name < list[j].Name
+		})
+	}
+	return refs, nil
+}
+
+// connectorUsageFor names the references the caller may read and counts the rest, so the
+// answer never reveals plan or cluster names outside the caller's scope.
+func (s *Server) connectorUsageFor(ctx context.Context, principal *auth.Principal, kind v1.ConnectorKind, namespace, name string) (v1.ConnectorUsage, error) {
+	all, err := s.collectConnectorReferences(ctx)
+	if err != nil {
+		return v1.ConnectorUsage{}, err
+	}
+	usage := v1.ConnectorUsage{References: []v1.ConnectorReference{}}
+	for _, ref := range all[connectorKey{kind, namespace, name}] {
+		resource := auth.ResourcePlans
+		if ref.Kind == v1.ConnectorReferenceKindK8SCluster {
+			resource = auth.ResourceConnectors
+		}
+		if s.enforcer.Enforce(principal, resource, auth.ActionGet, ref.Namespace+"/"+ref.Name) {
+			usage.References = append(usage.References, ref)
+		} else {
+			usage.HiddenCount++
+		}
+	}
+	return usage, nil
+}
+
+// optionalConnectorUsage is connectorUsageFor for responses that can go without usage: when the
+// reference scan fails it logs and returns nil, so the response omits usage instead of failing.
+func (s *Server) optionalConnectorUsage(ctx context.Context, principal *auth.Principal, kind v1.ConnectorKind, namespace, name string) *v1.ConnectorUsage {
+	usage, err := s.connectorUsageFor(ctx, principal, kind, namespace, name)
+	if err != nil {
+		s.log.Error(err, "returning connector without usage", "kind", kind, "namespace", namespace, "name", name)
+		return nil
+	}
+	return &usage
+}
+
+func connectorInUseMessage(kind v1.ConnectorKind, namespace, name string, usage v1.ConnectorUsage) string {
+	parts := make([]string, 0, len(usage.References)+1)
+	for _, ref := range usage.References {
+		label := ref.Namespace + "/" + ref.Name
+		if ref.Kind == v1.ConnectorReferenceKindK8SCluster {
+			label = "K8SCluster " + label
+		} else if len(ref.Targets) > 0 {
+			label += " (targets " + strings.Join(ref.Targets, ", ") + ")"
+		}
+		parts = append(parts, label)
+	}
+	if usage.HiddenCount > 0 {
+		parts = append(parts, fmt.Sprintf("%d more you cannot see", usage.HiddenCount))
+	}
+	return fmt.Sprintf("%s %s/%s is still in use by %s; remove those references first", kind, namespace, name, strings.Join(parts, ", "))
 }

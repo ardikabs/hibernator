@@ -1,18 +1,22 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState, type MouseEvent } from "react";
 import type { TimelineLayer, TimelinePlanRow, TimelineSegment } from "@/lib/api/types";
 import {
   TIMELINE_RANGE_LABELS,
   buildTimelineTicks,
   computeNowMarkerPercent,
   formatTimelineLayerLabel,
+  percentToInstant,
+  pointerPercent,
   projectTimelineSegments,
+  resolveHoverLabelZones,
   type TimelineRangeKey,
 } from "@/lib/views/timeline";
 import { StatusBadge } from "./status-badge";
-import { TimezoneTimestamp } from "./timezone-timestamp";
+import { useTimezonePreference } from "./timezone-context";
+import { formatInTimezone, TimezoneTimestamp } from "./timezone-timestamp";
 
 const LEGEND_LAYERS: readonly TimelineLayer[] = [
   "active",
@@ -54,6 +58,41 @@ export function GanttTimeline({
   const ticks = useMemo(() => buildTimelineTicks(from, to, range), [from, to, range]);
   const nowPercent = useMemo(() => computeNowMarkerPercent(from, to, now), [from, to, now]);
 
+  // The dashed line under the pointer. The header's tick strip has the same width and position
+  // as every row's track, so it is the reference for turning the pointer into a time.
+  const { mode: displayMode, viewerTimezone } = useTimezonePreference();
+  const axisRef = useRef<HTMLDivElement>(null);
+  const [hoverPercent, setHoverPercent] = useState<number | null>(null);
+  const hoverZones = useMemo(
+    () => resolveHoverLabelZones(displayMode, viewerTimezone, plans.map((plan) => plan.timezone)),
+    [displayMode, viewerTimezone, plans],
+  );
+  const hoverIso = hoverPercent === null ? null : percentToInstant(from, to, hoverPercent);
+  const hoverLabel = hoverIso
+    ? [
+        formatInTimezone(hoverIso, hoverZones.primary),
+        hoverZones.secondary ? formatInTimezone(hoverIso, hoverZones.secondary) : null,
+      ]
+        .filter(Boolean)
+        .join(" / ") + (hoverZones.mixedPlanZones ? " (your time; plans use different zones)" : "")
+    : "";
+
+  function trackPointer(event: MouseEvent<HTMLDivElement>) {
+    const axis = axisRef.current;
+    if (!axis) {
+      return;
+    }
+    const rect = axis.getBoundingClientRect();
+    setHoverPercent(pointerPercent(event.clientX, rect.left, rect.width));
+  }
+
+  const hoverLine =
+    hoverPercent !== null ? (
+      <div className="gantt__hover-layer" aria-hidden="true">
+        <div className="gantt__hover-line" style={{ left: `${hoverPercent}%` }} data-hover-percent={hoverPercent} />
+      </div>
+    ) : null;
+
   function togglePlanTargets(planKey: string) {
     setExpandedPlans((prev) => ({
       ...prev,
@@ -79,7 +118,7 @@ export function GanttTimeline({
               <span className="gantt__legend-item">
                 <span
                   className="gantt__swatch"
-                  style={{ width: "3px", background: "var(--status-error-dot)" }}
+                  style={{ width: "3px", background: "var(--lantern)" }}
                   aria-hidden="true"
                 />
                 <span>Now</span>
@@ -148,11 +187,33 @@ export function GanttTimeline({
         </div>
       ) : null}
 
-      <div className="gantt" role="region" aria-label="Fleet schedule timeline">
+      <div
+        className="gantt"
+        role="region"
+        aria-label="Fleet schedule timeline"
+        onMouseMove={trackPointer}
+        onMouseLeave={() => setHoverPercent(null)}
+      >
         <div className="gantt__header">
           <div className="gantt__label-cell">Plan</div>
           <div className="gantt__track-cell" style={{ minHeight: "34px" }}>
-            <div style={{ position: "relative", height: "20px" }}>
+            {hoverLine}
+            {hoverLabel && hoverPercent !== null ? (
+              <div className="gantt__hover-layer" aria-hidden="true">
+                <span
+                  className="gantt__hover-label"
+                  data-hover-label="true"
+                  style={{
+                    left: `${hoverPercent}%`,
+                    transform:
+                      hoverPercent > 80 ? "translateX(-100%)" : hoverPercent > 20 ? "translateX(-50%)" : "none",
+                  }}
+                >
+                  {hoverLabel}
+                </span>
+              </div>
+            ) : null}
+            <div ref={axisRef} style={{ position: "relative", height: "20px" }}>
               {ticks.map((tick) => (
                 <span
                   key={tick.iso}
@@ -249,6 +310,7 @@ export function GanttTimeline({
               </div>
 
               <div className="gantt__track-cell">
+                {hoverLine}
                 <div className="gantt__track" aria-label={`Schedule track for ${planKey}`}>
                   {projected.map((item, idx) => {
                     const seg = item.segment;

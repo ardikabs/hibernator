@@ -1,5 +1,7 @@
 import { cookies } from "next/headers";
 import type { ReactNode } from "react";
+import { AppFooter } from "@/components/app-footer";
+import { BrandMarkContent } from "@/components/brand-mark";
 import { DashboardShell } from "@/components/dashboard-shell";
 import { FleetEventsProvider } from "@/components/fleet-events-context";
 import { SignInLinks } from "@/components/sign-in-links";
@@ -50,12 +52,15 @@ export default async function DashboardLayout({
 
     return (
       <div className="app-shell">
+        <header className="topbar">
+          <div className="topbar__inner">
+            <div className="brand-mark">
+              <BrandMarkContent />
+            </div>
+          </div>
+        </header>
         <main className="page-container">
           <section className="panel auth-card" aria-label={`Sign in to ${PRODUCT_NAME}`}>
-            <div className="brand-mark" style={{ marginBottom: "0.75rem" }}>
-              <span className="brand-mark__accent" aria-hidden="true" />
-              <span>{PRODUCT_NAME}</span>
-            </div>
             <h1 className="page-title">Sign in</h1>
             <p className="page-subtitle" style={{ marginBottom: "1.25rem" }}>
               Authenticate with your configured identity provider to view fleet hibernation status, schedules, and
@@ -93,6 +98,7 @@ export default async function DashboardLayout({
             )}
           </section>
         </main>
+        <AppFooter />
       </div>
     );
   }

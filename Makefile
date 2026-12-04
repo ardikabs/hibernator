@@ -30,7 +30,8 @@ DOCS_IMAGE ?= squidfunk/mkdocs-material:9.6.14
 DOCS_DIR   := website
 
 # Tool binaries
-CONTROLLER_GEN ?= $(GOBIN)/controller-gen
+CONTROLLER_GEN_VERSION ?= v0.17.2
+CONTROLLER_GEN ?= $(CURDIR)/bin/controller-gen-$(CONTROLLER_GEN_VERSION)
 ENVTEST ?= $(GOBIN)/setup-envtest
 GINKGO ?= $(GOBIN)/ginkgo
 MOCKERY ?= $(GOBIN)/mockery
@@ -75,12 +76,17 @@ help: ## Display this help.
 # ============================================================================
 
 .PHONY: generate
-generate: controller-gen docs-api-gen docs-executor-params-gen docs-sink-gen docs-cli-gen ## Generate code (DeepCopy, CRDs), sync to Helm chart, and generate API reference docs.
+generate: controller-gen docs-api-gen docs-executor-params-gen docs-sink-gen docs-cli-gen generate-executor-schemas ## Generate code (DeepCopy, CRDs), sync to Helm chart, and generate API reference docs.
 	$(CONTROLLER_GEN) object:headerFile="hack/boilerplate.go.txt" paths="./api/..."
 	$(CONTROLLER_GEN) crd paths="./api/..." output:crd:artifacts:config=config/crd/bases
+	$(MAKE) --no-print-directory manifests
 	@echo "$(CYAN)Syncing CRDs to Helm chart...$(RESET)"
 	@cp -f config/crd/bases/*.yaml charts/hibernator/crds/
 	@echo "$(GREEN)CRDs synced to charts/hibernator/crds/$(RESET)"
+
+.PHONY: manifests
+manifests: controller-gen ## Generate the controller ClusterRole (config/rbac/role.yaml) from +kubebuilder:rbac markers.
+	$(CONTROLLER_GEN) rbac:roleName=hibernator-controller paths="./internal/..." paths="./cmd/..." output:rbac:artifacts:config=config/rbac
 
 .PHONY: generate-proto
 generate-proto: protoc-gen-go protoc-gen-go-grpc ## Generate protobuf code from .proto files.
@@ -103,6 +109,12 @@ generate-openapi: oapi-codegen ## Generate Go server and model code from OpenAPI
 	@mkdir -p internal/api/v1
 	$(OAPI_CODEGEN) -config api/openapi/v1/oapi-codegen.yaml api/openapi/v1/openapi.yaml
 	@echo "$(GREEN)OpenAPI code generated in internal/api/v1/gen.go$(RESET)"
+
+.PHONY: generate-executor-schemas
+generate-executor-schemas: ## Generate executor parameter JSON Schemas (pkg/executorparams/schemas) from Go types.
+	@echo "$(CYAN)Generating executor parameter schemas...$(RESET)"
+	@$(GOCMD) run ./hack/tools/gen-executor-schemas/
+	@echo "$(GREEN)Executor parameter schemas generated in pkg/executorparams/schemas$(RESET)"
 
 .PHONY: fmt
 fmt: ## Run go fmt.
@@ -323,10 +335,11 @@ undeploy: ## Undeploy controller from the cluster.
 # ============================================================================
 
 .PHONY: controller-gen
-controller-gen: ## Download controller-gen locally if necessary.
+controller-gen: ## Download controller-gen (pinned to CONTROLLER_GEN_VERSION) into bin/ if necessary.
 	@test -s $(CONTROLLER_GEN) || { \
-		echo "$(CYAN)Installing controller-gen...$(RESET)"; \
-		go install sigs.k8s.io/controller-tools/cmd/controller-gen@latest; \
+		echo "$(CYAN)Installing controller-gen $(CONTROLLER_GEN_VERSION)...$(RESET)"; \
+		GOBIN=$(CURDIR)/bin go install sigs.k8s.io/controller-tools/cmd/controller-gen@$(CONTROLLER_GEN_VERSION) && \
+		mv $(CURDIR)/bin/controller-gen $(CONTROLLER_GEN); \
 	}
 
 .PHONY: envtest

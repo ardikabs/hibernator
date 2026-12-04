@@ -1,5 +1,7 @@
 # Access policy for `make demo-ui`. The empty default role grants nothing by
-# default, so alice only gets what role:team-a allows.
+# default, so alice only gets what role:team-a allows and bob what
+# role:team-a-oncall allows. carol has role:readonly: she can view everything
+# but change nothing.
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -13,6 +15,7 @@ data:
     p, role:readonly, exceptions, get, */*, allow
     p, role:readonly, connectors, get, */*, allow
     p, role:readonly, logs, get, */*, allow
+    p, role:readonly, restore, get, */*, allow
     p, role:readonly, timeline, get, */*, allow
     p, role:readonly, statusboard, get, */*, allow
     p, role:admin, *, *, */*, allow
@@ -21,8 +24,19 @@ data:
     p, role:team-a, exceptions, *, team-a/*, allow
     p, role:team-a, connectors, get, */*, allow
     p, role:team-a, logs, get, team-a/*, allow
+    p, role:team-a, restore, get, team-a/*, allow
+    p, role:team-a, restore, update, team-a/*, allow
     p, role:team-a, timeline, get, team-a/*, allow
     p, role:team-a, statusboard, get, team-a/*, allow
 
+    # On-call: sees everything, may suspend and resume team-a plans, edits nothing.
+    p, role:team-a-oncall, plans, get, */*, allow
+    p, role:team-a-oncall, plans, suspend, team-a/*, allow
+    p, role:team-a-oncall, plans, resume, team-a/*, allow
+    p, role:team-a-oncall, statusboard, get, */*, allow
+    p, role:team-a-oncall, timeline, get, */*, allow
+
     g, github:demo-admin, role:admin
     g, github:alice, role:team-a
+    g, github:bob, role:team-a-oncall
+    g, github:carol, role:readonly

@@ -4,12 +4,13 @@ import { Suspense } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ExceptionForm } from "@/components/exception-form";
+import { DEFAULT_NAMESPACE } from "@/lib/forms/defaults";
 
 function NewExceptionContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const defaultPlanName = searchParams.get("plan") ?? "";
-  const defaultNamespace = searchParams.get("namespace") ?? "default";
+  const defaultNamespace = searchParams.get("namespace") ?? DEFAULT_NAMESPACE;
 
   return (
     <div className="stack">

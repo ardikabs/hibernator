@@ -95,6 +95,9 @@ func toV1Plan(plan *hibernatorv1alpha1.HibernatePlan, rd readiness.PlanReadiness
 		Ownership: toV1Ownership(own),
 		Readiness: toV1Readiness(rd),
 		Yaml:      optString(yamlStr),
+		// Wall clock: toV1Plan has no Server. Handlers that hold the server clock (the
+		// action endpoint) overwrite this with toV1PlanControls(plan, s.clock.Now()).
+		Controls: ptr.To(toV1PlanControls(plan, time.Now())),
 	}
 }
 

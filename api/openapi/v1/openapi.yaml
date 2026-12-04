@@ -34,6 +34,8 @@ tags:
     description: ScheduleException read and D10-guarded CRUD operations
   - name: Connectors
     description: CloudProvider and K8SCluster connector health and capabilities
+  - name: Executors
+    description: Executor types, their parameter schemas, and parameter validation
   - name: Streams
     description: Server-Sent Events (SSE) streams for fleet updates and live runner logs
 
@@ -386,6 +388,221 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/v1/plans/{namespace}/{name}/restore:
+    get:
+      tags: [Plans]
+      summary: Get the restore data saved for a HibernatePlan
+      description: |
+        Read-only view of the plan's restore point: per target, the resource state the
+        executor saved at hibernation and uses at wakeup. Mirrors `kubectl hibernator restore
+        list` and `restore inspect`. Authorized as Casbin resource `restore`, action `get`,
+        object `<namespace>/<name>`. A plan that has never hibernated returns an empty
+        `targets` list.
+      operationId: GetPlanRestore
+      parameters:
+        - name: namespace
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Restore data for the plan
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlanRestoreResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/plans/{namespace}/{name}/restore/changes:
+    post:
+      tags: [Plans]
+      summary: Edit the restore data saved for a HibernatePlan
+      description: |
+        Applies one edit to a target's restore data, the same edits the `kubectl hibernator
+        restore` commands make. The write is guarded by `resourceVersion`, the value the last
+        read returned: if the restore ConfigMap changed since, the call returns 409
+        `restore_changed` and writes nothing. While the plan is hibernating or waking, the
+        call returns 409 `plan_busy`.
+
+        | op | needs | effect |
+        |---|---|---|
+        | `exclude` | `resourceIds` | withholds the resources from wakeup |
+        | `include` | `resourceIds` | lets the resources be restored again |
+        | `keepOnly` | `resourceIds` | includes these and excludes every other resource of the target, like `restore prune` |
+        | `editState` | `resourceIds` (one), `state` | replaces the saved state of the resource |
+        | `remove` | `resourceIds` | deletes the resources from the restore data |
+        | `import` | `entry` | replaces the target's whole entry, like `restore import` |
+
+        Authorized as Casbin resource `restore`, action `update`, object `<namespace>/<name>`.
+      operationId: ChangePlanRestore
+      parameters:
+        - name: namespace
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RestoreChangeRequest"
+      responses:
+        "200":
+          description: Edit applied; the restore data as read after the write
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlanRestoreResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/plans/{namespace}/{name}/restore/export:
+    get:
+      tags: [Plans]
+      summary: Export one target's restore data
+      description: |
+        Returns the target's restore entry as a JSON document, the same content as
+        `kubectl hibernator restore export`, so it can be imported again. Authorized as Casbin
+        resource `restore`, action `get`, object `<namespace>/<name>`.
+      operationId: ExportPlanRestoreTarget
+      parameters:
+        - name: namespace
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: target
+          in: query
+          required: true
+          description: Target whose restore entry to export.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The target's restore entry
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/plans/{namespace}/{name}/actions/{action}:
+    post:
+      tags: [Plans]
+      summary: Run a manual action on a HibernatePlan (annotation-only, allowed on GitOps-managed plans)
+      description: |
+        Runs one of the kubectl-hibernator manual actions by patching only
+        `metadata.annotations`, never spec, so it is allowed on GitOps-managed plans: the
+        control annotations are not part of the Git manifest and a GitOps tool does not
+        revert them.
+
+        | action | annotations written | precondition |
+        |---|---|---|
+        | `suspend` | `suspend-until` (required: `until` or `durationSeconds`), `suspend-reason` | not suspended through `spec.suspend` |
+        | `resume` | removes `suspend-until`, `suspend-reason` | suspended through the annotation; a plan suspended through `spec.suspend=true` returns 409 `suspended_in_spec` |
+        | `override` | `override-action=true`, `override-phase-target` (`target`), optional `override-until`, optional `fresh` | phase Active or Hibernated |
+        | `cancel-override` | removes `override-action`, `override-phase-target`, `override-until` | an override is active |
+        | `restart` | `restart=true`, optional `fresh=true` | phase Active or Hibernated with a recorded `currentOperation` |
+        | `retry` | `retry-now=true` | phase Error |
+        | `revert` | `revert=true` | phase Error |
+
+        A failed precondition returns 409 `action_not_applicable`. A request the admission
+        webhook rejects (for example two control annotations at once) returns 400
+        `validation_failed`.
+
+        Authorized as Casbin resource `plans` with the action name as the Casbin action
+        (`cancel-override` is authorized as `override`), object `<namespace>/<name>`.
+      operationId: RunPlanAction
+      parameters:
+        - name: namespace
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: action
+          in: path
+          required: true
+          schema:
+            $ref: "#/components/schemas/PlanAction"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PlanActionRequest"
+      responses:
+        "200":
+          description: Action applied; the controller acts on it at its next reconcile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlanActionResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /api/v1/exceptions:
     get:
       tags: [Exceptions]
@@ -596,6 +813,192 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "500":
           $ref: "#/components/responses/InternalError"
+    post:
+      tags: [Connectors]
+      summary: Create a CloudProvider or K8SCluster connector managed by hibernator
+      description: |
+        The connector kind is chosen in the body. Credentials are referenced by Secret name
+        only; the API never reads or writes Secret contents.
+      operationId: CreateConnector
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateConnectorRequest"
+      responses:
+        "201":
+          description: Created connector
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Connector"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/connectors/{kind}/{namespace}/{name}:
+    parameters:
+      - name: kind
+        in: path
+        required: true
+        schema:
+          $ref: "#/components/schemas/ConnectorKind"
+      - name: namespace
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      tags: [Connectors]
+      summary: Get a connector's spec, probe status, ownership and the plans that use it
+      operationId: GetConnector
+      responses:
+        "200":
+          description: Connector details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Connector"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    put:
+      tags: [Connectors]
+      summary: Update an editable connector (D10 GitOps-guarded)
+      operationId: UpdateConnector
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateConnectorRequest"
+      responses:
+        "200":
+          description: Updated connector
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Connector"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    delete:
+      tags: [Connectors]
+      summary: Delete an unused, editable connector (D10 GitOps-guarded)
+      description: |
+        Refused with 409 `connector_in_use` while any HibernatePlan target references the
+        connector, or, for a CloudProvider, while a K8SCluster's `providerRef` points at it.
+        The error's `usage` names the references the caller may read and counts the rest.
+        This check covers API deletes only; kubectl and GitOps deletes are not blocked.
+      operationId: DeleteConnector
+      responses:
+        "204":
+          description: Connector deleted
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/executors:
+    get:
+      tags: [Executors]
+      summary: List executor types with the connector kinds they need and their parameter schemas
+      description: |
+        Static product data, the same for every caller: any authenticated user may read it.
+        Each `schema` is a JSON Schema (draft 2020-12) generated from `pkg/executorparams`,
+        with `x-hibernator-*` keywords for widgets, Go duration strings and mutually
+        exclusive field groups (`x-hibernator-choices`).
+      operationId: ListExecutors
+      responses:
+        "200":
+          description: Executor catalog
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExecutorListResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/executors/{type}/validate:
+    parameters:
+      - name: type
+        in: path
+        required: true
+        description: Executor type, for example `rds`.
+        schema:
+          type: string
+    post:
+      tags: [Executors]
+      summary: Validate executor parameters with the same rules the admission webhook applies
+      description: |
+        Runs the built-in parameter validators and never reads the cluster. An empty body or
+        `null` is validated as a target without `parameters`. Executor types without a
+        validator (such as `noop`) return no findings.
+      operationId: ValidateExecutorParameters
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ExecutorParameters"
+      responses:
+        "200":
+          description: Validation findings. Errors block admission; warnings don't.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExecutorValidationResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
 
   /api/v1/stream/events:
     get:
@@ -725,12 +1128,14 @@ components:
       properties:
         code:
           type: string
-          description: Machine-readable error code (e.g. `gitops_managed`, `forbidden`, `not_found`).
+          description: Machine-readable error code (e.g. `gitops_managed`, `connector_in_use`, `forbidden`, `not_found`).
         message:
           type: string
           description: Human-readable error message.
         ownership:
           $ref: "#/components/schemas/OwnershipInfo"
+        usage:
+          $ref: "#/components/schemas/ConnectorUsage"
 
     HealthStatus:
       type: string
@@ -993,6 +1398,116 @@ components:
             409 Conflict. When absent there is no client-side check, but the server still
             updates conditionally on the version it just read, so a concurrent change between
             that read and the write can still return 409 Conflict.
+
+    PlanAction:
+      type: string
+      description: Manual plan action, mirroring the kubectl-hibernator command of the same name.
+      enum:
+        - suspend
+        - resume
+        - override
+        - cancel-override
+        - restart
+        - retry
+        - revert
+
+    OverridePhaseTarget:
+      type: string
+      description: Direction of a manual override.
+      enum:
+        - hibernate
+        - wakeup
+
+    PlanActionRequest:
+      type: object
+      description: |
+        Parameters of a plan action. Fields that do not apply to the action are rejected.
+        `until` and `durationSeconds` are mutually exclusive; either one sets the deadline
+        of `suspend` (required) or `override` (optional; without one the override lasts
+        until cancelled).
+      properties:
+        until:
+          type: string
+          format: date-time
+          description: Deadline, which must be in the future.
+        durationSeconds:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Deadline as a duration from now, computed by the server.
+        reason:
+          type: string
+          maxLength: 256
+          description: Suspension reason (`suspend` only). Defaults to "User initiated", like the CLI.
+        target:
+          $ref: "#/components/schemas/OverridePhaseTarget"
+        fresh:
+          type: boolean
+          description: Rebuild the cycle snapshot from the live ScheduleException state (`restart` and `override` only).
+
+    PlanActionResponse:
+      type: object
+      required:
+        - action
+        - message
+        - plan
+      properties:
+        action:
+          $ref: "#/components/schemas/PlanAction"
+        message:
+          type: string
+          description: Human-readable summary of what was requested.
+        plan:
+          $ref: "#/components/schemas/HibernatePlan"
+
+    PlanOverrideControl:
+      type: object
+      required:
+        - target
+      properties:
+        target:
+          $ref: "#/components/schemas/OverridePhaseTarget"
+        until:
+          type: string
+          format: date-time
+
+    PlanControls:
+      type: object
+      description: |
+        The plan's manual-control state, read from its control annotations and
+        `spec.suspend`, so a client can tell which actions apply.
+      required:
+        - suspended
+        - suspendedInSpec
+      properties:
+        suspended:
+          type: boolean
+          description: "Effective suspension: `spec.suspend=true`, or a `suspend-until` deadline in the future."
+        suspendedInSpec:
+          type: boolean
+          description: "`spec.suspend=true`. Resume such a plan by editing its spec (in Git when GitOps-managed)."
+        suspendUntil:
+          type: string
+          format: date-time
+        suspendReason:
+          type: string
+        nextWakeUp:
+          type: string
+          format: date-time
+          description: |
+            The plan's next scheduled wakeup, skipping a hibernation that comes first and
+            ignoring any suspension. A client can offer it as a suspension deadline. Set
+            on single-plan reads and status board items; absent when the plan has no
+            schedule.
+        override:
+          $ref: "#/components/schemas/PlanOverrideControl"
+        pendingAction:
+          type: string
+          description: A one-shot action requested but not yet picked up by the controller.
+          enum:
+            - restart
+            - retry
+            - revert
 
     PlanPhase:
       type: string
@@ -1446,6 +1961,8 @@ components:
         yaml:
           type: string
           description: Optional GitOps-ready YAML export representation of the HibernatePlan manifest.
+        controls:
+          $ref: "#/components/schemas/PlanControls"
 
     PlanListResponse:
       type: object
@@ -1456,6 +1973,145 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/HibernatePlan"
+
+    RestoreResource:
+      type: object
+      description: One resource in a target's restore data, keyed by the executor's resource ID.
+      required:
+        - id
+        - state
+        - staleCount
+        - excluded
+      properties:
+        id:
+          type: string
+          description: Executor resource identifier (e.g. `instance:i-123`, `default/Deployment/app`).
+        state:
+          type: object
+          additionalProperties: true
+          description: |
+            Executor-specific saved state, as stored. A value that is not a JSON object is
+            returned as `{"value": <value>}`.
+        staleCount:
+          type: integer
+          description: Consecutive hibernations in which the executor did not report this resource.
+        excluded:
+          type: boolean
+          description: Withheld from wakeup by an operator (`kubectl hibernator restore prune`).
+        lastReportedAt:
+          type: string
+          format: date-time
+          description: When the executor last reported this resource.
+
+    RestoreTarget:
+      type: object
+      description: Restore data for one target, from the `<target>.json` entry of the plan's restore ConfigMap.
+      required:
+        - target
+        - executor
+        - inPlan
+        - isLive
+        - restored
+        - version
+        - resources
+      properties:
+        target:
+          type: string
+        executor:
+          type: string
+        inPlan:
+          type: boolean
+          description: False when the plan no longer defines this target.
+        isLive:
+          type: boolean
+          description: |
+            True when the data was captured from running resources and has not been consumed
+            by a wakeup yet.
+        restored:
+          type: boolean
+          description: True when a wakeup in the current cycle has restored this target.
+        version:
+          type: integer
+          format: int64
+        cycleId:
+          type: string
+          description: Hibernation cycle that captured the data; cleared once all targets are restored.
+        createdAt:
+          type: string
+          format: date-time
+        capturedAt:
+          type: string
+          format: date-time
+          description: When the data was last captured.
+        error:
+          type: string
+          description: Set when the entry could not be read; the other fields are then empty.
+        resources:
+          type: array
+          items:
+            $ref: "#/components/schemas/RestoreResource"
+
+    PlanRestoreResponse:
+      type: object
+      required:
+        - namespace
+        - plan
+        - targets
+      properties:
+        namespace:
+          type: string
+        plan:
+          type: string
+        targets:
+          type: array
+          description: Targets the plan defines first, in spec order, then any other entries by name.
+          items:
+            $ref: "#/components/schemas/RestoreTarget"
+        resourceVersion:
+          type: string
+          description: |
+            Version of the restore ConfigMap at read time. Send it back as `resourceVersion` in
+            a change request so the edit fails if the data changed in between.
+        modifiedBy:
+          type: string
+          description: Who last edited the restore data through the API, when it has been edited.
+        modifiedAt:
+          type: string
+          format: date-time
+          description: When the restore data was last edited through the API.
+
+    RestoreChangeRequest:
+      type: object
+      required:
+        - op
+        - target
+        - resourceVersion
+      properties:
+        op:
+          type: string
+          enum: [exclude, include, keepOnly, editState, remove, import]
+        target:
+          type: string
+          description: Target whose restore data to edit.
+        resourceVersion:
+          type: string
+          description: The `resourceVersion` of the last read. A stale value returns 409 `restore_changed`.
+        resourceIds:
+          type: array
+          description: |
+            Resources the edit applies to, for `exclude`, `include`, `keepOnly`, `editState`
+            and `remove`. `keepOnly` includes these and excludes every other resource of the
+            target, like `restore prune`.
+          items:
+            type: string
+        state:
+          type: object
+          additionalProperties: true
+          description: New saved state of the resource, for `editState`.
+        entry:
+          type: object
+          additionalProperties: true
+          description: Whole restore entry for the target, for `import`.
 
     CreatePlanRequest:
       type: object
@@ -1754,6 +2410,8 @@ components:
             $ref: "#/components/schemas/ActiveExceptionSummary"
         nextEvent:
           $ref: "#/components/schemas/NextScheduleEvent"
+        controls:
+          $ref: "#/components/schemas/PlanControls"
 
     FleetSummary:
       type: object
@@ -2021,6 +2679,83 @@ components:
           type: object
           additionalProperties:
             type: string
+        ownership:
+          $ref: "#/components/schemas/OwnershipInfo"
+        readyReason:
+          type: string
+          description: |
+            Reason of the `Ready` condition, for example `NotInUse` when the controller skips a
+            connector that no active plan uses.
+        usedByCount:
+          type: integer
+          description: |
+            How many HibernatePlans (and, for a CloudProvider, K8SClusters) reference this
+            connector, across all namespaces, including ones the caller cannot read.
+
+    ExecutorParameters:
+      type: object
+      description: Executor-specific parameters, as in a HibernatePlan target's `parameters`.
+      additionalProperties: true
+
+    ExecutorInfo:
+      type: object
+      required:
+        - type
+        - displayName
+        - description
+        - connectorKinds
+        - preview
+        - schema
+      properties:
+        type:
+          type: string
+          description: Executor type used in HibernatePlan targets.
+        displayName:
+          type: string
+        description:
+          type: string
+        connectorKinds:
+          type: array
+          description: Connector kinds the executor runs against.
+          items:
+            $ref: "#/components/schemas/ConnectorKind"
+        preview:
+          type: boolean
+          description: The runner disables this executor by default (pending API integration).
+        schema:
+          type: object
+          description: JSON Schema (draft 2020-12) of the executor's parameters.
+          additionalProperties: true
+          x-go-type: json.RawMessage
+          x-go-type-import:
+            path: encoding/json
+
+    ExecutorListResponse:
+      type: object
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ExecutorInfo"
+
+    ExecutorValidationResult:
+      type: object
+      required:
+        - errors
+        - warnings
+      properties:
+        errors:
+          type: array
+          description: Problems that the admission webhook would reject.
+          items:
+            type: string
+        warnings:
+          type: array
+          description: Problems the webhook reports but admits, such as unknown fields.
+          items:
+            type: string
 
     ConnectorListResponse:
       type: object
@@ -2031,6 +2766,291 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/ConnectorSummary"
+
+    SecretReference:
+      type: object
+      description: A Secret referenced by name. The API never reads or returns its contents.
+      required:
+        - name
+      properties:
+        name:
+          type: string
+          minLength: 1
+        namespace:
+          type: string
+          description: Defaults to the connector's namespace.
+
+    AWSServiceAccountAuth:
+      type: object
+      description: |
+        IRSA. Its presence, even empty, means the runner pod's ServiceAccount credentials
+        are used. The ServiceAccount needs the cloud provider's annotations.
+
+    AWSStaticAuth:
+      type: object
+      required:
+        - secretRef
+      properties:
+        secretRef:
+          $ref: "#/components/schemas/SecretReference"
+
+    AWSAuth:
+      type: object
+      description: At least one of `serviceAccount` or `static` must be set.
+      properties:
+        serviceAccount:
+          $ref: "#/components/schemas/AWSServiceAccountAuth"
+        static:
+          $ref: "#/components/schemas/AWSStaticAuth"
+
+    AWSConfig:
+      type: object
+      required:
+        - accountId
+        - region
+        - auth
+      properties:
+        accountId:
+          type: string
+          minLength: 1
+        region:
+          type: string
+          minLength: 1
+        assumeRoleArn:
+          type: string
+        auth:
+          $ref: "#/components/schemas/AWSAuth"
+
+    CloudProviderSpec:
+      type: object
+      required:
+        - type
+      properties:
+        type:
+          $ref: "#/components/schemas/CloudProviderType"
+        aws:
+          $ref: "#/components/schemas/AWSConfig"
+
+    ProviderRef:
+      type: object
+      required:
+        - name
+      properties:
+        name:
+          type: string
+          minLength: 1
+        namespace:
+          type: string
+          description: Defaults to the K8SCluster's namespace.
+
+    EKSConfig:
+      type: object
+      required:
+        - name
+        - region
+      properties:
+        name:
+          type: string
+          minLength: 1
+        region:
+          type: string
+          minLength: 1
+
+    GKEConfig:
+      type: object
+      required:
+        - name
+        - project
+        - location
+      properties:
+        name:
+          type: string
+          minLength: 1
+        project:
+          type: string
+          minLength: 1
+        location:
+          type: string
+          minLength: 1
+
+    K8SAccessConfig:
+      type: object
+      description: Exactly one of `kubeconfigRef` or `inCluster` must be set.
+      properties:
+        kubeconfigRef:
+          $ref: "#/components/schemas/SecretReference"
+        inCluster:
+          type: boolean
+
+    K8SClusterSpec:
+      type: object
+      description: Exactly one of `eks`, `gke` or `k8s` must be set. `eks` also needs `providerRef`.
+      properties:
+        providerRef:
+          $ref: "#/components/schemas/ProviderRef"
+        eks:
+          $ref: "#/components/schemas/EKSConfig"
+        gke:
+          $ref: "#/components/schemas/GKEConfig"
+        k8s:
+          $ref: "#/components/schemas/K8SAccessConfig"
+
+    ConnectorSpec:
+      type: object
+      description: Set `cloudProvider` for kind CloudProvider, or `k8sCluster` for kind K8SCluster.
+      properties:
+        cloudProvider:
+          $ref: "#/components/schemas/CloudProviderSpec"
+        k8sCluster:
+          $ref: "#/components/schemas/K8SClusterSpec"
+
+    Condition:
+      type: object
+      required:
+        - type
+        - status
+      properties:
+        type:
+          type: string
+        status:
+          type: string
+        reason:
+          type: string
+        message:
+          type: string
+        lastTransitionTime:
+          type: string
+          format: date-time
+        observedGeneration:
+          type: integer
+          format: int64
+
+    ConnectorStatus:
+      type: object
+      required:
+        - ready
+      properties:
+        ready:
+          type: boolean
+        message:
+          type: string
+        lastValidated:
+          type: string
+          format: date-time
+        lastProbeTime:
+          type: string
+          format: date-time
+        observedGeneration:
+          type: integer
+          format: int64
+        clusterType:
+          $ref: "#/components/schemas/K8SClusterType"
+        conditions:
+          type: array
+          items:
+            $ref: "#/components/schemas/Condition"
+        allowedExecutors:
+          type: array
+          items:
+            type: string
+        executorAccess:
+          type: array
+          items:
+            $ref: "#/components/schemas/ExecutorAccess"
+
+    ConnectorReferenceKind:
+      type: string
+      enum:
+        - HibernatePlan
+        - K8SCluster
+
+    ConnectorReference:
+      type: object
+      required:
+        - kind
+        - namespace
+        - name
+      properties:
+        kind:
+          $ref: "#/components/schemas/ConnectorReferenceKind"
+        namespace:
+          type: string
+        name:
+          type: string
+        targets:
+          type: array
+          description: For a HibernatePlan, the names of the targets that use the connector.
+          items:
+            type: string
+
+    ConnectorUsage:
+      type: object
+      description: |
+        Objects that reference a connector. `references` lists the ones the caller may read;
+        `hiddenCount` counts the rest without naming them.
+      required:
+        - references
+        - hiddenCount
+      properties:
+        references:
+          type: array
+          items:
+            $ref: "#/components/schemas/ConnectorReference"
+        hiddenCount:
+          type: integer
+
+    Connector:
+      type: object
+      description: |
+        A connector with its spec, probe status and ownership. `usage` is absent when the server
+        could not determine it (the cluster-wide reference scan failed); absent does not mean
+        unused, and a delete is refused until usage can be checked.
+      required:
+        - kind
+        - metadata
+        - spec
+        - status
+        - ownership
+      properties:
+        kind:
+          $ref: "#/components/schemas/ConnectorKind"
+        metadata:
+          $ref: "#/components/schemas/ObjectMetadata"
+        spec:
+          $ref: "#/components/schemas/ConnectorSpec"
+        status:
+          $ref: "#/components/schemas/ConnectorStatus"
+        ownership:
+          $ref: "#/components/schemas/OwnershipInfo"
+        usage:
+          $ref: "#/components/schemas/ConnectorUsage"
+        yaml:
+          type: string
+          description: Optional GitOps-ready YAML export of the connector manifest.
+
+    CreateConnectorRequest:
+      type: object
+      required:
+        - kind
+        - metadata
+        - spec
+      properties:
+        kind:
+          $ref: "#/components/schemas/ConnectorKind"
+        metadata:
+          $ref: "#/components/schemas/CreateObjectMetadata"
+        spec:
+          $ref: "#/components/schemas/ConnectorSpec"
+
+    UpdateConnectorRequest:
+      type: object
+      required:
+        - spec
+      properties:
+        metadata:
+          $ref: "#/components/schemas/UpdateObjectMetadata"
+        spec:
+          $ref: "#/components/schemas/ConnectorSpec"
 
     FleetStreamEventType:
       type: string

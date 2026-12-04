@@ -33,8 +33,14 @@ const (
 
 // Config configures the hibernator-api HTTP server.
 type Config struct {
-	BindAddr          string
-	Client            client.Client
+	BindAddr string
+	// Client is the manager's cached client. Reads through it may lag recent writes.
+	Client client.Client
+	// APIReader reads straight from the API server (mgr.GetAPIReader()). Write handlers use
+	// it for the read that guards an update or delete, so a resourceVersion check never
+	// compares against a cache that has not yet seen the caller's previous save. Defaults
+	// to Client when nil.
+	APIReader         client.Reader
 	Auth              *auth.Middleware
 	Enforcer          *auth.Enforcer
 	Cache             ViewCache
@@ -52,6 +58,7 @@ type Config struct {
 type Server struct {
 	bindAddr          string
 	client            client.Client
+	apiReader         client.Reader
 	auth              *auth.Middleware
 	enforcer          *auth.Enforcer
 	cache             ViewCache
@@ -107,6 +114,10 @@ func New(cfg Config) (*Server, error) {
 	if logger.GetSink() == nil {
 		logger = logr.Discard()
 	}
+	apiReader := cfg.APIReader
+	if apiReader == nil {
+		apiReader = cfg.Client
+	}
 	keepAlive := cfg.KeepAliveInterval
 	if keepAlive <= 0 {
 		keepAlive = defaultKeepAliveInterval
@@ -115,6 +126,7 @@ func New(cfg Config) (*Server, error) {
 	return &Server{
 		bindAddr:          bindAddr,
 		client:            cfg.Client,
+		apiReader:         apiReader,
 		auth:              cfg.Auth,
 		enforcer:          cfg.Enforcer,
 		cache:             viewCache,
@@ -253,6 +265,7 @@ func (s *Server) GetCurrentUser(w http.ResponseWriter, r *http.Request) {
 		auth.ResourceLogs,
 		auth.ResourceTimeline,
 		auth.ResourceStatusBoard,
+		auth.ResourceRestore,
 	}
 	actions := []string{
 		auth.ActionGet,
@@ -265,7 +278,13 @@ func (s *Server) GetCurrentUser(w http.ResponseWriter, r *http.Request) {
 	for _, res := range resources {
 		var allowed []string
 		allWildcard := true
-		for _, act := range actions {
+		resActions := actions
+		if res == auth.ResourcePlans {
+			// Plan actions (suspend, resume, ...) are listed so the UI can hide the ones a
+			// user cannot run. They exist on plans only.
+			resActions = append(slices.Clone(actions), auth.PlanActions()...)
+		}
+		for _, act := range resActions {
 			if s.enforcer.CanAccessAny(principal, res, act) {
 				allowed = append(allowed, act)
 				// Probing Enforce with a literal "*/*" object only finds deny rules whose

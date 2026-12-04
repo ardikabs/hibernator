@@ -148,7 +148,7 @@ writing-plans skill   # Planning phase - define how to build it
 Lifecycle: `Active → Hibernating → Hibernated → WakingUp`
 Situational: `Pending`, `Suspended`, and `Error`
 
-**Web UI (optional)**: `hibernator-api` (`internal/api/`) runs inside the controller process behind `--enable-api-server`; `hibernator-ui` (`ui/`, Next.js BFF) is a separate Deployment. The OpenAPI contract `api/openapi/v1/openapi.yaml` generates both `internal/api/v1/gen.go` (`make generate-openapi`) and `ui/src/lib/api/schema.d.ts` (`npm run generate:api` in `ui/`). Casbin in `hibernator-api` is the only place permissions are decided. User docs: `website/docs/user-guides/web-ui.md`.
+**Web UI (optional)**: `hibernator-api` (`internal/api/`) runs inside the controller process behind `--enable-api-server`; `hibernator-ui` (`ui/`, Next.js BFF) is a separate Deployment. The OpenAPI contract `api/openapi/v1/openapi.yaml` generates both `internal/api/v1/gen.go` (`make generate-openapi`) and `ui/src/lib/api/schema.d.ts` (`npm run generate:api` in `ui/`). Executor parameter JSON Schemas (`pkg/executorparams/schemas/`, served by `GET /api/v1/executors`) come from the `pkg/executorparams` structs and `catalog.go` via `make generate-executor-schemas`; regenerate after changing them. Casbin in `hibernator-api` is the only place permissions are decided. User docs: `website/docs/user-guides/web-ui.md`.
 
 ---
 

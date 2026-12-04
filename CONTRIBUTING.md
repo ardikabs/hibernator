@@ -53,7 +53,7 @@ npm ci
 npm run typecheck && npm run lint && npm test
 ```
 
-The API contract, `api/openapi/v1/openapi.yaml`, generates code on both sides. After changing it, run `make generate-openapi` and `npm run generate:api` (in `ui/`) and commit the results. CI fails when they are stale.
+The API contract, `api/openapi/v1/openapi.yaml`, generates code on both sides. After changing it, run `make generate-openapi` and `npm run generate:api` (in `ui/`) and commit the results. Executor parameter schemas are generated too: after changing a struct in `pkg/executorparams`, run `make generate-executor-schemas` and commit `pkg/executorparams/schemas/`. CI fails when any of them is stale.
 
 ## How to Contribute
 

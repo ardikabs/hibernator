@@ -12,6 +12,17 @@ Licensed under the Apache License, Version 2.0.
 //   - Avoids duplication between api/v1alpha1/validation and internal/executor
 //   - Keeps executors independent from API/webhook packages
 //   - Pure Go types with no Kubernetes dependencies
+//
+// JSON Schema for each executor's parameters is generated from these structs by
+// `make generate-executor-schemas` (see hack/tools/gen-executor-schemas). Doc comments become
+// descriptions, a field whose JSON tag lacks `omitempty` is required, and a comment containing
+// DEPRECATED marks it deprecated. Facts the Go types can't express go in a `schema` struct tag,
+// comma-separated:
+//   - optional: the field has no omitempty but may be left out
+//   - format=duration: a Go duration string such as "5m"
+//   - enum=a|b|c, min=N, max=N, maxLength=N
+//
+// Mutually exclusive groups of fields are declared as Choices in catalog.go.
 package executorparams
 
 import (
@@ -44,7 +55,7 @@ type AwaitCompletion struct {
 	// Format: duration string (e.g., "5m", "10m", "15m30s")
 	// Empty string means no timeout (wait indefinitely).
 	// Only applies when Enabled=true.
-	Timeout string `json:"timeout,omitempty"`
+	Timeout string `json:"timeout,omitempty" schema:"format=duration"`
 }
 
 // EC2Parameters defines the expected parameters for the EC2 executor.
@@ -53,7 +64,7 @@ type EC2Parameters struct {
 	Selector EC2Selector `json:"selector"`
 
 	// AwaitCompletion configures whether to wait for EC2 instances to reach the desired state.
-	AwaitCompletion AwaitCompletion `json:"awaitCompletion"`
+	AwaitCompletion AwaitCompletion `json:"awaitCompletion" schema:"optional"`
 }
 
 // EC2Selector defines how to find EC2 instances.
@@ -93,7 +104,7 @@ type RDSParameters struct {
 	Selector RDSSelector `json:"selector"`
 
 	// AwaitCompletion configures whether to wait for RDS resources to reach the desired state.
-	AwaitCompletion AwaitCompletion `json:"awaitCompletion"`
+	AwaitCompletion AwaitCompletion `json:"awaitCompletion" schema:"optional"`
 }
 
 // RDSSelector defines how to find RDS instances and clusters.
@@ -181,7 +192,7 @@ type EKSParameters struct {
 	NodeGroups []EKSNodeGroup `json:"nodeGroups,omitempty"`
 
 	// AwaitCompletion configures whether to wait for node groups to reach the desired state.
-	AwaitCompletion AwaitCompletion `json:"awaitCompletion"`
+	AwaitCompletion AwaitCompletion `json:"awaitCompletion" schema:"optional"`
 }
 
 // EKSNodeGroup specifies a managed node group to hibernate.
@@ -202,7 +213,7 @@ type KarpenterParameters struct {
 	NodeSelector *metav1.LabelSelector `json:"nodeSelector,omitempty"`
 
 	// AwaitCompletion configures whether to wait for node pools to drain.
-	AwaitCompletion AwaitCompletion `json:"awaitCompletion"`
+	AwaitCompletion AwaitCompletion `json:"awaitCompletion" schema:"optional"`
 }
 
 // GKEParameters defines the expected parameters for the GKE executor.
@@ -232,7 +243,7 @@ type WorkloadScalerParameters struct {
 	WorkloadSelector *metav1.LabelSelector `json:"workloadSelector,omitempty"`
 
 	// AwaitCompletion controls whether to wait for replica counts to match desired state.
-	AwaitCompletion AwaitCompletion `json:"awaitCompletion"`
+	AwaitCompletion AwaitCompletion `json:"awaitCompletion" schema:"optional"`
 }
 
 // NamespaceSelector defines how to select namespaces.
@@ -249,11 +260,11 @@ type NoOpParameters struct {
 	// RandomDelaySeconds specifies the maximum duration in seconds for random sleep during operations.
 	// The actual delay will be randomly chosen between 0 and this value.
 	// Maximum allowed is 30 seconds. Defaults to 1 if not specified.
-	RandomDelaySeconds int `json:"randomDelaySeconds,omitempty"`
+	RandomDelaySeconds int `json:"randomDelaySeconds,omitempty" schema:"min=0,max=30"`
 
 	// FailureMode specifies when to simulate failures. Valid values: "none", "shutdown", "wakeup", "both".
 	// Defaults to "none".
-	FailureMode string `json:"failureMode,omitempty"`
+	FailureMode string `json:"failureMode,omitempty" schema:"enum=none|shutdown|wakeup|both"`
 
 	// FailureMessage allows customizing the error message for simulated failures.
 	// If empty, a default message will be used.
@@ -262,5 +273,5 @@ type NoOpParameters struct {
 	// Marker is an opaque test label echoed verbatim into restore state.
 	// It lets tests assert exact restore round-trips without matching on
 	// generated IDs. Maximum 64 characters. Optional.
-	Marker string `json:"marker,omitempty"`
+	Marker string `json:"marker,omitempty" schema:"maxLength=64"`
 }

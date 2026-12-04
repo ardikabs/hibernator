@@ -215,10 +215,12 @@ func (s *Server) buildStatusBoardItem(
 	}
 
 	activeExcSummaries, schedExcs := summarizeActivePlanExceptions(plan, exceptions, now)
-	cause, reason := derivePlanCauseAndReason(plan, activeExcSummaries)
+	controls := toV1PlanControls(plan, now)
+	controls.NextWakeUp = nextScheduledWakeUp(s.clock, plan, schedExcs)
+	cause, reason := derivePlanCauseAndReason(plan, controls.Suspended, activeExcSummaries)
 
 	var nextEvent *v1.NextScheduleEvent
-	if !plan.Spec.Suspend && len(plan.Spec.Schedule.OffHours) > 0 {
+	if !controls.Suspended && len(plan.Spec.Schedule.OffHours) > 0 {
 		if ev, err := scheduler.ComputeNextEvent(s.clock, plan.Spec.Schedule, schedExcs); err == nil && ev != nil {
 			evCause, evExcName := s.deriveEventCause(plan, ev.Time, schedExcs)
 			nextEvent = &v1.NextScheduleEvent{
@@ -258,6 +260,7 @@ func (s *Server) buildStatusBoardItem(
 		LastTransitionTime: toTimePtr(plan.Status.LastTransitionTime),
 		Labels:             maps.Clone(plan.Labels),
 		Ownership:          toV1Ownership(own),
+		Controls:           &controls,
 		Readiness:          toV1Readiness(rd),
 		ActiveExceptions:   activeExcSummaries,
 		NextEvent:          nextEvent,
@@ -398,11 +401,12 @@ func defaultExceptionState(st hibernatorv1alpha1.ExceptionState) hibernatorv1alp
 	return st
 }
 
-func derivePlanCauseAndReason(plan *hibernatorv1alpha1.HibernatePlan, active []v1.ActiveExceptionSummary) (string, string) {
+// suspended is the plan's effective suspension (spec.suspend or a future suspend-until).
+func derivePlanCauseAndReason(plan *hibernatorv1alpha1.HibernatePlan, suspended bool, active []v1.ActiveExceptionSummary) (string, string) {
 	if plan.Status.Phase == hibernatorv1alpha1.PhaseError && plan.Status.ErrorMessage != "" {
 		return plan.Status.ErrorMessage, "Error"
 	}
-	if plan.Spec.Suspend || plan.Status.Phase == hibernatorv1alpha1.PhaseSuspended {
+	if suspended || plan.Status.Phase == hibernatorv1alpha1.PhaseSuspended {
 		return "plan suspended", "Suspended"
 	}
 	if plan.Status.AppliedExceptionOverride != "" {

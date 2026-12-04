@@ -16,15 +16,21 @@ import (
 
 	hibernatorv1alpha1 "github.com/ardikabs/hibernator/api/v1alpha1"
 	statusmanager "github.com/ardikabs/hibernator/internal/provider/status"
+	"github.com/ardikabs/hibernator/internal/suspension"
 	"github.com/ardikabs/hibernator/internal/wellknown"
 	"github.com/go-logr/logr"
 )
 
-// suspendedState manages the Suspended phase:
-//   - If suspend-until annotation is present and deadline is future → schedule deadlineTimer.
-//   - If suspend-until has expired → patch Spec.Suspend=false + process resume.
-//   - If Spec.Suspend is still true (no deadline or deadline future) → stay suspended.
-//   - If Spec.Suspend is false → resume (cancel deadlineTimer + resume()).
+// suspendedState manages the Suspended phase. The plan is held while it is effectively
+// suspended (see internal/suspension): Spec.Suspend=true, or a suspend-until deadline
+// in the future.
+//   - suspend-until present and in the future → schedule deadlineTimer, stay suspended.
+//   - suspend-until expired → remove it (and clear Spec.Suspend if it was set), then resume.
+//     For annotation-only suspension Spec.Suspend is already false and the patch touches
+//     annotations only.
+//   - suspend-until unparseable → ignored, as suspensionGate does.
+//   - Spec.Suspend still true without an active deadline → stay suspended.
+//   - Otherwise → resume (cancel deadlineTimer + resume()).
 type suspendedState struct {
 	*state
 }
@@ -42,31 +48,26 @@ func (state *suspendedState) Handle(ctx context.Context) (StateResult, error) {
 		"hasSuspendUntil", plan.Annotations[wellknown.AnnotationSuspendUntil] != "")
 
 	// --- suspend-until deadline handling ---
-	if suspendUntilStr, ok := plan.Annotations[wellknown.AnnotationSuspendUntil]; ok {
-		deadline, err := time.Parse(time.RFC3339, suspendUntilStr)
-		if err != nil {
-			log.Error(err, "invalid suspend-until annotation format, ignoring", "got", suspendUntilStr)
-			return StateResult{}, err
-		} else {
-			now := state.Clock.Now()
-			if !now.After(deadline) {
-				// Deadline pending — schedule an internal timer.
-				remaining := deadline.Sub(now)
-				log.V(1).Info("suspend-until deadline pending, scheduling deadline timer",
-					"deadline", deadline.Format(time.RFC3339),
-					"remaining", remaining.Round(time.Second).String())
-				return StateResult{DeadlineAfter: remaining}, nil
-			}
+	deadline, present, err := suspension.Deadline(plan.Annotations)
+	switch {
+	case present && err != nil:
+		log.Error(err, "invalid suspend-until annotation format, ignoring",
+			"got", plan.Annotations[wellknown.AnnotationSuspendUntil])
+	case present:
+		now := state.Clock.Now()
+		if now.Before(deadline) {
+			// Deadline pending — schedule an internal timer.
+			remaining := deadline.Sub(now)
+			log.V(1).Info("suspend-until deadline pending, scheduling deadline timer",
+				"deadline", deadline.Format(time.RFC3339),
+				"remaining", remaining.Round(time.Second).String())
+			return StateResult{DeadlineAfter: remaining}, nil
+		}
 
-			// Deadline expired — patch Spec.Suspend=false.
-			log.Info("suspension deadline reached, revoking suspension", "deadline", deadline.Format(time.RFC3339))
-			orig := plan.DeepCopy()
-			plan.Spec.Suspend = false
-			delete(plan.Annotations, wellknown.AnnotationSuspendUntil)
-			if err := state.patchAndPreserveStatus(ctx, plan, client.MergeFrom(orig)); err != nil {
-				log.Error(err, "failed to auto-resume from suspension deadline")
-				return StateResult{}, err
-			}
+		log.Info("suspension deadline reached, revoking suspension", "deadline", deadline.Format(time.RFC3339))
+		if err := state.revokeDeadlineSuspension(ctx); err != nil {
+			log.Error(err, "failed to auto-resume from suspension deadline")
+			return StateResult{}, err
 		}
 	}
 
@@ -75,12 +76,13 @@ func (state *suspendedState) Handle(ctx context.Context) (StateResult, error) {
 		return StateResult{}, nil
 	}
 
-	// Spec.Suspend is false — resume (timer cancellation implicit via Requeue result).
+	// Not suspended any more — resume (timer cancellation implicit via Requeue result).
 	return state.resume(ctx, log)
 }
 
-// OnDeadline is called when the worker's deadlineTimer fires. It patches
-// Spec.Suspend=false and immediately processes the resume to avoid a full provider roundtrip.
+// OnDeadline is called when the worker's deadlineTimer fires. It revokes the suspension
+// and immediately processes the resume to avoid a full provider roundtrip. A timer armed
+// for a deadline that has since moved later re-arms instead of resuming early.
 func (state *suspendedState) OnDeadline(ctx context.Context) (StateResult, error) {
 	plan := state.plan()
 
@@ -88,14 +90,19 @@ func (state *suspendedState) OnDeadline(ctx context.Context) (StateResult, error
 		WithName("suspended").
 		WithValues("plan", state.Key.String())
 
+	if deadline, present, err := suspension.Deadline(plan.Annotations); present && err == nil {
+		if now := state.Clock.Now(); now.Before(deadline) {
+			log.V(1).Info("deadline timer fired before the current suspend-until, re-arming",
+				"deadline", deadline.Format(time.RFC3339))
+			return StateResult{DeadlineAfter: deadline.Sub(now)}, nil
+		}
+	}
+
 	log.Info("suspension deadline fired, revoking suspension")
 
-	orig := plan.DeepCopy()
-	plan.Spec.Suspend = false
-	delete(plan.Annotations, wellknown.AnnotationSuspendUntil)
-	if err := state.patchAndPreserveStatus(ctx, plan, client.MergeFrom(orig)); err != nil {
+	if err := state.revokeDeadlineSuspension(ctx); err != nil {
 		if !apierrors.IsNotFound(err) {
-			log.Error(err, "deadline: failed to patch Spec.Suspend=false")
+			log.Error(err, "deadline: failed to revoke suspension")
 		}
 		return StateResult{}, err
 	}
@@ -103,8 +110,21 @@ func (state *suspendedState) OnDeadline(ctx context.Context) (StateResult, error
 	return state.resume(ctx, log)
 }
 
+// revokeDeadlineSuspension removes the expired suspend-until annotation and, when the
+// plan was suspended through its spec, clears Spec.Suspend as well. The merge patch only
+// carries changed fields, so an annotation-only suspension never writes spec.
+func (state *suspendedState) revokeDeadlineSuspension(ctx context.Context) error {
+	plan := state.plan()
+	orig := plan.DeepCopy()
+	if plan.Spec.Suspend {
+		plan.Spec.Suspend = false
+	}
+	delete(plan.Annotations, wellknown.AnnotationSuspendUntil)
+	return state.patchAndPreserveStatus(ctx, plan, client.MergeFrom(orig))
+}
+
 // resume transitions the plan from Suspended back to the appropriate phase.
-// Called by suspendedState after Spec.Suspend is cleared.
+// Called by suspendedState once the plan is no longer effectively suspended.
 //
 // Priority order:
 //  1. Suspended-at-Error → resumeFromError() (operation-aware idle phase + idleState re-evaluates)

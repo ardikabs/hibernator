@@ -304,6 +304,8 @@ export interface PlanDagViewProps {
   plan: HibernatePlan;
   selectedExecutionId?: string;
   onSelectExecution?: (executionId: string, targetName?: string) => void;
+  /** Stop following the selected execution's logs; the "Viewing Live Logs" button calls it. */
+  onStopViewing?: () => void;
 }
 
 function OperationSummaryBlock({
@@ -356,7 +358,7 @@ function OperationSummaryBlock({
       </div>
 
       {summary.errorMessage ? (
-        <div className="banner banner--error" style={{ padding: "0.5rem 0.75rem" }}>
+        <div className="banner banner--error banner--compact">
           {summary.errorMessage}
         </div>
       ) : null}
@@ -366,22 +368,52 @@ function OperationSummaryBlock({
           <table className="data-table">
             <thead>
               <tr>
-                <th>Target</th>
+                <th>Execution</th>
                 <th>State</th>
                 <th>Attempts</th>
                 <th>Duration</th>
                 <th>Message</th>
-                <th>Logs</th>
               </tr>
             </thead>
             <tbody>
               {results.map((res) => {
                 const resDuration = formatExecutionDuration(res.startedAt, res.finishedAt);
                 const isSelected = Boolean(res.executionId && selectedExecutionId === res.executionId);
+                const canTail = Boolean(res.executionId && onSelectExecution && canLiveTail(res.executionId));
                 return (
-                  <tr key={`${label}:${res.target}:${res.executionId ?? "none"}`}>
+                  <tr
+                    key={`${label}:${res.target}:${res.executionId ?? "none"}`}
+                    aria-current={isSelected ? "true" : undefined}
+                  >
                     <td>
-                      <span className="mono">{res.target}</span>
+                      {/* The execution's name links to it, as plan names link to plans: here that
+                          is its live runner logs, below on this page. */}
+                      <div className="stack" style={{ gap: "0.15rem" }}>
+                        {canTail ? (
+                          <a
+                            href="#live-logs"
+                            className="mono"
+                            style={{ fontWeight: 600 }}
+                            data-execution-link={res.executionId}
+                            onClick={() => onSelectExecution!(res.executionId!, res.target)}
+                          >
+                            {res.target}
+                          </a>
+                        ) : (
+                          <span className="mono">{res.target}</span>
+                        )}
+                        {res.executionId ? (
+                          <span
+                            className="mono muted"
+                            style={{ fontSize: "0.74rem" }}
+                            data-live-logs-unavailable={canTail ? undefined : "true"}
+                            title={canTail ? undefined : "Runner logs stream live only while the target runs and are not kept afterwards."}
+                          >
+                            {res.executionId}
+                            {isSelected ? " (viewing logs)" : ""}
+                          </span>
+                        ) : null}
+                      </div>
                     </td>
                     <td>
                       <StatusBadge status={res.state} compact />
@@ -389,24 +421,6 @@ function OperationSummaryBlock({
                     <td className="tabular-nums">{res.attempts}</td>
                     <td className="tabular-nums">{resDuration ?? "Not recorded"}</td>
                     <td>{res.message || <span className="muted">None</span>}</td>
-                    <td>
-                      {res.executionId && onSelectExecution && canLiveTail(res.executionId) ? (
-                        <button
-                          type="button"
-                          className={`btn btn--sm${isSelected ? " btn--active" : ""}`}
-                          onClick={() => onSelectExecution(res.executionId!, res.target)}
-                        >
-                          {isSelected ? "Viewing Logs" : "Tail Logs"}
-                        </button>
-                      ) : res.executionId ? (
-                        <div className="stack" style={{ gap: "0.15rem" }} data-live-logs-unavailable="true">
-                          <span className="mono">{res.executionId}</span>
-                          <span className="field__hint">Live-only in P1, not kept</span>
-                        </div>
-                      ) : (
-                        <span className="muted">Unavailable</span>
-                      )}
-                    </td>
                   </tr>
                 );
               })}
@@ -422,6 +436,7 @@ export function PlanDagView({
   plan,
   selectedExecutionId,
   onSelectExecution,
+  onStopViewing,
 }: PlanDagViewProps) {
   const stages = buildExecutionStages(plan);
   const strategy = plan.spec.execution.strategy;
@@ -569,7 +584,11 @@ export function PlanDagView({
                         <button
                           type="button"
                           className={`btn btn--sm${isSelected ? " btn--active" : ""}`}
-                          onClick={() => onSelectExecution!(logId, target.name)}
+                          aria-pressed={isSelected}
+                          title={isSelected ? "Click to stop viewing these logs" : undefined}
+                          onClick={() =>
+                            isSelected && onStopViewing ? onStopViewing() : onSelectExecution!(logId, target.name)
+                          }
                         >
                           {isSelected ? "Viewing Live Logs" : "Tail Runner Logs"}
                         </button>

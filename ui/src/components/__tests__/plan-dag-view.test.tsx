@@ -180,6 +180,23 @@ describe("PlanDagView log controls", () => {
     expect(html).toContain("Tail Runner Logs");
   });
 
+  it("marks the button pressed while viewing, so clicking it again reads as stopping", () => {
+    const plan = makePlan("Hibernating", [
+      makeExecution({ state: "Running", executionId: "nightly-db-1764496800" }),
+    ]);
+    const html = renderToStaticMarkup(
+      React.createElement(PlanDagView, {
+        plan,
+        onSelectExecution,
+        onStopViewing: () => undefined,
+        selectedExecutionId: "nightly-db-1764496800",
+      }),
+    );
+    expect(html).toContain("Viewing Live Logs");
+    expect(html).toContain('aria-pressed="true"');
+    expect(html).toContain('title="Click to stop viewing these logs"');
+  });
+
   it("shows the execution ID without a tail button once the execution finished", () => {
     const plan = makePlan("Hibernated", [
       makeExecution({ state: "Completed", executionId: "nightly-db-1764496800" }),
@@ -190,5 +207,28 @@ describe("PlanDagView log controls", () => {
     expect(html).toContain("nightly-db-1764496800");
     expect(html).toContain("nightly-db-1764400000");
     expect(html).toContain('data-live-logs-unavailable="true"');
+  });
+});
+
+describe("PlanDagView execution history", () => {
+  const onSelectExecution = () => undefined;
+
+  it("links the execution cell to its live logs instead of a separate button", () => {
+    const plan = makePlan(
+      "Hibernating",
+      [makeExecution({ state: "Running", executionId: "nightly-db-1764496800" })],
+      "nightly-db-1764496800",
+    );
+    const html = renderToStaticMarkup(React.createElement(PlanDagView, { plan, onSelectExecution }));
+    expect(html).toContain('href="#live-logs"');
+    expect(html).toContain('data-execution-link="nightly-db-1764496800"');
+    expect(html).not.toContain("Tail Logs");
+  });
+
+  it("shows a finished execution's ID as text, not a link", () => {
+    const plan = makePlan("Hibernated", []);
+    const html = renderToStaticMarkup(React.createElement(PlanDagView, { plan, onSelectExecution }));
+    expect(html).not.toContain('data-execution-link="nightly-db-1764400000"');
+    expect(html).toContain("nightly-db-1764400000");
   });
 });

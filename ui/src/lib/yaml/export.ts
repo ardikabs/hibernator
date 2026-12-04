@@ -1,4 +1,6 @@
 import type {
+  Connector,
+  CreateConnectorRequest,
   CreateExceptionRequest,
   CreatePlanRequest,
   HibernatePlan,
@@ -63,13 +65,21 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+// Empty objects that carry meaning, such as `serviceAccount: {}` (IRSA), which the
+// serializer would otherwise drop as an unset field.
+const meaningfulEmpty = new WeakSet<object>();
+
 function cleanEntries(obj: Record<string, unknown>): Array<[string, unknown]> {
   const result: Array<[string, unknown]> = [];
   for (const [key, val] of Object.entries(obj)) {
     if (val === undefined) {
       continue;
     }
-    if (isPlainObject(val) && Object.keys(val).every((k) => val[k] === undefined)) {
+    if (
+      isPlainObject(val) &&
+      !meaningfulEmpty.has(val) &&
+      Object.keys(val).every((k) => val[k] === undefined)
+    ) {
       continue;
     }
     result.push([key, val]);
@@ -233,18 +243,67 @@ export function exportScheduleExceptionYaml(
   return `${serializeYaml(manifest, 0)}\n`;
 }
 
-export function downloadYamlFile(filename: string, content: string): void {
+export function exportConnectorYaml(
+  connector: Connector | CreateConnectorRequest,
+): string {
+  if ("yaml" in connector && typeof connector.yaml === "string" && connector.yaml.trim().length > 0) {
+    return connector.yaml;
+  }
+
+  let spec: Record<string, unknown> | undefined;
+  if (connector.kind === "CloudProvider" && connector.spec.cloudProvider) {
+    const cp = connector.spec.cloudProvider;
+    spec = { type: cp.type };
+    if (cp.aws) {
+      const auth: Record<string, unknown> = {};
+      if (cp.aws.auth.serviceAccount !== undefined) {
+        const irsa = {};
+        meaningfulEmpty.add(irsa);
+        auth.serviceAccount = irsa;
+      }
+      auth.static = cp.aws.auth.static;
+      spec.aws = {
+        accountId: cp.aws.accountId,
+        region: cp.aws.region,
+        assumeRoleArn: cp.aws.assumeRoleArn,
+        auth,
+      };
+    }
+  } else if (connector.kind === "K8SCluster") {
+    spec = connector.spec.k8sCluster;
+  }
+
+  const manifest: Record<string, unknown> = {
+    apiVersion: API_VERSION,
+    kind: connector.kind,
+    metadata: buildCleanMetadata(connector.metadata),
+    spec: spec ?? {},
+  };
+
+  return `${serializeYaml(manifest, 0)}\n`;
+}
+
+function downloadBlob(filename: string, content: string, type: string): void {
   if (typeof window === "undefined" || typeof document === "undefined") {
     return;
   }
-  const safeName = filename.endsWith(".yaml") || filename.endsWith(".yml") ? filename : `${filename}.yaml`;
-  const blob = new Blob([content], { type: "application/yaml;charset=utf-8" });
+  const blob = new Blob([content], { type });
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
-  link.download = safeName;
+  link.download = filename;
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
   URL.revokeObjectURL(url);
+}
+
+export function downloadYamlFile(filename: string, content: string): void {
+  const safeName = filename.endsWith(".yaml") || filename.endsWith(".yml") ? filename : `${filename}.yaml`;
+  downloadBlob(safeName, content, "application/yaml;charset=utf-8");
+}
+
+export function downloadJsonFile(filename: string, content: string): void {
+  const safeName = filename.endsWith(".json") ? filename : `${filename}.json`;
+  downloadBlob(safeName, content, "application/json;charset=utf-8");
 }

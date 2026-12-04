@@ -3,8 +3,10 @@
 import Link from "next/link";
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { FilterBar, FilterField } from "@/components/filter-bar";
+import { FleetSetupState, type FleetSetupStep } from "@/components/fleet-setup-state";
 import { useFleetEvents } from "@/components/fleet-events-context";
 import { OwnershipBadge } from "@/components/ownership-badge";
+import { PlanActionsMenu } from "@/components/plan-actions-menu";
 import { SignInAgainButton } from "@/components/sign-out-button";
 import { StatusBadge } from "@/components/status-badge";
 import { TimezoneTimestamp, formatRelativeCountdown } from "@/components/timezone-timestamp";
@@ -27,6 +29,8 @@ import {
   type StatusBoardFilters,
   type StatusBoardGroupBy,
 } from "@/lib/views/status-board";
+import { statusBoardSetupStep } from "@/lib/views/connectors";
+import { planActionContextFromBoardItem } from "@/lib/views/plan-actions";
 
 export default function StatusBoardPage() {
   const { revision } = useFleetEvents();
@@ -37,6 +41,8 @@ export default function StatusBoardPage() {
   const [filters, setFilters] = useState<StatusBoardFilters>(DEFAULT_STATUS_BOARD_FILTERS);
   const [groupBy, setGroupBy] = useState<StatusBoardGroupBy>("none");
   const [expandedRows, setExpandedRows] = useState<Record<string, boolean>>({});
+  // The last plan action's outcome; the row itself refreshes when the fleet event arrives.
+  const [actionNotice, setActionNotice] = useState<string>("");
 
   const loadBoard = useCallback(async (isBackground = false) => {
     if (isBackground) {
@@ -87,6 +93,32 @@ export default function StatusBoardPage() {
   function updateFilter<K extends keyof StatusBoardFilters>(key: K, value: StatusBoardFilters[K]) {
     setFilters((prev) => ({ ...prev, [key]: value }));
   }
+
+  // With no plans to show, the empty state says what to set up next, which depends on
+  // whether a ready connector exists. Connector events re-run this through revision.
+  const boardEmpty = data !== null && items.length === 0;
+  const [setupStep, setSetupStep] = useState<FleetSetupStep>("unknown");
+  useEffect(() => {
+    if (!boardEmpty) {
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      try {
+        const result = await createBrowserApiClient().GET("/api/v1/connectors");
+        if (!cancelled) {
+          setSetupStep(result.data ? statusBoardSetupStep(result.data.items) : "unknown");
+        }
+      } catch {
+        if (!cancelled) {
+          setSetupStep("unknown");
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [boardEmpty, revision]);
 
   const summary = data?.summary;
   const transitioningCount = summary ? summary.hibernating + summary.wakingUp : 0;
@@ -318,6 +350,17 @@ export default function StatusBoardPage() {
         </div>
       ) : null}
 
+      {actionNotice ? (
+        <div className="banner banner--success" role="status">
+          <div className="row" style={{ justifyContent: "space-between" }}>
+            <span>{actionNotice}</span>
+            <button type="button" className="btn btn--sm" onClick={() => setActionNotice("")}>
+              Dismiss
+            </button>
+          </div>
+        </div>
+      ) : null}
+
       {loading && !data ? (
         <div className="state-box" role="status" aria-live="polite">
           <p className="state-box__title">Loading fleet status board</p>
@@ -327,19 +370,7 @@ export default function StatusBoardPage() {
         </div>
       ) : null}
 
-      {!loading && !error && items.length === 0 ? (
-        <div className="state-box">
-          <p className="state-box__title">No HibernatePlans found</p>
-          <p className="state-box__message">
-            No HibernatePlans are currently visible to your account. Create a plan or check namespace permissions.
-          </p>
-          <div className="actions" style={{ justifyContent: "center" }}>
-            <Link href="/plans/new" className="btn btn--primary">
-              Create HibernatePlan
-            </Link>
-          </div>
-        </div>
-      ) : null}
+      {!loading && !error && data && items.length === 0 ? <FleetSetupState step={setupStep} /> : null}
 
       {!loading && items.length > 0 && filteredItems.length === 0 ? (
         <div className="state-box">
@@ -379,6 +410,9 @@ export default function StatusBoardPage() {
                       <th>Exceptions</th>
                       <th>Next Event</th>
                       <th>Targets</th>
+                      <th>
+                        <span className="sr-only">Actions</span>
+                      </th>
                     </tr>
                   </thead>
                   <tbody>
@@ -388,6 +422,7 @@ export default function StatusBoardPage() {
                         item={item}
                         expanded={Boolean(expandedRows[`${item.namespace}/${item.name}`])}
                         onToggle={() => toggleRow(`${item.namespace}/${item.name}`)}
+                        onActionApplied={setActionNotice}
                       />
                     ))}
                   </tbody>
@@ -405,9 +440,10 @@ interface StatusBoardRowProps {
   item: StatusBoardItem;
   expanded: boolean;
   onToggle: () => void;
+  onActionApplied: (message: string) => void;
 }
 
-function StatusBoardRow({ item, expanded, onToggle }: StatusBoardRowProps) {
+function StatusBoardRow({ item, expanded, onToggle, onActionApplied }: StatusBoardRowProps) {
   const planHref = `/plans/${encodeURIComponent(item.namespace)}/${encodeURIComponent(item.name)}`;
   const team = getTeamLabel(item);
   const env = getEnvLabel(item);
@@ -440,9 +476,20 @@ function StatusBoardRow({ item, expanded, onToggle }: StatusBoardRowProps) {
             <div className="row">
               <StatusBadge status={item.phase} />
               {item.availableNow ? <span className="tag">Available</span> : null}
-              {item.suspend ? <span className="tag tag--warn">Suspended</span> : null}
+              {item.controls?.suspended ?? item.suspend ? (
+                <span className="tag tag--warn">Suspended</span>
+              ) : null}
+              {item.controls?.override ? (
+                <span className="tag tag--warn">Override: {item.controls.override.target}</span>
+              ) : null}
             </div>
             <div style={{ fontSize: "0.82rem" }}>{item.cause}</div>
+            {item.controls?.suspended && item.controls.suspendUntil ? (
+              <div className="muted" style={{ fontSize: "0.78rem" }}>
+                Until <TimezoneTimestamp iso={item.controls.suspendUntil} planTimezone={item.timezone} inline />
+                {item.controls.suspendReason ? `: ${item.controls.suspendReason}` : ""}
+              </div>
+            ) : null}
             {item.reason ? (
               <div className="muted" style={{ fontSize: "0.78rem" }}>
                 {item.reason}
@@ -517,11 +564,21 @@ function StatusBoardRow({ item, expanded, onToggle }: StatusBoardRowProps) {
               : `${item.targets.length} target${item.targets.length === 1 ? "" : "s"}`}
           </button>
         </td>
+
+        <td>
+          <PlanActionsMenu
+            namespace={item.namespace}
+            name={item.name}
+            planTimezone={item.timezone}
+            context={planActionContextFromBoardItem(item)}
+            onApplied={(result) => onActionApplied(result.message)}
+          />
+        </td>
       </tr>
 
       {expanded ? (
         <tr>
-          <td colSpan={6} style={{ background: "var(--bg-subtle)" }}>
+          <td colSpan={7} style={{ background: "var(--bg-subtle)" }}>
             {item.targets.length === 0 ? (
               <span className="muted">No targets configured for this plan.</span>
             ) : (

@@ -17,8 +17,9 @@ import (
 
 // privilegedControlAnnotations drive controller actions (phase overrides,
 // retries, reverts, restarts, suspension deadlines). They are written through
-// kubectl-hibernator, never through a generic CRUD payload, so a UI user cannot
-// trigger an operation that Casbin only grants as a plain edit.
+// kubectl-hibernator or the plan action endpoint (RunPlanAction, authorized per
+// action), never through a generic CRUD payload, so a UI user cannot trigger an
+// operation that Casbin only grants as a plain edit.
 var privilegedControlAnnotations = map[string]struct{}{
 	wellknown.AnnotationOverrideAction:      {},
 	wellknown.AnnotationOverridePhaseTarget: {},

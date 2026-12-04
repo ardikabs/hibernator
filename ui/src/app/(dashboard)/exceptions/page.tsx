@@ -1,10 +1,13 @@
 "use client";
 
+import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog";
+import { describeExceptionDeletion } from "@/lib/views/delete-confirmation";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { FilterBar, FilterField } from "@/components/filter-bar";
 import { useFleetEvents } from "@/components/fleet-events-context";
 import { OwnershipBadge } from "@/components/ownership-badge";
+import { useCurrentUser } from "@/components/plan-actions-menu";
 import { StatusBadge } from "@/components/status-badge";
 import { TimezoneTimestamp } from "@/components/timezone-timestamp";
 import { createBrowserApiClient } from "@/lib/api/client";
@@ -40,6 +43,11 @@ export default function ExceptionsOverviewPage() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<ParsedApiError | null>(null);
   const [filters, setFilters] = useState<ExceptionFilters>(DEFAULT_EXCEPTION_FILTERS);
+  const [notice, setNotice] = useState<{ kind: "success" | "error"; message: string } | null>(null);
+  const me = useCurrentUser();
+  const canDelete = Boolean(
+    me?.permissions.rules.some((r) => r.resource === "exceptions" && r.actions.includes("delete")),
+  );
 
   const loadExceptions = useCallback(async (isBackground = false) => {
     if (isBackground) {
@@ -323,6 +331,20 @@ export default function ExceptionsOverviewPage() {
         </div>
       ) : null}
 
+      {notice ? (
+        <div
+          className={`banner ${notice.kind === "success" ? "banner--success" : "banner--error"}`}
+          role={notice.kind === "success" ? "status" : "alert"}
+        >
+          <div className="row" style={{ justifyContent: "space-between" }}>
+            <span>{notice.message}</span>
+            <button type="button" className="btn btn--sm" onClick={() => setNotice(null)}>
+              Dismiss
+            </button>
+          </div>
+        </div>
+      ) : null}
+
       {loading && !loaded ? (
         <div className="state-box" role="status" aria-live="polite">
           <p className="state-box__title">Loading schedule exceptions</p>
@@ -376,7 +398,7 @@ export default function ExceptionsOverviewPage() {
                 <th>State</th>
                 <th>Validity Window</th>
                 <th>Ownership</th>
-                <th>Actions</th>
+                <th>Action</th>
               </tr>
             </thead>
             <tbody>
@@ -392,7 +414,9 @@ export default function ExceptionsOverviewPage() {
                     <td>
                       <div className="stack" style={{ gap: "0.25rem" }}>
                         <div className="row">
-                          <strong>{exc.metadata.name}</strong>
+                          <Link href={editHref} style={{ fontWeight: 600 }}>
+                            {exc.metadata.name}
+                          </Link>
                           <span className="tag">{exc.metadata.namespace}</span>
                         </div>
                         <div className="row">
@@ -452,9 +476,19 @@ export default function ExceptionsOverviewPage() {
                     </td>
 
                     <td>
-                      <Link href={editHref} className="btn btn--sm">
-                        {exc.ownership.editable ? "Edit" : "Inspect"}
-                      </Link>
+                      {canDelete ? (
+                        <DeleteExceptionButton
+                          exception={exc}
+                          onDone={(result) => {
+                            setNotice(result);
+                            if (result.kind === "success") {
+                              void loadExceptions(true);
+                            }
+                          }}
+                        />
+                      ) : (
+                        <span className="muted">None</span>
+                      )}
                     </td>
                   </tr>
                 );
@@ -464,5 +498,57 @@ export default function ExceptionsOverviewPage() {
         </div>
       ) : null}
     </div>
+  );
+}
+
+/** Delete for one exception: the button opens a dialog that asks for the exception's name. */
+function DeleteExceptionButton({
+  exception,
+  onDone,
+}: {
+  exception: ScheduleException;
+  onDone: (result: { kind: "success" | "error"; message: string }) => void;
+}) {
+  const [confirming, setConfirming] = useState(false);
+  const { namespace, name } = exception.metadata;
+  const editable = exception.ownership.editable;
+
+  async function remove(): Promise<ParsedApiError | null> {
+    try {
+      const { error, response } = await createBrowserApiClient().DELETE("/api/v1/exceptions/{namespace}/{name}", {
+        params: { path: { namespace, name } },
+      });
+      return error || !response.ok ? parseApiError(error, response.status) : null;
+    } catch {
+      return { status: 500, code: "network_error", message: "Couldn't reach the server to delete the exception." };
+    }
+  }
+
+  return (
+    <>
+      <button
+        type="button"
+        className="btn btn--sm"
+        disabled={!editable}
+        title={editable ? `Delete ${name}` : exception.ownership.reason}
+        onClick={() => setConfirming(true)}
+      >
+        Delete<span className="sr-only"> {name}</span>
+      </button>
+      {confirming ? (
+        <ConfirmDeleteDialog
+          noun="exception"
+          namespace={namespace}
+          name={name}
+          consequences={describeExceptionDeletion(exception)}
+          onConfirm={remove}
+          onCancel={() => setConfirming(false)}
+          onDeleted={() => {
+            setConfirming(false);
+            onDone({ kind: "success", message: `Exception ${namespace}/${name} deleted.` });
+          }}
+        />
+      ) : null}
+    </>
   );
 }
