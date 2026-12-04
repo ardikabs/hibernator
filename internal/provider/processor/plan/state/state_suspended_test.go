@@ -192,7 +192,7 @@ func TestSuspendedState_Handle_SuspendUntilExpired_PatchesPlanAndResumes(t *test
 // suspendedState.OnDeadline()
 // ---------------------------------------------------------------------------
 
-func TestSuspendedState_OnDeadline_PatchesPlanAndResumes(t *testing.T) {
+func TestSuspendedState_OnDeadline_PatchesPlanWithoutResuming(t *testing.T) {
 	plan := basePlanForState("p", hibernatorv1alpha1.PhaseSuspended)
 	plan.Spec.Suspend = true
 	plan.Annotations = map[string]string{
@@ -207,10 +207,12 @@ func TestSuspendedState_OnDeadline_PatchesPlanAndResumes(t *testing.T) {
 	err := c.Update(context.Background(), plan) // ensure object exists in fake store
 	require.NoError(t, err)
 
-	_, err = h.OnDeadline(context.Background())
+	result, err := h.OnDeadline(context.Background())
 	require.NoError(t, err)
+	assert.False(t, result.Requeue)
 
 	assert.False(t, plan.Spec.Suspend, "Spec.Suspend should be cleared by OnDeadline")
+	assert.Equal(t, hibernatorv1alpha1.PhaseSuspended, plan.Status.Phase, "resume is left to the fresh reconcile")
 }
 
 // ---------------------------------------------------------------------------

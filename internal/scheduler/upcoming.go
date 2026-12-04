@@ -115,7 +115,7 @@ func ComputeUpcomingEvents(clk clock.Clock, baseWindows []OffHourWindow, timezon
 		clk = clock.RealClock{}
 	}
 
-	loc, err := time.LoadLocation(timezone)
+	loc, err := loadLocation(timezone)
 	if err != nil {
 		return nil, fmt.Errorf("invalid timezone %s: %w", timezone, err)
 	}
@@ -263,7 +263,7 @@ func ComputeTimeline(from, to time.Time, baseWindows []OffHourWindow, timezone s
 		return nil, fmt.Errorf("timeline end %s must be after start %s", to, from)
 	}
 
-	loc, err := time.LoadLocation(timezone)
+	loc, err := loadLocation(timezone)
 	if err != nil {
 		return nil, fmt.Errorf("invalid timezone %s: %w", timezone, err)
 	}
@@ -440,7 +440,7 @@ const causeLookback = time.Second
 // 13:00-14:00, the 14:00 Hibernate is blamed on the extend that keeps the plan
 // hibernated, not on the suspend whose window just closed.
 func DescribeEventCause(at time.Time, baseWindows []OffHourWindow, timezone string, exceptions []*Exception) (cause, exceptionName string, err error) {
-	loc, err := time.LoadLocation(timezone)
+	loc, err := loadLocation(timezone)
 	if err != nil {
 		return "", "", fmt.Errorf("invalid timezone %s: %w", timezone, err)
 	}

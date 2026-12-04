@@ -133,7 +133,7 @@ type EvaluationResult struct {
 // phase transitions at window boundaries for minimal windows (e.g., 23:59-00:00).
 func (e *ScheduleEvaluator) eval(window ScheduleWindow) (*EvaluationResult, error) {
 	now := e.Clock.Now()
-	loc, err := time.LoadLocation(window.Timezone)
+	loc, err := loadLocation(window.Timezone)
 	if err != nil {
 		return nil, fmt.Errorf("invalid timezone %s: %w", window.Timezone, err)
 	}
@@ -477,7 +477,7 @@ func (e *ScheduleEvaluator) applyExtend(baseResult *EvaluationResult, exceptionW
 // to the upstream evaluation pipeline.
 func (e *ScheduleEvaluator) applySuspend(baseResult *EvaluationResult, exception *Exception, timezone string) (*EvaluationResult, error) {
 	now := e.Clock.Now()
-	loc, err := time.LoadLocation(timezone)
+	loc, err := loadLocation(timezone)
 	if err != nil {
 		return nil, fmt.Errorf("invalid timezone %s: %w", timezone, err)
 	}

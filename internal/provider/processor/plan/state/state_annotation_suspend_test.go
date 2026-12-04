@@ -18,6 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	hibernatorv1alpha1 "github.com/ardikabs/hibernator/api/v1alpha1"
+	"github.com/ardikabs/hibernator/internal/message"
 	"github.com/ardikabs/hibernator/internal/wellknown"
 )
 
@@ -86,7 +87,7 @@ func TestSuspendedState_AnnotationOnly_DeadlineExpired_RemovesAnnotationsWithout
 	assertAnnotationResume(t, c, plan, patches)
 }
 
-func TestSuspendedState_AnnotationOnly_OnDeadline_RemovesAnnotationsWithoutTouchingSpec(t *testing.T) {
+func TestSuspendedState_AnnotationOnly_OnDeadline_RevokesWithoutTouchingSpecOrResuming(t *testing.T) {
 	clk := clocktesting.NewFakeClock(time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC))
 	plan := annotationSuspendedPlan(clk.Now().Format(time.RFC3339))
 	var patches []string
@@ -97,8 +98,21 @@ func TestSuspendedState_AnnotationOnly_OnDeadline_RemovesAnnotationsWithoutTouch
 	result, err := (&suspendedState{state: st}).OnDeadline(context.Background())
 	require.NoError(t, err)
 
-	assert.True(t, result.Requeue)
-	assertAnnotationResume(t, c, plan, patches)
+	// The resume is left to the reconcile the revocation triggers, which carries a fresh
+	// schedule evaluation, so nothing is requeued on the stale cached PlanCtx here.
+	assert.False(t, result.Requeue)
+	assert.Zero(t, planStatuses(st).Len(), "no phase change until the fresh reconcile resumes")
+	require.NotEmpty(t, patches)
+	for _, p := range patches {
+		assert.NotContains(t, p, `"spec"`, "annotation-only revocation must not patch spec")
+	}
+	var live hibernatorv1alpha1.HibernatePlan
+	require.NoError(t, c.Get(context.Background(), client.ObjectKeyFromObject(plan), &live))
+	assert.False(t, live.Spec.Suspend)
+	assert.NotContains(t, live.Annotations, wellknown.AnnotationSuspendUntil)
+	// resume() reads these to route, then cleans them up.
+	assert.Contains(t, live.Annotations, wellknown.AnnotationSuspendedAtPhase)
+	assert.Contains(t, live.Annotations, wellknown.AnnotationSuspendReason)
 }
 
 func TestSuspendedState_OnDeadline_DeadlineMovedLater_KeepsSuspension(t *testing.T) {
@@ -195,4 +209,85 @@ func assertAnnotationResume(t *testing.T, c client.Client, plan *hibernatorv1alp
 	assert.NotContains(t, live.Annotations, wellknown.AnnotationSuspendUntil)
 	assert.NotContains(t, live.Annotations, wellknown.AnnotationSuspendReason)
 	assert.NotContains(t, live.Annotations, wellknown.AnnotationSuspendedAtPhase)
+}
+
+// A deadline timer fires on the worker's cached PlanCtx, whose schedule result predates the
+// deadline. The cached result must never drive the resume: OnDeadline revokes only, and the
+// fresh reconcile it triggers resumes on a current evaluation.
+
+func TestSuspendedState_OnDeadline_StaleSchedule_DoesNotResumeIntoHibernating(t *testing.T) {
+	// Revert during the hibernation window: suspend-until is the window end, and the cached
+	// result still says ShouldHibernate=true.
+	clk := clocktesting.NewFakeClock(time.Date(2026, 2, 10, 6, 1, 10, 0, time.UTC))
+	plan := annotationSuspendedPlan(clk.Now().Format(time.RFC3339))
+	var patches []string
+	c := newPatchRecordingClient(&patches, plan)
+	st := newHandlerState(plan, c)
+	st.Clock = clk
+	st.PlanCtx.Schedule = &message.ScheduleEvaluation{ShouldHibernate: true} // stale
+
+	result, err := (&suspendedState{state: st}).OnDeadline(context.Background())
+	require.NoError(t, err)
+	assert.False(t, result.Requeue, "requeue would hand the stale result to idleState")
+	assert.Equal(t, hibernatorv1alpha1.PhaseSuspended, plan.Status.Phase)
+
+	// The reconcile triggered by the revocation delivers a fresh evaluation.
+	st.PlanCtx.Schedule = &message.ScheduleEvaluation{ShouldHibernate: false}
+	result, err = (&suspendedState{state: st}).Handle(context.Background())
+	require.NoError(t, err)
+
+	assert.True(t, result.Requeue)
+	assert.Equal(t, hibernatorv1alpha1.PhaseActive, plan.Status.Phase)
+	assert.NotContains(t, plan.Annotations, wellknown.AnnotationSuspendedAtPhase)
+	assert.NotContains(t, plan.Annotations, wellknown.AnnotationSuspendReason)
+}
+
+func TestSuspendedState_OnDeadline_StaleSchedule_DoesNotRouteMidExecutionResume(t *testing.T) {
+	// Suspended mid-shutdown. The stale result says still off-hours, which would resume the
+	// in-flight shutdown; the fresh one says on-hours, so the shutdown is abandoned.
+	clk := clocktesting.NewFakeClock(time.Date(2026, 2, 10, 6, 1, 10, 0, time.UTC))
+	plan := annotationSuspendedPlan(clk.Now().Format(time.RFC3339))
+	plan.Annotations[wellknown.AnnotationSuspendedAtPhase] = string(hibernatorv1alpha1.PhaseHibernating)
+	var patches []string
+	c := newPatchRecordingClient(&patches, plan)
+	st := newHandlerState(plan, c)
+	st.Clock = clk
+	st.PlanCtx.Schedule = &message.ScheduleEvaluation{ShouldHibernate: true} // stale
+
+	result, err := (&suspendedState{state: st}).OnDeadline(context.Background())
+	require.NoError(t, err)
+	assert.False(t, result.Requeue)
+	assert.Equal(t, hibernatorv1alpha1.PhaseSuspended, plan.Status.Phase, "stale result must not route the resume")
+
+	st.PlanCtx.Schedule = &message.ScheduleEvaluation{ShouldHibernate: false}
+	_, err = (&suspendedState{state: st}).Handle(context.Background())
+	require.NoError(t, err)
+
+	assert.Equal(t, hibernatorv1alpha1.PhaseActive, plan.Status.Phase)
+}
+
+func TestSuspendedState_OnDeadline_StaleSchedule_DoesNotForceWakeUp(t *testing.T) {
+	// Suspended while Hibernated with restore data. A stale ShouldHibernate=false would force
+	// a wake-up; the fresh result says still off-hours, so the plan must not wake.
+	clk := clocktesting.NewFakeClock(time.Date(2026, 2, 9, 22, 0, 0, 0, time.UTC))
+	plan := annotationSuspendedPlan(clk.Now().Format(time.RFC3339))
+	plan.Annotations[wellknown.AnnotationSuspendedAtPhase] = string(hibernatorv1alpha1.PhaseHibernated)
+	var patches []string
+	c := newPatchRecordingClient(&patches, plan)
+	st := newHandlerState(plan, c)
+	st.Clock = clk
+	st.PlanCtx.HasRestoreData = true
+	st.PlanCtx.Schedule = &message.ScheduleEvaluation{ShouldHibernate: false} // stale
+
+	result, err := (&suspendedState{state: st}).OnDeadline(context.Background())
+	require.NoError(t, err)
+	assert.False(t, result.Requeue)
+	assert.Equal(t, hibernatorv1alpha1.PhaseSuspended, plan.Status.Phase)
+
+	st.PlanCtx.Schedule = &message.ScheduleEvaluation{ShouldHibernate: true}
+	_, err = (&suspendedState{state: st}).Handle(context.Background())
+	require.NoError(t, err)
+
+	assert.NotEqual(t, hibernatorv1alpha1.PhaseHibernated, plan.Status.Phase, "no forced wake-up path taken")
+	assert.NotEqual(t, hibernatorv1alpha1.PhaseWakingUp, plan.Status.Phase)
 }

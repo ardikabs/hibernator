@@ -27,7 +27,8 @@ import (
 //   - suspend-until present and in the future → schedule deadlineTimer, stay suspended.
 //   - suspend-until expired → remove it (and clear Spec.Suspend if it was set), then resume.
 //     For annotation-only suspension Spec.Suspend is already false and the patch touches
-//     annotations only.
+//     annotations only. When the deadline timer fires, OnDeadline does the removal and
+//     Handle does the resume.
 //   - suspend-until unparseable → ignored, as suspensionGate does.
 //   - Spec.Suspend still true without an active deadline → stay suspended.
 //   - Otherwise → resume (cancel deadlineTimer + resume()).
@@ -80,9 +81,10 @@ func (state *suspendedState) Handle(ctx context.Context) (StateResult, error) {
 	return state.resume(ctx, log)
 }
 
-// OnDeadline is called when the worker's deadlineTimer fires. It revokes the suspension
-// and immediately processes the resume to avoid a full provider roundtrip. A timer armed
-// for a deadline that has since moved later re-arms instead of resuming early.
+// OnDeadline is called when the worker's deadlineTimer fires. It only revokes the
+// suspension (removes suspend-until, clears Spec.Suspend if set); Handle performs the
+// resume on the reconcile that the revocation triggers. A timer armed for a deadline that
+// has since moved later re-arms instead of revoking.
 func (state *suspendedState) OnDeadline(ctx context.Context) (StateResult, error) {
 	plan := state.plan()
 
@@ -107,7 +109,9 @@ func (state *suspendedState) OnDeadline(ctx context.Context) (StateResult, error
 		return StateResult{}, err
 	}
 
-	return state.resume(ctx, log)
+	// Revoke only. The resume happens in Handle: the revocation patch triggers a reconcile,
+	// and Handle sees the plan is no longer suspended and calls resume().
+	return StateResult{}, nil
 }
 
 // revokeDeadlineSuspension removes the expired suspend-until annotation and, when the
