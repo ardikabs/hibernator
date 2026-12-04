@@ -191,10 +191,18 @@ var _ = Describe("Revert operation E2E", func() {
 		databaseWakeupJob := testutil.EventuallyJobCreated(ctx, k8sClient, testNamespace, plan.Name, hibernatorv1alpha1.OperationWakeUp, "database")
 		testutil.SimulateJobSuccess(ctx, k8sClient, databaseWakeupJob, fakeClock.Now())
 
-		By("Verifying plan settles in Suspended with revert reason and annotation consumed")
+		By("Verifying plan settles in Suspended until the window ends, with revert reason and annotation consumed")
 		testutil.EventuallyPhase(ctx, k8sClient, plan, hibernatorv1alpha1.PhaseSuspended)
 		testutil.EventuallyAnnotationRemoved(ctx, k8sClient, plan, wellknown.AnnotationRevert)
-		Expect(plan.Spec.Suspend).To(BeTrue())
+		// The suspension is annotation-only (suspend-until = next wake-up), so spec stays untouched.
+		Expect(plan.Spec.Suspend).To(BeFalse())
+		// The deadline is the schedule's next wake-up, which is not exactly 06:00 (the
+		// controller applies a small offset), so assert it lands in the upcoming wake-up window.
+		Expect(plan.Annotations).To(HaveKey(wellknown.AnnotationSuspendUntil))
+		suspendUntil, err := time.Parse(time.RFC3339, plan.Annotations[wellknown.AnnotationSuspendUntil])
+		Expect(err).NotTo(HaveOccurred())
+		Expect(suspendUntil).To(BeTemporally(">", fakeClock.Now()))
+		Expect(suspendUntil).To(BeTemporally("~", time.Date(2026, 2, 10, 6, 0, 0, 0, time.UTC), 5*time.Minute))
 		Expect(plan.Annotations[wellknown.AnnotationSuspendReason]).To(Equal("revert"))
 	})
 
