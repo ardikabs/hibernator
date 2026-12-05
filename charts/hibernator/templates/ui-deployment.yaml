@@ -68,11 +68,21 @@ spec:
               value: /var/run/secrets/hibernator/api/token
             - name: BFF_SESSION_TTL_SECONDS
               value: {{ .Values.ui.session.ttlSeconds | quote }}
+            {{- if or .Values.ui.session.create .Values.ui.session.existingSecret }}
             - name: BFF_SESSION_SECRET
               valueFrom:
                 secretKeyRef:
                   name: {{ .Values.ui.session.existingSecret | default (printf "%s-session" (include "hibernator.ui.fullname" .)) }}
                   key: {{ .Values.ui.session.secretKey }}
+            {{- else }}
+            {{- $provided := false }}
+            {{- range .Values.ui.extraEnv }}
+            {{- if eq .name "BFF_SESSION_SECRET" }}{{ $provided = true }}{{ end }}
+            {{- end }}
+            {{- if not $provided }}
+            {{- fail "ui.session.create is false and ui.session.existingSecret is empty: provide BFF_SESSION_SECRET through ui.extraEnv" }}
+            {{- end }}
+            {{- end }}
             {{- if .Values.ui.oauth.github.baseUrl }}
             - name: GITHUB_BASE_URL
               value: {{ .Values.ui.oauth.github.baseUrl | quote }}

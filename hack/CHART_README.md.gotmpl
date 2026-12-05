@@ -72,6 +72,22 @@ There is no key to create or rotate between the UI and the API. The UI pod runs 
 
 The UI signs its session cookie with a key of its own that nothing else uses (`ui.session`). The chart generates it on first install and keeps it across upgrades by reading it back from the cluster. `helm template` and Argo CD cannot read the cluster, so a new key would be generated on every render and sign everyone out: there, set `ui.session.existingSecret` to a Secret holding a key named `session-secret` (at least 32 characters).
 
+To manage the key outside the chart entirely, set `ui.session.create=false` and leave `existingSecret` empty. The chart then creates no Secret and sets no `BFF_SESSION_SECRET`, so you supply it through `ui.extraEnv`, for example:
+
+```yaml
+ui:
+  session:
+    create: false
+  extraEnv:
+    - name: BFF_SESSION_SECRET
+      valueFrom:
+        secretKeyRef:
+          name: my-ui-session
+          key: session-secret
+```
+
+The chart fails to render if `BFF_SESSION_SECRET` is missing from `ui.extraEnv` in that mode.
+
 See the [Web UI guide](https://ardikabs.github.io/hibernator/user-guides/web-ui/) for sign-in, access control and troubleshooting.
 
 Access is governed by the Casbin policy in `apiServer.rbacPolicy.policyCSV`. Bind roles in `g` lines using the subjects `hibernator-ui` puts in the session token:

@@ -94,7 +94,7 @@ The BFF reads these environment variables. In the Helm chart they come from `ui.
 | Variable | Purpose | Default |
 |----------|---------|---------|
 | `HIBERNATOR_API_URL` | Upstream `hibernator-api` URL, server-side only | `http://localhost:8090` |
-| `BFF_PUBLIC_URL` | Browser-facing address, used for the OAuth callback URL | derived from request headers |
+| `BFF_PUBLIC_URL` | Browser-facing origin, used for the OAuth callback URL. Must have no path; see [Hosting Constraint](#hosting-constraint). | derived from request headers |
 | `BFF_API_TOKEN_FILE` | File holding the ServiceAccount token (audience `hibernator-api`). Re-read as it nears expiry. | `/var/run/secrets/hibernator/api/token` |
 | `BFF_SESSION_SECRET` | Key that signs the session cookie, at least 32 characters. Used by the BFF alone. | none, required |
 | `BFF_SESSION_TTL_SECONDS` | Lifetime of the session cookie | `900` |
@@ -107,6 +107,14 @@ The BFF reads these environment variables. In the Helm chart they come from `ui.
 | `BFF_DEV_LOGIN_USERS` | Users offered by development sign-in | none |
 
 A provider is offered on the sign-in page only when its client ID and secret are set.
+
+### Hosting Constraint
+
+The UI must be served from the root of its own host, such as `https://hibernator.example.com/`. Serving it under a path prefix such as `https://example.com/hibernator/` is not supported, with or without a reverse proxy that rewrites the prefix.
+
+The build has no `basePath`, so the HTML refers to `/_next/...` assets from the site root, and the browser code calls `/api/...` and redirects to root paths. A proxy that strips the prefix leaves those requests going to the wrong place. Next.js fixes `basePath` when the app is built, so the published image can't take a prefix at deploy time.
+
+Give the UI a subdomain and set `BFF_PUBLIC_URL` (`ui.publicUrl` in the chart) to its origin. The OAuth callback is `<origin>/api/auth/callback/<provider>`.
 
 ## Development Sign-In
 

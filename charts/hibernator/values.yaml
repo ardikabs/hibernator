@@ -128,7 +128,7 @@ webhook:
     certDir: /tmp/k8s-webhook-server/serving-certs
 
     # webhook.certs.caBundle -- Optional: Manually provided CA bundle (base64 encoded).
-    caBundle: ""  # Optional: Manually provided CA bundle (base64 encoded)
+    caBundle: "" # Optional: Manually provided CA bundle (base64 encoded)
 
   # webhook.certGen -- Configuration for automatic certificate generation when certManager.enabled is false.
   # This includes settings for using a Job-based approach, certificate duration, and the image used for generation.
@@ -140,7 +140,7 @@ webhook:
 
     # webhook.certGen.duration -- A duration in second used for the helm to generate certificate when webhook.certGen.useJob is false.
     # Defaults to 87600 hours (10 years) for Helm-generated certs, but can be adjusted as needed.
-    duration: 87600  # Certificate duration in hours (10 years for Helm-generated certs)
+    duration: 87600 # Certificate duration in hours (10 years for Helm-generated certs)
 
     # webhook.certGen.useJob -- Set to true to use Job-based generation (doesn't work with helm template/Kustomize)
     useJob: true
@@ -229,9 +229,14 @@ labels: {}
 # annotations -- Additional annotations to apply to all resources
 annotations: {}
 
+# extraEnv -- Additional environment variables for the controller container. hibernator-api runs in this container, so this covers both. Use it to take a value from a Secret, for example `VALKEY_ADDR` with `valueFrom.secretKeyRef` when the address carries credentials (`valkey://user:password@host:6379`); leave `valkey.addr` empty in that case, because the `--valkey-addr` flag it sets takes precedence over the variable and would put the credentials in the pod spec.
+extraEnv: []
+
 # valkey -- Optional Valkey configuration shared between the controller (streaming pub/sub fan-out) and hibernator-api (caching and SSE pub/sub).
 valkey:
-  # valkey.addr -- Valkey server address in host:port format (e.g., "valkey.hibernator-system.svc:6379"). Leave empty to disable Valkey integration.
+  # valkey.addr -- Valkey server address in host:port format (e.g., "valkey.hibernator-system.svc:6379"), or a `valkey://user:password@host:port` URL.
+  # Sets the `--valkey-addr` flag. Leave empty to disable Valkey integration, unless `VALKEY_ADDR` is set on the controller container (for example through `extraEnv` from a Secret),
+  # which enables it just the same; the flag takes precedence when both are set.
   # Required with apiServer.enabled and more than one controller replica (replicaCount > 1 or autoscaling): every replica serves the API, so the
   # cache and SSE fan-out must be shared, and runner logs reach only the replica that received them; without it each replica
   # only sees its own in-memory state.
@@ -349,7 +354,7 @@ ui:
     # ui.service.port -- Kubernetes Service port for hibernator-ui.
     port: 3000
 
-  # ui.publicUrl -- External public base URL of the Web UI (used to construct OAuth2 callback URLs behind proxies, e.g., "https://hibernator.example.com").
+  # ui.publicUrl -- External origin of the Web UI (used to construct OAuth2 callback URLs behind proxies, e.g., "https://hibernator.example.com"). The UI must be served from the root of its own host; a path prefix such as "https://example.com/hibernator" is not supported.
   publicUrl: ""
 
   # ui.apiUrl -- Upstream hibernator-api URL (server-side only). Defaults to the in-cluster apiserver Service URL when empty.
@@ -374,6 +379,8 @@ ui:
     # ui.session.existingSecret -- Name of an existing Secret holding the cookie signing key (at least 32 characters). When empty the chart creates `<ui fullname>-session` with a random key and keeps it across upgrades by reading it back from the cluster.
     # `helm template` and Argo CD cannot read the cluster, so they would generate a new key on every render and sign everyone out: set this there.
     existingSecret: ""
+    # ui.session.create -- Create the session Secret with a random key. Set to false, with `existingSecret` empty, to have the chart create no Secret and set no `BFF_SESSION_SECRET`; you must then provide `BFF_SESSION_SECRET` (at least 32 characters) through `ui.extraEnv`, for example with `valueFrom.secretKeyRef`. The chart fails to render if you do not. Ignored when `existingSecret` is set.
+    create: true
     # ui.session.secretKey -- Key within the session Secret holding the signing key.
     secretKey: "session-secret"
     # ui.session.ttlSeconds -- Lifetime of the session cookie in seconds.

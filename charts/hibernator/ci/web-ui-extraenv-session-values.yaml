@@ -1,0 +1,21 @@
+# Web UI with the session key supplied through ui.extraEnv: the chart creates no session Secret and
+# sets no BFF_SESSION_SECRET of its own. Used by `ct lint`.
+valkey:
+  addr: valkey.hibernator-system.svc:6379
+
+apiServer:
+  enabled: true
+
+ui:
+  enabled: true
+  publicUrl: https://hibernator.example.com
+  session:
+    create: false
+  extraEnv:
+    - name: BFF_SESSION_SECRET
+      valueFrom:
+        secretKeyRef:
+          name: hibernator-ui-session
+          key: session-secret
+  oauth:
+    existingSecret: hibernator-oauth
