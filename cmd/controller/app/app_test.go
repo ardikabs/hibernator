@@ -1,13 +1,34 @@
 package app
 
 import (
+	"context"
+	"flag"
+	"io"
+	"net"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/runtime"
+	k8sfake "k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
+	"k8s.io/utils/clock"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/cache/informertest"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	fakeclient "sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/healthz"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
+	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
+	"github.com/ardikabs/hibernator/internal/api/auth"
+	"github.com/ardikabs/hibernator/internal/api/server"
 	"github.com/ardikabs/hibernator/internal/jobresources"
+	"github.com/ardikabs/hibernator/internal/streaming/pubsub"
 )
 
 func TestLoadJobResources_InvalidFallsBackAndLogs(t *testing.T) {
@@ -40,3 +61,405 @@ func (s *captureErrorSink) Error(err error, msg string, _ ...interface{}) {
 }
 func (s *captureErrorSink) WithValues(...interface{}) logr.LogSink { return s }
 func (s *captureErrorSink) WithName(string) logr.LogSink           { return s }
+
+func TestInitStreamingPublisher_EmptyAddrReturnsNoop(t *testing.T) {
+	sink := &captureErrorSink{}
+	pub := initStreamingPublisher("", nil, logr.New(sink))
+
+	assert.IsType(t, pubsub.NoopPublisher{}, pub)
+	assert.Empty(t, sink.errors)
+	assert.NoError(t, pub.Close())
+}
+
+func TestInitStreamingPublisher_InvalidAddrFallsBackToNoop(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	closedAddr := ln.Addr().String()
+	require.NoError(t, ln.Close())
+
+	tests := []struct {
+		name string
+		addr string
+	}{
+		{name: "invalid URL scheme", addr: "http://127.0.0.1:6379"},
+		{name: "unreachable loopback address", addr: closedAddr},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sink := &captureErrorSink{}
+			pub := initStreamingPublisher(tt.addr, nil, logr.New(sink))
+
+			assert.IsType(t, pubsub.NoopPublisher{}, pub)
+			require.Len(t, sink.errors, 1)
+			assert.Contains(t, sink.messages[0], "failed to initialize Valkey streaming publisher")
+			assert.NoError(t, pub.Close())
+		})
+	}
+}
+
+func TestInitStreamingPublisher_BridgesToInProcessBus(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	closedAddr := ln.Addr().String()
+	require.NoError(t, ln.Close())
+
+	for _, tt := range []struct {
+		name string
+		addr string
+	}{
+		{name: "valkey unset", addr: ""},
+		{name: "valkey unreachable", addr: closedAddr},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			bus := server.NewMemoryStreamBus()
+			t.Cleanup(func() { _ = bus.Close() })
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			sub, err := bus.SubscribeExecutionLogs(ctx, "team-a", "nightly", "exec-1")
+			require.NoError(t, err)
+
+			pub := initStreamingPublisher(tt.addr, bus, logr.Discard())
+			defer func() { assert.NoError(t, pub.Close()) }()
+			assert.NotEqual(t, pubsub.NoopPublisher{}, pub)
+
+			pub.Publish(ctx, pubsub.ChannelForExecution("team-a", "nightly", "exec-1"), pubsub.Event{
+				Type: pubsub.EventTypeLog, Namespace: "team-a", PlanName: "nightly", ExecutionID: "exec-1", Message: "hello",
+			})
+			select {
+			case ev := <-sub:
+				assert.Equal(t, "exec-1", ev.ExecutionId)
+			case <-time.After(time.Second):
+				t.Fatal("runner event did not reach the in-process API stream bus")
+			}
+		})
+	}
+
+	// The API fell back to memory, so its subscribers listen in-process; a
+	// Valkey publisher, even a healthy one, would never reach them.
+	t.Run("in-memory API bus wins over a configured valkey", func(t *testing.T) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = ln.Close() })
+		var dials atomic.Int32
+		go func() {
+			for {
+				conn, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				dials.Add(1)
+				_ = conn.Close()
+			}
+		}()
+
+		bus := server.NewMemoryStreamBus()
+		t.Cleanup(func() { _ = bus.Close() })
+		sink := &captureErrorSink{}
+
+		pub := initStreamingPublisher(ln.Addr().String(), bus, logr.New(sink))
+		defer func() { assert.NoError(t, pub.Close()) }()
+
+		assert.NotEqual(t, pubsub.NoopPublisher{}, pub)
+		_, isValkey := pub.(*pubsub.ValkeyPublisher)
+		assert.False(t, isValkey, "expected the in-process bridge, got a Valkey publisher")
+		assert.Zero(t, dials.Load(), "controller must not dial valkey when the API bus is in-memory")
+		assert.Empty(t, sink.errors)
+	})
+
+	t.Run("valkey-backed API bus is not bridged", func(t *testing.T) {
+		pub := initStreamingPublisher("", fakeStreamBus{}, logr.Discard())
+		assert.IsType(t, pubsub.NoopPublisher{}, pub)
+	})
+}
+
+// fakeStreamBus stands in for a Valkey-backed bus, which the controller must
+// reach through its own Valkey publisher rather than an in-process bridge.
+type fakeStreamBus struct{ server.StreamBus }
+
+// apiSpyManager provides just enough of a manager for setupAPIServer: a fake
+// client for the RBAC read and handlers, fake informers for the watchers, and
+// a record of every runnable handed to Add.
+type apiSpyManager struct {
+	ctrl.Manager
+	client    client.Client
+	informers *informertest.FakeInformers
+	added     []manager.Runnable
+	readyz    map[string]healthz.Checker
+}
+
+func newAPISpyManager() *apiSpyManager {
+	return &apiSpyManager{
+		client:    fakeclient.NewClientBuilder().WithScheme(scheme).Build(),
+		informers: &informertest.FakeInformers{Scheme: scheme},
+		readyz:    map[string]healthz.Checker{},
+	}
+}
+
+func (m *apiSpyManager) AddReadyzCheck(name string, check healthz.Checker) error {
+	m.readyz[name] = check
+	return nil
+}
+
+func (m *apiSpyManager) GetConfig() *rest.Config      { return &rest.Config{} }
+func (m *apiSpyManager) GetScheme() *runtime.Scheme   { return scheme }
+func (m *apiSpyManager) GetClient() client.Client     { return m.client }
+func (m *apiSpyManager) GetAPIReader() client.Reader  { return m.client }
+func (m *apiSpyManager) GetCache() cache.Cache        { return m.informers }
+func (m *apiSpyManager) Add(r manager.Runnable) error { m.added = append(m.added, r); return nil }
+
+func TestSetupAPIServer(t *testing.T) {
+	clk := clock.RealClock{}
+
+	t.Run("registers the API server on every replica", func(t *testing.T) {
+		restore := stubTokenReviewer(t)
+		defer restore()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		mgr := newAPISpyManager()
+		bus, cleanup, err := setupAPIServer(ctx, mgr, Options{
+			EnableAPIServer:       true,
+			APITrustedSANamespace: "hibernator-system",
+			APITrustedSAName:      "hibernator-ui",
+			APIBindAddress:        "127.0.0.1:0",
+		}, clk, logr.Discard())
+		require.NoError(t, err)
+		defer cleanup()
+
+		require.Len(t, mgr.added, 1)
+		apiSrv, ok := mgr.added[0].(*server.Server)
+		require.True(t, ok, "the API server must be added directly, not wrapped; got %T", mgr.added[0])
+		assert.False(t, apiSrv.NeedLeaderElection())
+
+		// Readiness is gated on the API listener, not on /api/v1/healthz.
+		check, ok := mgr.readyz["api-server"]
+		require.True(t, ok, "api-server readyz check must be registered")
+		assert.Error(t, check(nil), "pod must not be ready before the API listener binds")
+		srvCtx, stopSrv := context.WithCancel(ctx)
+		startErr := make(chan error, 1)
+		go func() { startErr <- apiSrv.Start(srvCtx) }()
+		require.Eventually(t, func() bool { return check(nil) == nil }, 2*time.Second, 5*time.Millisecond)
+		stopSrv()
+		require.NoError(t, <-startErr)
+		assert.Error(t, check(nil), "readiness must drop once the listener closes")
+
+		// Without Valkey the runner publisher must feed the API's bus in-process,
+		// or live logs never reach SSE subscribers.
+		require.IsType(t, &server.MemoryStreamBus{}, bus)
+		sub, err := bus.SubscribeExecutionLogs(ctx, "team-a", "nightly", "exec-1")
+		require.NoError(t, err)
+
+		pub := initStreamingPublisher("", bus, logr.Discard())
+		defer func() { assert.NoError(t, pub.Close()) }()
+		pub.Publish(ctx, pubsub.ChannelForExecution("team-a", "nightly", "exec-1"), pubsub.Event{
+			Type: pubsub.EventTypeLog, Namespace: "team-a", PlanName: "nightly", ExecutionID: "exec-1", Message: "hello",
+		})
+		select {
+		case ev := <-sub:
+			assert.Equal(t, "exec-1", ev.ExecutionId)
+		case <-time.After(time.Second):
+			t.Fatal("runner event did not reach the in-process API stream bus")
+		}
+	})
+
+	t.Run("a misconfigured trusted ServiceAccount refuses to start before registering anything", func(t *testing.T) {
+		restore := stubTokenReviewer(t)
+		defer restore()
+
+		base := Options{EnableAPIServer: true, APIBindAddress: "127.0.0.1:0"}
+		for name, tc := range map[string]struct {
+			mutate func(*Options)
+			want   string
+		}{
+			"no trusted SA":           {func(o *Options) {}, "trusted"},
+			"trusted SA no name":      {func(o *Options) { o.APITrustedSANamespace = "ns" }, "trusted"},
+			"trusted SA no namespace": {func(o *Options) { o.APITrustedSAName = "hibernator-ui" }, "trusted"},
+			"invalid SA name": {func(o *Options) {
+				o.APITrustedSANamespace = "ns"
+				o.APITrustedSAName = "Bad Name"
+			}, "not a valid"},
+		} {
+			opts := base
+			tc.mutate(&opts)
+			mgr := newAPISpyManager()
+			_, _, err := setupAPIServer(context.Background(), mgr, opts, clk, logr.Discard())
+			require.Error(t, err, name)
+			assert.Contains(t, err.Error(), tc.want, name)
+			assert.Empty(t, mgr.added, name)
+		}
+	})
+}
+
+// stubTokenReviewer replaces the in-cluster TokenReview client with a fake clientset.
+func stubTokenReviewer(t *testing.T) func() {
+	t.Helper()
+	orig := newTokenReviewer
+	newTokenReviewer = func(ctrl.Manager) (auth.TokenReviewer, error) {
+		return k8sfake.NewClientset().AuthenticationV1().TokenReviews(), nil
+	}
+	return func() { newTokenReviewer = orig }
+}
+
+type webhookSpyManager struct {
+	ctrl.Manager
+	webhookServerCalls int
+}
+
+func (m *webhookSpyManager) GetScheme() *runtime.Scheme { return scheme }
+func (m *webhookSpyManager) GetClient() client.Client   { return nil }
+func (m *webhookSpyManager) GetWebhookServer() webhook.Server {
+	m.webhookServerCalls++
+	return webhook.NewServer(webhook.Options{})
+}
+
+func TestSetupValidationWebhooksHonorsEnableFlag(t *testing.T) {
+	disabled := &webhookSpyManager{}
+	require.NoError(t, setupValidationWebhooks(disabled, false))
+	// GetWebhookServer lazily adds a TLS server to the manager, so it must not even be touched.
+	assert.Zero(t, disabled.webhookServerCalls)
+
+	enabled := &webhookSpyManager{}
+	require.NoError(t, setupValidationWebhooks(enabled, true))
+	assert.Equal(t, 1, enabled.webhookServerCalls)
+}
+
+func TestRegisterFlagsDefaultsAndEnv(t *testing.T) {
+	t.Run("flag defaults", func(t *testing.T) {
+		fs := flag.NewFlagSet("test-defaults", flag.ContinueOnError)
+		var opts Options
+		var showVersion bool
+		registerFlags(fs, &opts, &showVersion)
+		require.NoError(t, fs.Parse(nil))
+
+		assert.False(t, opts.EnableAPIServer)
+		assert.Equal(t, ":8090", opts.APIBindAddress)
+		assert.Equal(t, "hibernator-api", opts.APIAuthAudience)
+		assert.Empty(t, opts.APITrustedSANamespace)
+		assert.Empty(t, opts.APITrustedSAName)
+		assert.True(t, opts.EnableWebhook)
+		assert.Equal(t, defaultRBACConfigMapNamespace, opts.RBACConfigMapNamespace)
+		assert.Equal(t, defaultRBACConfigMapName, opts.RBACConfigMapName)
+	})
+
+	t.Run("env overrides", func(t *testing.T) {
+		t.Setenv("ENABLE_API_SERVER", "true")
+		t.Setenv("API_BIND_ADDRESS", ":9090")
+		t.Setenv("RBAC_CONFIGMAP_NAMESPACE", "custom-ns")
+		t.Setenv("RBAC_CONFIGMAP_NAME", "custom-rbac")
+		t.Setenv("API_AUTH_AUDIENCE", "custom-aud")
+		t.Setenv("API_TRUSTED_SA_NAMESPACE", "ui-ns")
+		t.Setenv("API_TRUSTED_SA_NAME", "ui-sa")
+
+		fs := flag.NewFlagSet("test-env", flag.ContinueOnError)
+		var opts Options
+		var showVersion bool
+		registerFlags(fs, &opts, &showVersion)
+		require.NoError(t, fs.Parse(nil))
+
+		assert.True(t, opts.EnableAPIServer)
+		assert.Equal(t, ":9090", opts.APIBindAddress)
+		assert.Equal(t, "custom-ns", opts.RBACConfigMapNamespace)
+		assert.Equal(t, "custom-rbac", opts.RBACConfigMapName)
+		assert.Equal(t, "custom-aud", opts.APIAuthAudience)
+		assert.Equal(t, "ui-ns", opts.APITrustedSANamespace)
+		assert.Equal(t, "ui-sa", opts.APITrustedSAName)
+	})
+
+	t.Run("removed JWT flags are rejected", func(t *testing.T) {
+		for _, flagName := range []string{"api-auth-mode", "api-jwt-secret", "api-jwt-public-key-file", "api-jwt-issuer", "api-jwt-audience", "api-revocation-fail-closed"} {
+			fs := flag.NewFlagSet("test-removed", flag.ContinueOnError)
+			fs.SetOutput(io.Discard)
+			var opts Options
+			var showVersion bool
+			registerFlags(fs, &opts, &showVersion)
+			assert.Error(t, fs.Parse([]string{"--" + flagName + "=x"}), flagName)
+		}
+	})
+
+	t.Run("enable-api-server flag overrides env", func(t *testing.T) {
+		t.Setenv("ENABLE_API_SERVER", "true")
+
+		fs := flag.NewFlagSet("test-api-flag", flag.ContinueOnError)
+		var opts Options
+		var showVersion bool
+		registerFlags(fs, &opts, &showVersion)
+		require.NoError(t, fs.Parse([]string{"--enable-api-server=false"}))
+
+		assert.False(t, opts.EnableAPIServer)
+	})
+}
+
+func TestBuildManagerOptions(t *testing.T) {
+	baseOpts := Options{
+		MetricsAddr:             ":8080",
+		ProbeAddr:               ":8081",
+		EnableLeaderElection:    true,
+		LeaderElectionNamespace: "hibernator-system",
+		WebhookCertDir:          "/tmp/certs",
+		EnableWebhook:           true,
+	}
+
+	mgrOpts := buildManagerOptions(baseOpts)
+	assert.True(t, mgrOpts.LeaderElection)
+	assert.Equal(t, "hibernator.ardikabs.com", mgrOpts.LeaderElectionID)
+	assert.Equal(t, "hibernator-system", mgrOpts.LeaderElectionNamespace)
+	assert.NotNil(t, mgrOpts.WebhookServer)
+	assert.Equal(t, ":8080", mgrOpts.Metrics.BindAddress)
+	assert.Equal(t, ":8081", mgrOpts.HealthProbeBindAddress)
+
+	noWebhookOpts := baseOpts
+	noWebhookOpts.EnableWebhook = false
+	noWebhookMgrOpts := buildManagerOptions(noWebhookOpts)
+	assert.Nil(t, noWebhookMgrOpts.WebhookServer)
+	assert.True(t, noWebhookMgrOpts.LeaderElection)
+
+	t.Run("sync period without per-object cache scoping", func(t *testing.T) {
+		withSync := baseOpts
+		withSync.SyncPeriod = 5 * time.Minute
+		mgrOpts := buildManagerOptions(withSync)
+		require.NotNil(t, mgrOpts.Cache.SyncPeriod)
+		assert.Equal(t, 5*time.Minute, *mgrOpts.Cache.SyncPeriod)
+		// The plan reconciler Owns ConfigMaps, so a scoped ConfigMap cache could
+		// hide an unlabeled restore ConfigMap and turn Get into a failing Create.
+		assert.Empty(t, mgrOpts.Cache.ByObject)
+	})
+}
+
+func TestInitAPIBackends_GracefulFallbackWhenValkeyUnreachable(t *testing.T) {
+	t.Run("empty addr falls back cleanly without error", func(t *testing.T) {
+		sink := &captureErrorSink{}
+		backends, cleanup := initAPIBackends("", logr.New(sink))
+		defer cleanup()
+
+		assert.IsType(t, server.NoopViewCache{}, backends.cache)
+		assert.IsType(t, &server.MemoryStreamBus{}, backends.bus)
+		assert.Empty(t, sink.errors)
+	})
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	closedAddr := ln.Addr().String()
+	require.NoError(t, ln.Close())
+
+	for _, tt := range []struct {
+		name string
+		addr string
+	}{
+		{name: "invalid URL scheme", addr: "http://127.0.0.1:6379"},
+		{name: "unreachable loopback address", addr: closedAddr},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			sink := &captureErrorSink{}
+			backends, cleanup := initAPIBackends(tt.addr, logr.New(sink))
+			defer cleanup()
+
+			assert.IsType(t, server.NoopViewCache{}, backends.cache)
+			assert.IsType(t, &server.MemoryStreamBus{}, backends.bus)
+			require.Len(t, sink.errors, 1)
+			assert.Contains(t, sink.messages[0], "failed to initialize Valkey API backends")
+		})
+	}
+}

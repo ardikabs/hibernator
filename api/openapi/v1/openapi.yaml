@@ -1,0 +1,3147 @@
+openapi: 3.0.3
+info:
+  title: Hibernator API
+  version: 1.0.0
+  description: |
+    Versioned REST + SSE API for the Hibernator operator (`hibernator-api`),
+    consumed by the Next.js BFF (`hibernator-ui`).
+
+    Authentication: the bearer token is a Kubernetes ServiceAccount token issued for
+    the audience `hibernator-api`, validated with a TokenReview. When the token belongs to
+    the configured trusted UI ServiceAccount, the end user is read from the
+    `X-Hibernator-User` (required), `X-Hibernator-Email` and `X-Hibernator-Groups`
+    (comma-separated) request headers. Any other ServiceAccount authenticates as itself,
+    with subject `sa:<namespace>/<name>` and group `sa-ns:<namespace>`, and these headers
+    are ignored. The headers never reach the handlers.
+  license:
+    name: Apache-2.0
+    url: https://www.apache.org/licenses/LICENSE-2.0
+
+servers:
+  - url: /
+    description: Hibernator API Server
+
+tags:
+  - name: Health
+    description: API Server and dependency readiness checks
+  - name: Auth
+    description: Authenticated principal introspection
+  - name: Visibility
+    description: Fleet-wide status board, timeline projections, and upcoming schedule events
+  - name: Plans
+    description: HibernatePlan read and D10-guarded CRUD operations
+  - name: Exceptions
+    description: ScheduleException read and D10-guarded CRUD operations
+  - name: Connectors
+    description: CloudProvider and K8SCluster connector health and capabilities
+  - name: Executors
+    description: Executor types, their parameter schemas, and parameter validation
+  - name: Streams
+    description: Server-Sent Events (SSE) streams for fleet updates and live runner logs
+
+security:
+  - bearerAuth: []
+
+paths:
+  /api/v1/healthz:
+    get:
+      tags: [Health]
+      summary: Check API server and Valkey readiness
+      operationId: GetHealthz
+      security: []
+      responses:
+        "200":
+          description: Service health status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/me:
+    get:
+      tags: [Auth]
+      summary: Get current authenticated principal and permissions summary
+      operationId: GetCurrentUser
+      responses:
+        "200":
+          description: Authenticated user principal and Casbin permission summary
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CurrentUserResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/status-board:
+    get:
+      tags: [Visibility]
+      summary: Get fleet-wide environment status board
+      operationId: GetStatusBoard
+      parameters:
+        - name: namespace
+          in: query
+          required: false
+          description: Filter plans by Kubernetes namespace.
+          schema:
+            type: string
+        - name: phase
+          in: query
+          required: false
+          description: Filter plans by current phase.
+          schema:
+            $ref: "#/components/schemas/PlanPhase"
+        - name: availableNow
+          in: query
+          required: false
+          description: When true, return only plans whose environments are currently available (Active).
+          schema:
+            type: boolean
+        - name: team
+          in: query
+          required: false
+          description: >-
+            Filter plans by team. The team is the value of the first non-empty label
+            among hibernator.ardikabs.com/team and team.
+          schema:
+            type: string
+        - name: env
+          in: query
+          required: false
+          description: >-
+            Filter plans by environment. The environment is the value of the first
+            non-empty label among hibernator.ardikabs.com/env, env and environment.
+          schema:
+            type: string
+        - name: connector
+          in: query
+          required: false
+          description: Filter plans referencing the given connector name.
+          schema:
+            type: string
+        - name: executor
+          in: query
+          required: false
+          description: Filter plans containing at least one target using the given executor type.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Fleet status board items and summary counts
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusBoardResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/timeline:
+    get:
+      tags: [Visibility]
+      summary: Get projected fleet schedule timeline segments
+      operationId: GetTimeline
+      parameters:
+        - name: from
+          in: query
+          required: false
+          description: Inclusive timeline window start (RFC3339). Defaults to current server time if omitted.
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          required: false
+          description: Exclusive timeline window end (RFC3339). Defaults to 7 days after `from` if omitted.
+          schema:
+            type: string
+            format: date-time
+        - name: namespace
+          in: query
+          required: false
+          description: Filter timeline rows by Kubernetes namespace.
+          schema:
+            type: string
+        - name: plan
+          in: query
+          required: false
+          description: Filter timeline rows to a specific plan name.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Per-plan schedule timeline segments
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TimelineResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/events/upcoming:
+    get:
+      tags: [Visibility]
+      summary: Get chronological feed of upcoming hibernate and wakeup events
+      operationId: GetUpcomingEvents
+      parameters:
+        - name: namespace
+          in: query
+          required: false
+          description: Filter upcoming events by plan namespace.
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          description: Maximum number of upcoming events to return.
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+            maximum: 500
+      responses:
+        "200":
+          description: Chronological list of upcoming schedule events
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UpcomingEventsResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/plans:
+    get:
+      tags: [Plans]
+      summary: List HibernatePlans
+      operationId: ListPlans
+      parameters:
+        - name: namespace
+          in: query
+          required: false
+          description: Filter plans by Kubernetes namespace.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: List of HibernatePlans visible to the caller
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlanListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    post:
+      tags: [Plans]
+      summary: Create a HibernatePlan managed by hibernator
+      operationId: CreatePlan
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreatePlanRequest"
+      responses:
+        "201":
+          description: Created HibernatePlan
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HibernatePlan"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/plans/{namespace}/{name}:
+    get:
+      tags: [Plans]
+      summary: Get HibernatePlan detail, readiness, and ownership
+      operationId: GetPlan
+      parameters:
+        - name: namespace
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: HibernatePlan details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HibernatePlan"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    put:
+      tags: [Plans]
+      summary: Update an editable HibernatePlan (D10 GitOps-guarded)
+      operationId: UpdatePlan
+      parameters:
+        - name: namespace
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdatePlanRequest"
+      responses:
+        "200":
+          description: Updated HibernatePlan
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HibernatePlan"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    delete:
+      tags: [Plans]
+      summary: Delete an editable HibernatePlan (D10 GitOps-guarded)
+      operationId: DeletePlan
+      parameters:
+        - name: namespace
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: HibernatePlan deleted
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/plans/{namespace}/{name}/restore:
+    get:
+      tags: [Plans]
+      summary: Get the restore data saved for a HibernatePlan
+      description: |
+        Read-only view of the plan's restore point: per target, the resource state the
+        executor saved at hibernation and uses at wakeup. Mirrors `kubectl hibernator restore
+        list` and `restore inspect`. Authorized as Casbin resource `restore`, action `get`,
+        object `<namespace>/<name>`. A plan that has never hibernated returns an empty
+        `targets` list.
+      operationId: GetPlanRestore
+      parameters:
+        - name: namespace
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Restore data for the plan
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlanRestoreResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/plans/{namespace}/{name}/restore/changes:
+    post:
+      tags: [Plans]
+      summary: Edit the restore data saved for a HibernatePlan
+      description: |
+        Applies one edit to a target's restore data, the same edits the `kubectl hibernator
+        restore` commands make. The write is guarded by `resourceVersion`, the value the last
+        read returned: if the restore ConfigMap changed since, the call returns 409
+        `restore_changed` and writes nothing. While the plan is hibernating or waking, the
+        call returns 409 `plan_busy`.
+
+        | op | needs | effect |
+        |---|---|---|
+        | `exclude` | `resourceIds` | withholds the resources from wakeup |
+        | `include` | `resourceIds` | lets the resources be restored again |
+        | `keepOnly` | `resourceIds` | includes these and excludes every other resource of the target, like `restore prune` |
+        | `editState` | `resourceIds` (one), `state` | replaces the saved state of the resource |
+        | `remove` | `resourceIds` | deletes the resources from the restore data |
+        | `import` | `entry` | replaces the target's whole entry, like `restore import` |
+
+        Authorized as Casbin resource `restore`, action `update`, object `<namespace>/<name>`.
+      operationId: ChangePlanRestore
+      parameters:
+        - name: namespace
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RestoreChangeRequest"
+      responses:
+        "200":
+          description: Edit applied; the restore data as read after the write
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlanRestoreResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/plans/{namespace}/{name}/restore/export:
+    get:
+      tags: [Plans]
+      summary: Export one target's restore data
+      description: |
+        Returns the target's restore entry as a JSON document, the same content as
+        `kubectl hibernator restore export`, so it can be imported again. Authorized as Casbin
+        resource `restore`, action `get`, object `<namespace>/<name>`.
+      operationId: ExportPlanRestoreTarget
+      parameters:
+        - name: namespace
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: target
+          in: query
+          required: true
+          description: Target whose restore entry to export.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The target's restore entry
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/plans/{namespace}/{name}/actions/{action}:
+    post:
+      tags: [Plans]
+      summary: Run a manual action on a HibernatePlan (annotation-only, allowed on GitOps-managed plans)
+      description: |
+        Runs one of the kubectl-hibernator manual actions by patching only
+        `metadata.annotations`, never spec, so it is allowed on GitOps-managed plans: the
+        control annotations are not part of the Git manifest and a GitOps tool does not
+        revert them.
+
+        | action | annotations written | precondition |
+        |---|---|---|
+        | `suspend` | `suspend-until` (required: `until` or `durationSeconds`), `suspend-reason` | not suspended through `spec.suspend` |
+        | `resume` | removes `suspend-until`, `suspend-reason` | suspended through the annotation; a plan suspended through `spec.suspend=true` returns 409 `suspended_in_spec` |
+        | `override` | `override-action=true`, `override-phase-target` (`target`), optional `override-until`, optional `fresh` | phase Active or Hibernated |
+        | `cancel-override` | removes `override-action`, `override-phase-target`, `override-until` | an override is active |
+        | `restart` | `restart=true`, optional `fresh=true` | phase Active or Hibernated with a recorded `currentOperation` |
+        | `retry` | `retry-now=true` | phase Error |
+        | `revert` | `revert=true` | phase Error |
+
+        A failed precondition returns 409 `action_not_applicable`. A request the admission
+        webhook rejects (for example two control annotations at once) returns 400
+        `validation_failed`.
+
+        Authorized as Casbin resource `plans` with the action name as the Casbin action
+        (`cancel-override` is authorized as `override`), object `<namespace>/<name>`.
+      operationId: RunPlanAction
+      parameters:
+        - name: namespace
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: action
+          in: path
+          required: true
+          schema:
+            $ref: "#/components/schemas/PlanAction"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PlanActionRequest"
+      responses:
+        "200":
+          description: Action applied; the controller acts on it at its next reconcile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlanActionResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/exceptions:
+    get:
+      tags: [Exceptions]
+      summary: List ScheduleExceptions
+      operationId: ListExceptions
+      parameters:
+        - name: namespace
+          in: query
+          required: false
+          description: Filter exceptions by Kubernetes namespace.
+          schema:
+            type: string
+        - name: plan
+          in: query
+          required: false
+          description: Filter exceptions targeting a specific HibernatePlan name.
+          schema:
+            type: string
+        - name: state
+          in: query
+          required: false
+          description: Filter exceptions by lifecycle state.
+          schema:
+            $ref: "#/components/schemas/ExceptionState"
+        - name: type
+          in: query
+          required: false
+          description: Filter exceptions by exception type.
+          schema:
+            $ref: "#/components/schemas/ExceptionType"
+      responses:
+        "200":
+          description: List of ScheduleExceptions visible to the caller
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExceptionListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    post:
+      tags: [Exceptions]
+      summary: Create a ScheduleException managed by hibernator
+      operationId: CreateException
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateExceptionRequest"
+      responses:
+        "201":
+          description: Created ScheduleException
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ScheduleException"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/exceptions/{namespace}/{name}:
+    get:
+      tags: [Exceptions]
+      summary: Get ScheduleException detail and ownership
+      operationId: GetException
+      parameters:
+        - name: namespace
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: ScheduleException details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ScheduleException"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    put:
+      tags: [Exceptions]
+      summary: Update an editable ScheduleException (D10 GitOps-guarded)
+      operationId: UpdateException
+      parameters:
+        - name: namespace
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateExceptionRequest"
+      responses:
+        "200":
+          description: Updated ScheduleException
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ScheduleException"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    delete:
+      tags: [Exceptions]
+      summary: Delete an editable ScheduleException (D10 GitOps-guarded)
+      operationId: DeleteException
+      parameters:
+        - name: namespace
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: ScheduleException deleted
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/connectors:
+    get:
+      tags: [Connectors]
+      summary: List CloudProvider and K8SCluster connectors and readiness
+      operationId: ListConnectors
+      parameters:
+        - name: namespace
+          in: query
+          required: false
+          description: Filter connectors by Kubernetes namespace.
+          schema:
+            type: string
+        - name: kind
+          in: query
+          required: false
+          description: Filter connectors by kind (`CloudProvider` or `K8SCluster`).
+          schema:
+            $ref: "#/components/schemas/ConnectorKind"
+      responses:
+        "200":
+          description: List of connectors visible to the caller
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConnectorListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    post:
+      tags: [Connectors]
+      summary: Create a CloudProvider or K8SCluster connector managed by hibernator
+      description: |
+        The connector kind is chosen in the body. Credentials are referenced by Secret name
+        only; the API never reads or writes Secret contents.
+      operationId: CreateConnector
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateConnectorRequest"
+      responses:
+        "201":
+          description: Created connector
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Connector"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/connectors/{kind}/{namespace}/{name}:
+    parameters:
+      - name: kind
+        in: path
+        required: true
+        schema:
+          $ref: "#/components/schemas/ConnectorKind"
+      - name: namespace
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      tags: [Connectors]
+      summary: Get a connector's spec, probe status, ownership and the plans that use it
+      operationId: GetConnector
+      responses:
+        "200":
+          description: Connector details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Connector"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    put:
+      tags: [Connectors]
+      summary: Update an editable connector (D10 GitOps-guarded)
+      operationId: UpdateConnector
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateConnectorRequest"
+      responses:
+        "200":
+          description: Updated connector
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Connector"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    delete:
+      tags: [Connectors]
+      summary: Delete an unused, editable connector (D10 GitOps-guarded)
+      description: |
+        Refused with 409 `connector_in_use` while any HibernatePlan target references the
+        connector, or, for a CloudProvider, while a K8SCluster's `providerRef` points at it.
+        The error's `usage` names the references the caller may read and counts the rest.
+        This check covers API deletes only; kubectl and GitOps deletes are not blocked.
+      operationId: DeleteConnector
+      responses:
+        "204":
+          description: Connector deleted
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/executors:
+    get:
+      tags: [Executors]
+      summary: List executor types with the connector kinds they need and their parameter schemas
+      description: |
+        Static product data, the same for every caller: any authenticated user may read it.
+        Each `schema` is a JSON Schema (draft 2020-12) generated from `pkg/executorparams`,
+        with `x-hibernator-*` keywords for widgets, Go duration strings and mutually
+        exclusive field groups (`x-hibernator-choices`).
+      operationId: ListExecutors
+      responses:
+        "200":
+          description: Executor catalog
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExecutorListResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/executors/{type}/validate:
+    parameters:
+      - name: type
+        in: path
+        required: true
+        description: Executor type, for example `rds`.
+        schema:
+          type: string
+    post:
+      tags: [Executors]
+      summary: Validate executor parameters with the same rules the admission webhook applies
+      description: |
+        Runs the built-in parameter validators and never reads the cluster. An empty body or
+        `null` is validated as a target without `parameters`. Executor types without a
+        validator (such as `noop`) return no findings.
+      operationId: ValidateExecutorParameters
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ExecutorParameters"
+      responses:
+        "200":
+          description: Validation findings. Errors block admission; warnings don't.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExecutorValidationResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/stream/events:
+    get:
+      tags: [Streams]
+      summary: Subscribe to Server-Sent Events (SSE) for fleet status and exception deltas
+      operationId: StreamEvents
+      parameters:
+        - name: namespace
+          in: query
+          required: false
+          description: Optional namespace filter for streamed events.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: SSE stream of FleetStreamEvent payloads
+          content:
+            text/event-stream:
+              schema:
+                $ref: "#/components/schemas/FleetStreamEvent"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/stream/logs/{namespace}/{plan}/{executionId}:
+    get:
+      tags: [Streams]
+      summary: Subscribe to Server-Sent Events (SSE) for live runner logs and progress
+      operationId: StreamExecutionLogs
+      parameters:
+        - name: namespace
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: plan
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: executionId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: SSE stream of ExecutionStreamEvent payloads
+          content:
+            text/event-stream:
+              schema:
+                $ref: "#/components/schemas/ExecutionStreamEvent"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        A Kubernetes ServiceAccount token issued for the audience `hibernator-api`
+        (for example `kubectl create token <sa> --audience hibernator-api`).
+
+  responses:
+    BadRequest:
+      description: Invalid request parameters or payload
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Unauthorized:
+      description: Missing, invalid, or expired bearer token
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Forbidden:
+      description: Caller lacks Casbin RBAC permission for the requested resource/action
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    NotFound:
+      description: Requested resource was not found
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Conflict:
+      description: Operation conflicts with resource state or D10 GitOps ownership protection
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    PayloadTooLarge:
+      description: Request body exceeds the 1 MiB limit
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    InternalError:
+      description: Unexpected server error
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+  schemas:
+    ErrorResponse:
+      type: object
+      required:
+        - code
+        - message
+      properties:
+        code:
+          type: string
+          description: Machine-readable error code (e.g. `gitops_managed`, `connector_in_use`, `forbidden`, `not_found`).
+        message:
+          type: string
+          description: Human-readable error message.
+        ownership:
+          $ref: "#/components/schemas/OwnershipInfo"
+        usage:
+          $ref: "#/components/schemas/ConnectorUsage"
+
+    HealthStatus:
+      type: string
+      enum:
+        - ok
+        - degraded
+
+    ValkeyHealthStatus:
+      type: string
+      enum:
+        - ok
+        - unavailable
+        - disabled
+
+    ValkeyHealth:
+      type: object
+      required:
+        - status
+      properties:
+        status:
+          $ref: "#/components/schemas/ValkeyHealthStatus"
+        message:
+          type: string
+
+    HealthResponse:
+      type: object
+      required:
+        - status
+        - valkey
+      properties:
+        status:
+          $ref: "#/components/schemas/HealthStatus"
+        valkey:
+          $ref: "#/components/schemas/ValkeyHealth"
+
+    PermissionRule:
+      type: object
+      required:
+        - resource
+        - actions
+      properties:
+        resource:
+          type: string
+        actions:
+          type: array
+          items:
+            type: string
+        scope:
+          type: string
+          description: Optional object pattern scope (e.g. `*/*` or `dev-*/*`).
+
+    UserPermissions:
+      type: object
+      required:
+        - rules
+      properties:
+        rules:
+          type: array
+          items:
+            $ref: "#/components/schemas/PermissionRule"
+
+    CurrentUserResponse:
+      type: object
+      required:
+        - subject
+        - groups
+        - permissions
+      properties:
+        subject:
+          type: string
+        email:
+          type: string
+        groups:
+          type: array
+          items:
+            type: string
+        roles:
+          type: array
+          items:
+            type: string
+        permissions:
+          $ref: "#/components/schemas/UserPermissions"
+
+    OwnershipSource:
+      type: string
+      enum:
+        - hibernator
+        - gitops
+        - naked
+
+    OwnershipInfo:
+      type: object
+      description: Matches `internal/api/ownership.Info` for D10 GitOps editability classification.
+      required:
+        - source
+        - editable
+        - reason
+      properties:
+        source:
+          $ref: "#/components/schemas/OwnershipSource"
+        tool:
+          type: string
+        reference:
+          type: string
+        editable:
+          type: boolean
+        reason:
+          type: string
+
+    ReadinessStatus:
+      type: string
+      enum:
+        - Ready
+        - Degraded
+        - Unknown
+
+    TargetReadiness:
+      type: object
+      description: Matches `internal/api/readiness.TargetReadiness`.
+      required:
+        - target
+        - executor
+        - hasRestoreData
+        - isLive
+        - resourceCount
+        - status
+      properties:
+        target:
+          type: string
+        executor:
+          type: string
+        hasRestoreData:
+          type: boolean
+        isLive:
+          type: boolean
+        resourceCount:
+          type: integer
+        excludedKeys:
+          type: array
+          items:
+            type: string
+        staleKeys:
+          type: array
+          items:
+            type: string
+        capturedAt:
+          type: string
+          format: date-time
+        cycleId:
+          type: string
+        status:
+          $ref: "#/components/schemas/ReadinessStatus"
+        message:
+          type: string
+
+    PlanReadiness:
+      type: object
+      description: Matches `internal/api/readiness.PlanReadiness`.
+      required:
+        - status
+        - summary
+      properties:
+        status:
+          $ref: "#/components/schemas/ReadinessStatus"
+        targets:
+          type: array
+          items:
+            $ref: "#/components/schemas/TargetReadiness"
+        summary:
+          type: string
+
+    ObjectMetadata:
+      type: object
+      required:
+        - name
+        - namespace
+      properties:
+        name:
+          type: string
+        namespace:
+          type: string
+        labels:
+          type: object
+          additionalProperties:
+            type: string
+        annotations:
+          type: object
+          additionalProperties:
+            type: string
+        createdAt:
+          type: string
+          format: date-time
+        resourceVersion:
+          type: string
+        generation:
+          type: integer
+          format: int64
+
+    CreateObjectMetadata:
+      type: object
+      description: |
+        Metadata for a new object. The API always stamps
+        `app.kubernetes.io/managed-by: hibernator` and `app.kubernetes.io/part-of: hibernator`.
+        Requests that set a GitOps ownership marker (Argo CD instance/tracking-id, Flux
+        kustomize/helm name or namespace) or a privileged Hibernator control annotation
+        (override-action, override-phase-target, override-until, retry-now, retry-at, revert,
+        restart, fresh, suspend-until, suspend-reason) are rejected with 400. Other
+        `hibernator.ardikabs.com/*` annotations are controller-owned and dropped, except
+        `hibernator.ardikabs.com/purpose`.
+      required:
+        - name
+        - namespace
+      properties:
+        name:
+          type: string
+          minLength: 1
+        namespace:
+          type: string
+          minLength: 1
+        labels:
+          type: object
+          additionalProperties:
+            type: string
+        annotations:
+          type: object
+          additionalProperties:
+            type: string
+
+    UpdateObjectMetadata:
+      type: object
+      description: |
+        Labels and annotations are merged onto the existing object, not replaced wholesale.
+        Omitting `labels` (or `annotations`, or `metadata` entirely) keeps the existing map
+        untouched. When a map is sent, it replaces the non-reserved keys: keys missing from
+        the map are removed, keys present are set.
+
+        Reserved keys always keep their existing values, whatever the payload says:
+        `hibernator.ardikabs.com/*` annotations (except `hibernator.ardikabs.com/purpose`),
+        GitOps ownership markers, `app.kubernetes.io/managed-by` and
+        `app.kubernetes.io/part-of`. On ScheduleExceptions the `hibernator.ardikabs.com/plan`
+        label is always synced to `spec.planRef.name`.
+
+        A payload that sets a GitOps ownership marker or a privileged control annotation to a
+        value different from the live object is rejected with 400; echoing the current value
+        unchanged is accepted.
+      properties:
+        labels:
+          type: object
+          additionalProperties:
+            type: string
+        annotations:
+          type: object
+          additionalProperties:
+            type: string
+        resourceVersion:
+          type: string
+          description: |
+            Optional optimistic-concurrency token: the `metadata.resourceVersion` the client
+            last read. When present and the object has changed since, the update fails with
+            409 Conflict. When absent there is no client-side check, but the server still
+            updates conditionally on the version it just read, so a concurrent change between
+            that read and the write can still return 409 Conflict.
+
+    PlanAction:
+      type: string
+      description: Manual plan action, mirroring the kubectl-hibernator command of the same name.
+      enum:
+        - suspend
+        - resume
+        - override
+        - cancel-override
+        - restart
+        - retry
+        - revert
+
+    OverridePhaseTarget:
+      type: string
+      description: Direction of a manual override.
+      enum:
+        - hibernate
+        - wakeup
+
+    PlanActionRequest:
+      type: object
+      description: |
+        Parameters of a plan action. Fields that do not apply to the action are rejected.
+        `until` and `durationSeconds` are mutually exclusive; either one sets the deadline
+        of `suspend` (required) or `override` (optional; without one the override lasts
+        until cancelled).
+      properties:
+        until:
+          type: string
+          format: date-time
+          description: Deadline, which must be in the future.
+        durationSeconds:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Deadline as a duration from now, computed by the server.
+        reason:
+          type: string
+          maxLength: 256
+          description: Suspension reason (`suspend` only). Defaults to "User initiated", like the CLI.
+        target:
+          $ref: "#/components/schemas/OverridePhaseTarget"
+        fresh:
+          type: boolean
+          description: Rebuild the cycle snapshot from the live ScheduleException state (`restart` and `override` only).
+
+    PlanActionResponse:
+      type: object
+      required:
+        - action
+        - message
+        - plan
+      properties:
+        action:
+          $ref: "#/components/schemas/PlanAction"
+        message:
+          type: string
+          description: Human-readable summary of what was requested.
+        plan:
+          $ref: "#/components/schemas/HibernatePlan"
+
+    PlanOverrideControl:
+      type: object
+      required:
+        - target
+      properties:
+        target:
+          $ref: "#/components/schemas/OverridePhaseTarget"
+        until:
+          type: string
+          format: date-time
+
+    PlanControls:
+      type: object
+      description: |
+        The plan's manual-control state, read from its control annotations and
+        `spec.suspend`, so a client can tell which actions apply.
+      required:
+        - suspended
+        - suspendedInSpec
+      properties:
+        suspended:
+          type: boolean
+          description: "Effective suspension: `spec.suspend=true`, or a `suspend-until` deadline in the future."
+        suspendedInSpec:
+          type: boolean
+          description: "`spec.suspend=true`. Resume such a plan by editing its spec (in Git when GitOps-managed)."
+        suspendUntil:
+          type: string
+          format: date-time
+        suspendReason:
+          type: string
+        nextWakeUp:
+          type: string
+          format: date-time
+          description: |
+            The plan's next scheduled wakeup, skipping a hibernation that comes first and
+            ignoring any suspension. A client can offer it as a suspension deadline. Set
+            on single-plan reads and status board items; absent when the plan has no
+            schedule.
+        override:
+          $ref: "#/components/schemas/PlanOverrideControl"
+        pendingAction:
+          type: string
+          description: A one-shot action requested but not yet picked up by the controller.
+          enum:
+            - restart
+            - retry
+            - revert
+
+    PlanPhase:
+      type: string
+      enum:
+        - Pending
+        - Active
+        - Hibernating
+        - Hibernated
+        - WakingUp
+        - Suspended
+        - Error
+
+    PlanOperation:
+      type: string
+      enum:
+        - shutdown
+        - wakeup
+
+    OperationTrigger:
+      type: string
+      enum:
+        - Schedule
+        - Revert
+        - Retry
+        - Override
+        - Restart
+
+    ExecutionStrategyType:
+      type: string
+      enum:
+        - Sequential
+        - Parallel
+        - DAG
+        - Staged
+
+    BehaviorMode:
+      type: string
+      enum:
+        - Strict
+        - BestEffort
+
+    ExecutionState:
+      type: string
+      enum:
+        - Pending
+        - Running
+        - Completed
+        - Failed
+        - Aborted
+        - Skipped
+
+    ConnectorKind:
+      type: string
+      enum:
+        - CloudProvider
+        - K8SCluster
+
+    DayOfWeek:
+      type: string
+      enum:
+        - MON
+        - TUE
+        - WED
+        - THU
+        - FRI
+        - SAT
+        - SUN
+
+    OffHourWindow:
+      type: object
+      required:
+        - start
+        - end
+        - daysOfWeek
+      properties:
+        start:
+          type: string
+          pattern: '^([0-1]?[0-9]|2[0-3]):[0-5][0-9]$'
+        end:
+          type: string
+          pattern: '^([0-1]?[0-9]|2[0-3]):[0-5][0-9]$'
+        daysOfWeek:
+          type: array
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/DayOfWeek"
+
+    Schedule:
+      type: object
+      required:
+        - timezone
+        - offHours
+      properties:
+        timezone:
+          type: string
+        offHours:
+          type: array
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/OffHourWindow"
+
+    Dependency:
+      type: object
+      required:
+        - from
+        - to
+      properties:
+        from:
+          type: string
+        to:
+          type: string
+
+    Stage:
+      type: object
+      required:
+        - name
+        - targets
+      properties:
+        name:
+          type: string
+        parallel:
+          type: boolean
+        maxConcurrency:
+          type: integer
+          format: int32
+          minimum: 1
+        targets:
+          type: array
+          items:
+            type: string
+
+    ExecutionStrategy:
+      type: object
+      required:
+        - type
+      properties:
+        type:
+          $ref: "#/components/schemas/ExecutionStrategyType"
+        maxConcurrency:
+          type: integer
+          format: int32
+          minimum: 1
+        dependencies:
+          type: array
+          items:
+            $ref: "#/components/schemas/Dependency"
+        stages:
+          type: array
+          items:
+            $ref: "#/components/schemas/Stage"
+
+    Execution:
+      type: object
+      required:
+        - strategy
+      properties:
+        strategy:
+          $ref: "#/components/schemas/ExecutionStrategy"
+
+    Behavior:
+      type: object
+      properties:
+        mode:
+          $ref: "#/components/schemas/BehaviorMode"
+        failFast:
+          type: boolean
+          deprecated: true
+        retries:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 10
+
+    ConnectorRef:
+      type: object
+      required:
+        - kind
+        - name
+      properties:
+        kind:
+          $ref: "#/components/schemas/ConnectorKind"
+        name:
+          type: string
+        namespace:
+          type: string
+
+    TargetParameters:
+      type: object
+      description: Executor-specific parameters map.
+      additionalProperties: true
+
+    Target:
+      type: object
+      required:
+        - name
+        - type
+        - connectorRef
+      properties:
+        name:
+          type: string
+        type:
+          type: string
+        connectorRef:
+          $ref: "#/components/schemas/ConnectorRef"
+        parameters:
+          $ref: "#/components/schemas/TargetParameters"
+
+    HibernatePlanSpec:
+      type: object
+      required:
+        - schedule
+        - execution
+        - targets
+      properties:
+        schedule:
+          $ref: "#/components/schemas/Schedule"
+        execution:
+          $ref: "#/components/schemas/Execution"
+        behavior:
+          $ref: "#/components/schemas/Behavior"
+        suspend:
+          type: boolean
+        targets:
+          type: array
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/Target"
+
+    ExecutionStatus:
+      type: object
+      required:
+        - target
+        - state
+      properties:
+        target:
+          type: string
+        executor:
+          type: string
+        state:
+          $ref: "#/components/schemas/ExecutionState"
+        startedAt:
+          type: string
+          format: date-time
+        finishedAt:
+          type: string
+          format: date-time
+        attempts:
+          type: integer
+          format: int32
+        message:
+          type: string
+        jobRef:
+          type: string
+        logsRef:
+          type: string
+        executionId:
+          type: string
+          description: >-
+            Runner execution ID derived from logsRef with the execution-id:// scheme
+            stripped. Use this value as the executionId path segment of
+            /stream/logs/{namespace}/{plan}/{executionId}.
+        restoreRef:
+          type: string
+        serviceAccountRef:
+          type: string
+        connectorSecretRef:
+          type: string
+        restoreConfigMapRef:
+          type: string
+
+    TargetExecutionResult:
+      type: object
+      required:
+        - target
+        - state
+        - attempts
+      properties:
+        target:
+          type: string
+        state:
+          $ref: "#/components/schemas/ExecutionState"
+        attempts:
+          type: integer
+          format: int32
+        executionId:
+          type: string
+        startedAt:
+          type: string
+          format: date-time
+        finishedAt:
+          type: string
+          format: date-time
+        message:
+          type: string
+
+    ExecutionOperationSummary:
+      type: object
+      required:
+        - operation
+        - startTime
+        - success
+      properties:
+        operation:
+          $ref: "#/components/schemas/PlanOperation"
+        startTime:
+          type: string
+          format: date-time
+        endTime:
+          type: string
+          format: date-time
+        targetResults:
+          type: array
+          items:
+            $ref: "#/components/schemas/TargetExecutionResult"
+        success:
+          type: boolean
+        errorMessage:
+          type: string
+
+    ExecutionCycle:
+      type: object
+      required:
+        - cycleId
+      properties:
+        cycleId:
+          type: string
+        shutdownExecution:
+          $ref: "#/components/schemas/ExecutionOperationSummary"
+        wakeupExecution:
+          $ref: "#/components/schemas/ExecutionOperationSummary"
+
+    ExceptionType:
+      type: string
+      enum:
+        - extend
+        - suspend
+        - replace
+
+    ExceptionState:
+      type: string
+      enum:
+        - Pending
+        - Active
+        - Expired
+        - Detached
+
+    ExceptionReference:
+      type: object
+      required:
+        - name
+        - type
+        - validFrom
+        - validUntil
+        - state
+      properties:
+        name:
+          type: string
+        type:
+          $ref: "#/components/schemas/ExceptionType"
+        validFrom:
+          type: string
+          format: date-time
+        validUntil:
+          type: string
+          format: date-time
+        state:
+          $ref: "#/components/schemas/ExceptionState"
+        appliedAt:
+          type: string
+          format: date-time
+
+    PlanSnapshot:
+      type: object
+      properties:
+        cycleID:
+          type: string
+        exceptionName:
+          type: string
+        targets:
+          type: array
+          items:
+            $ref: "#/components/schemas/Target"
+        execution:
+          $ref: "#/components/schemas/Execution"
+        behavior:
+          $ref: "#/components/schemas/Behavior"
+
+    HibernatePlanStatus:
+      type: object
+      properties:
+        currentCycleID:
+          type: string
+        phase:
+          $ref: "#/components/schemas/PlanPhase"
+        lastTransitionTime:
+          type: string
+          format: date-time
+        executions:
+          type: array
+          items:
+            $ref: "#/components/schemas/ExecutionStatus"
+        observedGeneration:
+          type: integer
+          format: int64
+        retryCount:
+          type: integer
+          format: int32
+        lastRetryTime:
+          type: string
+          format: date-time
+        errorMessage:
+          type: string
+        exceptionReferences:
+          type: array
+          items:
+            $ref: "#/components/schemas/ExceptionReference"
+        appliedExceptionOverride:
+          type: string
+        planSnapshot:
+          $ref: "#/components/schemas/PlanSnapshot"
+        currentStageIndex:
+          type: integer
+        currentOperation:
+          $ref: "#/components/schemas/PlanOperation"
+        operationTrigger:
+          $ref: "#/components/schemas/OperationTrigger"
+        executionHistory:
+          type: array
+          items:
+            $ref: "#/components/schemas/ExecutionCycle"
+
+    HibernatePlan:
+      type: object
+      required:
+        - metadata
+        - spec
+        - status
+        - ownership
+        - readiness
+      properties:
+        metadata:
+          $ref: "#/components/schemas/ObjectMetadata"
+        spec:
+          $ref: "#/components/schemas/HibernatePlanSpec"
+        status:
+          $ref: "#/components/schemas/HibernatePlanStatus"
+        ownership:
+          $ref: "#/components/schemas/OwnershipInfo"
+        readiness:
+          $ref: "#/components/schemas/PlanReadiness"
+        yaml:
+          type: string
+          description: Optional GitOps-ready YAML export representation of the HibernatePlan manifest.
+        controls:
+          $ref: "#/components/schemas/PlanControls"
+
+    PlanListResponse:
+      type: object
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/HibernatePlan"
+
+    RestoreResource:
+      type: object
+      description: One resource in a target's restore data, keyed by the executor's resource ID.
+      required:
+        - id
+        - state
+        - staleCount
+        - excluded
+      properties:
+        id:
+          type: string
+          description: Executor resource identifier (e.g. `instance:i-123`, `default/Deployment/app`).
+        state:
+          type: object
+          additionalProperties: true
+          description: |
+            Executor-specific saved state, as stored. A value that is not a JSON object is
+            returned as `{"value": <value>}`.
+        staleCount:
+          type: integer
+          description: Consecutive hibernations in which the executor did not report this resource.
+        excluded:
+          type: boolean
+          description: Withheld from wakeup by an operator (`kubectl hibernator restore prune`).
+        lastReportedAt:
+          type: string
+          format: date-time
+          description: When the executor last reported this resource.
+
+    RestoreTarget:
+      type: object
+      description: Restore data for one target, from the `<target>.json` entry of the plan's restore ConfigMap.
+      required:
+        - target
+        - executor
+        - inPlan
+        - isLive
+        - restored
+        - version
+        - resources
+      properties:
+        target:
+          type: string
+        executor:
+          type: string
+        inPlan:
+          type: boolean
+          description: False when the plan no longer defines this target.
+        isLive:
+          type: boolean
+          description: |
+            True when the data was captured from running resources and has not been consumed
+            by a wakeup yet.
+        restored:
+          type: boolean
+          description: True when a wakeup in the current cycle has restored this target.
+        version:
+          type: integer
+          format: int64
+        cycleId:
+          type: string
+          description: Hibernation cycle that captured the data; cleared once all targets are restored.
+        createdAt:
+          type: string
+          format: date-time
+        capturedAt:
+          type: string
+          format: date-time
+          description: When the data was last captured.
+        error:
+          type: string
+          description: Set when the entry could not be read; the other fields are then empty.
+        resources:
+          type: array
+          items:
+            $ref: "#/components/schemas/RestoreResource"
+
+    PlanRestoreResponse:
+      type: object
+      required:
+        - namespace
+        - plan
+        - targets
+      properties:
+        namespace:
+          type: string
+        plan:
+          type: string
+        targets:
+          type: array
+          description: Targets the plan defines first, in spec order, then any other entries by name.
+          items:
+            $ref: "#/components/schemas/RestoreTarget"
+        resourceVersion:
+          type: string
+          description: |
+            Version of the restore ConfigMap at read time. Send it back as `resourceVersion` in
+            a change request so the edit fails if the data changed in between.
+        modifiedBy:
+          type: string
+          description: Who last edited the restore data through the API, when it has been edited.
+        modifiedAt:
+          type: string
+          format: date-time
+          description: When the restore data was last edited through the API.
+
+    RestoreChangeRequest:
+      type: object
+      required:
+        - op
+        - target
+        - resourceVersion
+      properties:
+        op:
+          type: string
+          enum: [exclude, include, keepOnly, editState, remove, import]
+        target:
+          type: string
+          description: Target whose restore data to edit.
+        resourceVersion:
+          type: string
+          description: The `resourceVersion` of the last read. A stale value returns 409 `restore_changed`.
+        resourceIds:
+          type: array
+          description: |
+            Resources the edit applies to, for `exclude`, `include`, `keepOnly`, `editState`
+            and `remove`. `keepOnly` includes these and excludes every other resource of the
+            target, like `restore prune`.
+          items:
+            type: string
+        state:
+          type: object
+          additionalProperties: true
+          description: New saved state of the resource, for `editState`.
+        entry:
+          type: object
+          additionalProperties: true
+          description: Whole restore entry for the target, for `import`.
+
+    CreatePlanRequest:
+      type: object
+      required:
+        - metadata
+        - spec
+      properties:
+        metadata:
+          $ref: "#/components/schemas/CreateObjectMetadata"
+        spec:
+          $ref: "#/components/schemas/HibernatePlanSpec"
+
+    UpdatePlanRequest:
+      type: object
+      required:
+        - spec
+      properties:
+        metadata:
+          $ref: "#/components/schemas/UpdateObjectMetadata"
+        spec:
+          $ref: "#/components/schemas/HibernatePlanSpec"
+
+    PlanReference:
+      type: object
+      required:
+        - name
+      properties:
+        name:
+          type: string
+        namespace:
+          type: string
+
+    TargetOverride:
+      type: object
+      required:
+        - targetName
+      properties:
+        targetName:
+          type: string
+        parameters:
+          $ref: "#/components/schemas/TargetParameters"
+        disabled:
+          type: boolean
+
+    ExecutionOverride:
+      type: object
+      properties:
+        strategy:
+          $ref: "#/components/schemas/ExecutionStrategy"
+        behavior:
+          $ref: "#/components/schemas/Behavior"
+
+    ScheduleExceptionSpec:
+      type: object
+      required:
+        - planRef
+        - validFrom
+        - validUntil
+        - type
+        - windows
+      properties:
+        planRef:
+          $ref: "#/components/schemas/PlanReference"
+        validFrom:
+          type: string
+          format: date-time
+        validUntil:
+          type: string
+          format: date-time
+        type:
+          $ref: "#/components/schemas/ExceptionType"
+        leadTime:
+          type: string
+          pattern: '^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$'
+        windows:
+          type: array
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/OffHourWindow"
+        targetOverrides:
+          type: array
+          items:
+            $ref: "#/components/schemas/TargetOverride"
+        executionOverride:
+          $ref: "#/components/schemas/ExecutionOverride"
+
+    ScheduleExceptionStatus:
+      type: object
+      properties:
+        state:
+          $ref: "#/components/schemas/ExceptionState"
+        appliedAt:
+          type: string
+          format: date-time
+        expiredAt:
+          type: string
+          format: date-time
+        detachedAt:
+          type: string
+          format: date-time
+        message:
+          type: string
+
+    ScheduleException:
+      type: object
+      required:
+        - metadata
+        - spec
+        - status
+        - ownership
+        - expiringSoon
+        - stale
+      properties:
+        metadata:
+          $ref: "#/components/schemas/ObjectMetadata"
+        spec:
+          $ref: "#/components/schemas/ScheduleExceptionSpec"
+        status:
+          $ref: "#/components/schemas/ScheduleExceptionStatus"
+        ownership:
+          $ref: "#/components/schemas/OwnershipInfo"
+        expiringSoon:
+          type: boolean
+        stale:
+          type: boolean
+        yaml:
+          type: string
+          description: Optional GitOps-ready YAML export representation of the ScheduleException manifest.
+
+    ExceptionListResponse:
+      type: object
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ScheduleException"
+
+    CreateExceptionRequest:
+      type: object
+      required:
+        - metadata
+        - spec
+      properties:
+        metadata:
+          $ref: "#/components/schemas/CreateObjectMetadata"
+        spec:
+          $ref: "#/components/schemas/ScheduleExceptionSpec"
+
+    UpdateExceptionRequest:
+      type: object
+      required:
+        - spec
+      properties:
+        metadata:
+          $ref: "#/components/schemas/UpdateObjectMetadata"
+        spec:
+          $ref: "#/components/schemas/ScheduleExceptionSpec"
+
+    ScheduleEventOperation:
+      type: string
+      enum:
+        - Hibernate
+        - WakeUp
+
+    NextScheduleEvent:
+      type: object
+      required:
+        - time
+        - operation
+        - inSeconds
+      properties:
+        time:
+          type: string
+          format: date-time
+        operation:
+          $ref: "#/components/schemas/ScheduleEventOperation"
+        inSeconds:
+          type: integer
+          format: int64
+        cause:
+          type: string
+        exceptionName:
+          type: string
+
+    ActiveExceptionSummary:
+      type: object
+      required:
+        - name
+        - type
+        - validFrom
+        - validUntil
+        - state
+      properties:
+        name:
+          type: string
+        type:
+          $ref: "#/components/schemas/ExceptionType"
+        validFrom:
+          type: string
+          format: date-time
+        validUntil:
+          type: string
+          format: date-time
+        state:
+          $ref: "#/components/schemas/ExceptionState"
+        appliedOverride:
+          type: boolean
+
+    StatusBoardTarget:
+      type: object
+      required:
+        - name
+        - executor
+        - connector
+      properties:
+        name:
+          type: string
+        executor:
+          type: string
+        connector:
+          $ref: "#/components/schemas/ConnectorRef"
+        state:
+          $ref: "#/components/schemas/ExecutionState"
+        attempts:
+          type: integer
+          format: int32
+        startedAt:
+          type: string
+          format: date-time
+        finishedAt:
+          type: string
+          format: date-time
+        message:
+          type: string
+        readiness:
+          $ref: "#/components/schemas/TargetReadiness"
+
+    StatusBoardItem:
+      type: object
+      required:
+        - namespace
+        - name
+        - timezone
+        - phase
+        - availableNow
+        - cause
+        - suspend
+        - targets
+        - ownership
+        - readiness
+      properties:
+        namespace:
+          type: string
+        name:
+          type: string
+        labels:
+          type: object
+          additionalProperties:
+            type: string
+        timezone:
+          type: string
+        phase:
+          $ref: "#/components/schemas/PlanPhase"
+        availableNow:
+          type: boolean
+        cause:
+          type: string
+        reason:
+          type: string
+        currentOperation:
+          $ref: "#/components/schemas/PlanOperation"
+        operationTrigger:
+          $ref: "#/components/schemas/OperationTrigger"
+        currentCycleID:
+          type: string
+        lastTransitionTime:
+          type: string
+          format: date-time
+        errorMessage:
+          type: string
+        suspend:
+          type: boolean
+        targets:
+          type: array
+          items:
+            $ref: "#/components/schemas/StatusBoardTarget"
+        ownership:
+          $ref: "#/components/schemas/OwnershipInfo"
+        readiness:
+          $ref: "#/components/schemas/PlanReadiness"
+        activeExceptions:
+          type: array
+          items:
+            $ref: "#/components/schemas/ActiveExceptionSummary"
+        nextEvent:
+          $ref: "#/components/schemas/NextScheduleEvent"
+        controls:
+          $ref: "#/components/schemas/PlanControls"
+
+    FleetSummary:
+      type: object
+      required:
+        - total
+        - availableNow
+        - active
+        - hibernated
+        - hibernating
+        - wakingUp
+        - suspended
+        - error
+        - pending
+      properties:
+        total:
+          type: integer
+        availableNow:
+          type: integer
+        active:
+          type: integer
+        hibernated:
+          type: integer
+        hibernating:
+          type: integer
+        wakingUp:
+          type: integer
+        suspended:
+          type: integer
+        error:
+          type: integer
+        pending:
+          type: integer
+
+    StatusBoardResponse:
+      type: object
+      required:
+        - items
+        - summary
+        - generatedAt
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/StatusBoardItem"
+        summary:
+          $ref: "#/components/schemas/FleetSummary"
+        generatedAt:
+          type: string
+          format: date-time
+
+    TimelineEffectiveState:
+      type: string
+      enum:
+        - Active
+        - Hibernated
+
+    TimelineLayer:
+      type: string
+      enum:
+        - base
+        - extend
+        - suspend
+        - replace
+        - active
+
+    TimelineSegment:
+      type: object
+      description: Matches `internal/scheduler.TimelineSegment`.
+      required:
+        - start
+        - end
+        - effectiveState
+        - layer
+        - cause
+      properties:
+        start:
+          type: string
+          format: date-time
+        end:
+          type: string
+          format: date-time
+        effectiveState:
+          $ref: "#/components/schemas/TimelineEffectiveState"
+        layer:
+          $ref: "#/components/schemas/TimelineLayer"
+        cause:
+          type: string
+        exceptionName:
+          type: string
+
+    TimelineTargetSummary:
+      type: object
+      required:
+        - name
+        - executor
+      properties:
+        name:
+          type: string
+        executor:
+          type: string
+
+    TimelinePlanRow:
+      type: object
+      required:
+        - namespace
+        - name
+        - timezone
+        - phase
+        - suspend
+        - segments
+      properties:
+        namespace:
+          type: string
+        name:
+          type: string
+        timezone:
+          type: string
+        phase:
+          $ref: "#/components/schemas/PlanPhase"
+        suspend:
+          type: boolean
+        segments:
+          type: array
+          items:
+            $ref: "#/components/schemas/TimelineSegment"
+        targets:
+          type: array
+          items:
+            $ref: "#/components/schemas/TimelineTargetSummary"
+
+    TimelineResponse:
+      type: object
+      required:
+        - from
+        - to
+        - plans
+      properties:
+        from:
+          type: string
+          format: date-time
+        to:
+          type: string
+          format: date-time
+        plans:
+          type: array
+          items:
+            $ref: "#/components/schemas/TimelinePlanRow"
+
+    UpcomingEvent:
+      type: object
+      required:
+        - planNamespace
+        - planName
+        - timezone
+        - time
+        - operation
+        - inSeconds
+        - cause
+      properties:
+        planNamespace:
+          type: string
+        planName:
+          type: string
+        timezone:
+          type: string
+        time:
+          type: string
+          format: date-time
+        operation:
+          $ref: "#/components/schemas/ScheduleEventOperation"
+        inSeconds:
+          type: integer
+          format: int64
+        cause:
+          type: string
+        exceptionName:
+          type: string
+
+    UpcomingEventsResponse:
+      type: object
+      required:
+        - events
+        - generatedAt
+      properties:
+        events:
+          type: array
+          items:
+            $ref: "#/components/schemas/UpcomingEvent"
+        generatedAt:
+          type: string
+          format: date-time
+
+    CloudProviderType:
+      type: string
+      enum:
+        - aws
+
+    K8SClusterType:
+      type: string
+      enum:
+        - eks
+        - gke
+        - k8s
+
+    ExecutorVerification:
+      type: string
+      enum:
+        - PolicySimulation
+        - AccessReview
+
+    ExecutorAccess:
+      type: object
+      required:
+        - type
+        - allowed
+      properties:
+        type:
+          type: string
+        allowed:
+          type: boolean
+        reason:
+          type: string
+        message:
+          type: string
+        verification:
+          $ref: "#/components/schemas/ExecutorVerification"
+
+    ConnectorSummary:
+      type: object
+      required:
+        - kind
+        - name
+        - namespace
+        - ready
+      properties:
+        kind:
+          $ref: "#/components/schemas/ConnectorKind"
+        name:
+          type: string
+        namespace:
+          type: string
+        ready:
+          type: boolean
+        message:
+          type: string
+        lastValidated:
+          type: string
+          format: date-time
+        lastProbeTime:
+          type: string
+          format: date-time
+        providerType:
+          $ref: "#/components/schemas/CloudProviderType"
+        clusterType:
+          $ref: "#/components/schemas/K8SClusterType"
+        allowedExecutors:
+          type: array
+          items:
+            type: string
+        executorAccess:
+          type: array
+          items:
+            $ref: "#/components/schemas/ExecutorAccess"
+        labels:
+          type: object
+          additionalProperties:
+            type: string
+        ownership:
+          $ref: "#/components/schemas/OwnershipInfo"
+        readyReason:
+          type: string
+          description: |
+            Reason of the `Ready` condition, for example `NotInUse` when the controller skips a
+            connector that no active plan uses.
+        usedByCount:
+          type: integer
+          description: |
+            How many HibernatePlans (and, for a CloudProvider, K8SClusters) reference this
+            connector, across all namespaces, including ones the caller cannot read.
+
+    ExecutorParameters:
+      type: object
+      description: Executor-specific parameters, as in a HibernatePlan target's `parameters`.
+      additionalProperties: true
+
+    ExecutorInfo:
+      type: object
+      required:
+        - type
+        - displayName
+        - description
+        - connectorKinds
+        - preview
+        - schema
+      properties:
+        type:
+          type: string
+          description: Executor type used in HibernatePlan targets.
+        displayName:
+          type: string
+        description:
+          type: string
+        connectorKinds:
+          type: array
+          description: Connector kinds the executor runs against.
+          items:
+            $ref: "#/components/schemas/ConnectorKind"
+        preview:
+          type: boolean
+          description: The runner disables this executor by default (pending API integration).
+        schema:
+          type: object
+          description: JSON Schema (draft 2020-12) of the executor's parameters.
+          additionalProperties: true
+          x-go-type: json.RawMessage
+          x-go-type-import:
+            path: encoding/json
+
+    ExecutorListResponse:
+      type: object
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ExecutorInfo"
+
+    ExecutorValidationResult:
+      type: object
+      required:
+        - errors
+        - warnings
+      properties:
+        errors:
+          type: array
+          description: Problems that the admission webhook would reject.
+          items:
+            type: string
+        warnings:
+          type: array
+          description: Problems the webhook reports but admits, such as unknown fields.
+          items:
+            type: string
+
+    ConnectorListResponse:
+      type: object
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ConnectorSummary"
+
+    SecretReference:
+      type: object
+      description: A Secret referenced by name. The API never reads or returns its contents.
+      required:
+        - name
+      properties:
+        name:
+          type: string
+          minLength: 1
+        namespace:
+          type: string
+          description: Defaults to the connector's namespace.
+
+    AWSServiceAccountAuth:
+      type: object
+      description: |
+        IRSA. Its presence, even empty, means the runner pod's ServiceAccount credentials
+        are used. The ServiceAccount needs the cloud provider's annotations.
+
+    AWSStaticAuth:
+      type: object
+      required:
+        - secretRef
+      properties:
+        secretRef:
+          $ref: "#/components/schemas/SecretReference"
+
+    AWSAuth:
+      type: object
+      description: At least one of `serviceAccount` or `static` must be set.
+      properties:
+        serviceAccount:
+          $ref: "#/components/schemas/AWSServiceAccountAuth"
+        static:
+          $ref: "#/components/schemas/AWSStaticAuth"
+
+    AWSConfig:
+      type: object
+      required:
+        - accountId
+        - region
+        - auth
+      properties:
+        accountId:
+          type: string
+          minLength: 1
+        region:
+          type: string
+          minLength: 1
+        assumeRoleArn:
+          type: string
+        auth:
+          $ref: "#/components/schemas/AWSAuth"
+
+    CloudProviderSpec:
+      type: object
+      required:
+        - type
+      properties:
+        type:
+          $ref: "#/components/schemas/CloudProviderType"
+        aws:
+          $ref: "#/components/schemas/AWSConfig"
+
+    ProviderRef:
+      type: object
+      required:
+        - name
+      properties:
+        name:
+          type: string
+          minLength: 1
+        namespace:
+          type: string
+          description: Defaults to the K8SCluster's namespace.
+
+    EKSConfig:
+      type: object
+      required:
+        - name
+        - region
+      properties:
+        name:
+          type: string
+          minLength: 1
+        region:
+          type: string
+          minLength: 1
+
+    GKEConfig:
+      type: object
+      required:
+        - name
+        - project
+        - location
+      properties:
+        name:
+          type: string
+          minLength: 1
+        project:
+          type: string
+          minLength: 1
+        location:
+          type: string
+          minLength: 1
+
+    K8SAccessConfig:
+      type: object
+      description: Exactly one of `kubeconfigRef` or `inCluster` must be set.
+      properties:
+        kubeconfigRef:
+          $ref: "#/components/schemas/SecretReference"
+        inCluster:
+          type: boolean
+
+    K8SClusterSpec:
+      type: object
+      description: Exactly one of `eks`, `gke` or `k8s` must be set. `eks` also needs `providerRef`.
+      properties:
+        providerRef:
+          $ref: "#/components/schemas/ProviderRef"
+        eks:
+          $ref: "#/components/schemas/EKSConfig"
+        gke:
+          $ref: "#/components/schemas/GKEConfig"
+        k8s:
+          $ref: "#/components/schemas/K8SAccessConfig"
+
+    ConnectorSpec:
+      type: object
+      description: Set `cloudProvider` for kind CloudProvider, or `k8sCluster` for kind K8SCluster.
+      properties:
+        cloudProvider:
+          $ref: "#/components/schemas/CloudProviderSpec"
+        k8sCluster:
+          $ref: "#/components/schemas/K8SClusterSpec"
+
+    Condition:
+      type: object
+      required:
+        - type
+        - status
+      properties:
+        type:
+          type: string
+        status:
+          type: string
+        reason:
+          type: string
+        message:
+          type: string
+        lastTransitionTime:
+          type: string
+          format: date-time
+        observedGeneration:
+          type: integer
+          format: int64
+
+    ConnectorStatus:
+      type: object
+      required:
+        - ready
+      properties:
+        ready:
+          type: boolean
+        message:
+          type: string
+        lastValidated:
+          type: string
+          format: date-time
+        lastProbeTime:
+          type: string
+          format: date-time
+        observedGeneration:
+          type: integer
+          format: int64
+        clusterType:
+          $ref: "#/components/schemas/K8SClusterType"
+        conditions:
+          type: array
+          items:
+            $ref: "#/components/schemas/Condition"
+        allowedExecutors:
+          type: array
+          items:
+            type: string
+        executorAccess:
+          type: array
+          items:
+            $ref: "#/components/schemas/ExecutorAccess"
+
+    ConnectorReferenceKind:
+      type: string
+      enum:
+        - HibernatePlan
+        - K8SCluster
+
+    ConnectorReference:
+      type: object
+      required:
+        - kind
+        - namespace
+        - name
+      properties:
+        kind:
+          $ref: "#/components/schemas/ConnectorReferenceKind"
+        namespace:
+          type: string
+        name:
+          type: string
+        targets:
+          type: array
+          description: For a HibernatePlan, the names of the targets that use the connector.
+          items:
+            type: string
+
+    ConnectorUsage:
+      type: object
+      description: |
+        Objects that reference a connector. `references` lists the ones the caller may read;
+        `hiddenCount` counts the rest without naming them.
+      required:
+        - references
+        - hiddenCount
+      properties:
+        references:
+          type: array
+          items:
+            $ref: "#/components/schemas/ConnectorReference"
+        hiddenCount:
+          type: integer
+
+    Connector:
+      type: object
+      description: |
+        A connector with its spec, probe status and ownership. `usage` is absent when the server
+        could not determine it (the cluster-wide reference scan failed); absent does not mean
+        unused, and a delete is refused until usage can be checked.
+      required:
+        - kind
+        - metadata
+        - spec
+        - status
+        - ownership
+      properties:
+        kind:
+          $ref: "#/components/schemas/ConnectorKind"
+        metadata:
+          $ref: "#/components/schemas/ObjectMetadata"
+        spec:
+          $ref: "#/components/schemas/ConnectorSpec"
+        status:
+          $ref: "#/components/schemas/ConnectorStatus"
+        ownership:
+          $ref: "#/components/schemas/OwnershipInfo"
+        usage:
+          $ref: "#/components/schemas/ConnectorUsage"
+        yaml:
+          type: string
+          description: Optional GitOps-ready YAML export of the connector manifest.
+
+    CreateConnectorRequest:
+      type: object
+      required:
+        - kind
+        - metadata
+        - spec
+      properties:
+        kind:
+          $ref: "#/components/schemas/ConnectorKind"
+        metadata:
+          $ref: "#/components/schemas/CreateObjectMetadata"
+        spec:
+          $ref: "#/components/schemas/ConnectorSpec"
+
+    UpdateConnectorRequest:
+      type: object
+      required:
+        - spec
+      properties:
+        metadata:
+          $ref: "#/components/schemas/UpdateObjectMetadata"
+        spec:
+          $ref: "#/components/schemas/ConnectorSpec"
+
+    FleetStreamEventType:
+      type: string
+      enum:
+        - plan.updated
+        - plan.deleted
+        - exception.updated
+        - exception.deleted
+        - connector.updated
+        - connector.deleted
+        - heartbeat
+
+    FleetStreamResourceKind:
+      type: string
+      enum:
+        - HibernatePlan
+        - ScheduleException
+        - CloudProvider
+        - K8SCluster
+
+    FleetStreamEvent:
+      type: object
+      required:
+        - type
+        - timestamp
+      properties:
+        type:
+          $ref: "#/components/schemas/FleetStreamEventType"
+        resourceKind:
+          $ref: "#/components/schemas/FleetStreamResourceKind"
+        namespace:
+          type: string
+        name:
+          type: string
+        phase:
+          $ref: "#/components/schemas/PlanPhase"
+        resourceVersion:
+          type: string
+          description: >-
+            Kubernetes resourceVersion of the object at the time of the change.
+            Every API replica watching the same cluster publishes the same event,
+            so equal (type, resourceKind, namespace, name, resourceVersion) means
+            the same change and consumers may drop repeats.
+        timestamp:
+          type: string
+          format: date-time
+
+    ExecutionStreamEventType:
+      type: string
+      enum:
+        - log
+        - progress
+        - completion
+        - heartbeat
+
+    ExecutionStreamEvent:
+      type: object
+      required:
+        - type
+        - namespace
+        - planName
+        - executionId
+        - timestamp
+      properties:
+        type:
+          $ref: "#/components/schemas/ExecutionStreamEventType"
+        namespace:
+          type: string
+        planName:
+          type: string
+        targetName:
+          type: string
+        executionId:
+          type: string
+        timestamp:
+          type: string
+          format: date-time
+        level:
+          type: string
+        message:
+          type: string
+        fields:
+          type: object
+          additionalProperties:
+            type: string
+        phase:
+          type: string
+        progressPercent:
+          type: integer
+          format: int32
+        success:
+          type: boolean
+        error:
+          type: string

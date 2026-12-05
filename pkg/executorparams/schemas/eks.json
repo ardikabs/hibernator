@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "EKS parameters",
+  "description": "AWS EKS managed node groups",
+  "type": "object",
+  "properties": {
+    "clusterName": {
+      "type": "string",
+      "description": "ClusterName is the EKS cluster name (required)."
+    },
+    "nodeGroups": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Name is the name of the managed node group."
+          }
+        },
+        "required": [
+          "name"
+        ]
+      },
+      "description": "NodeGroups to hibernate. If empty, all node groups in the cluster are targeted."
+    },
+    "awaitCompletion": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Enabled controls whether to wait for operation completion. Default: false"
+        },
+        "timeout": {
+          "type": "string",
+          "description": "Timeout is the maximum duration to wait for operation completion. Format: duration string (e.g., \"5m\", \"10m\", \"15m30s\") Empty string means no timeout (wait indefinitely). Only applies when Enabled=true.",
+          "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$",
+          "x-hibernator-format": "go-duration"
+        }
+      },
+      "description": "AwaitCompletion configures whether to wait for node groups to reach the desired state."
+    }
+  },
+  "required": [
+    "clusterName"
+  ]
+}

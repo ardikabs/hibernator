@@ -5,6 +5,7 @@ metadata:
   name: hibernator-system
   labels:
     app.kubernetes.io/name: hibernator
+    app.kubernetes.io/part-of: hibernator
     app.kubernetes.io/component: controller
 ---
 apiVersion: v1
@@ -14,6 +15,7 @@ metadata:
   namespace: hibernator-system
   labels:
     app.kubernetes.io/name: hibernator
+    app.kubernetes.io/part-of: hibernator
     app.kubernetes.io/component: controller
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -22,6 +24,7 @@ metadata:
   name: hibernator-controller
   labels:
     app.kubernetes.io/name: hibernator
+    app.kubernetes.io/part-of: hibernator
     app.kubernetes.io/component: controller
 rules:
   # HibernatePlan management
@@ -135,6 +138,7 @@ metadata:
   name: hibernator-controller
   labels:
     app.kubernetes.io/name: hibernator
+    app.kubernetes.io/part-of: hibernator
     app.kubernetes.io/component: controller
 roleRef:
   apiGroup: rbac.authorization.k8s.io
@@ -152,6 +156,7 @@ metadata:
   namespace: hibernator-system
   labels:
     app.kubernetes.io/name: hibernator
+    app.kubernetes.io/part-of: hibernator
     app.kubernetes.io/component: controller
 spec:
   replicas: 1
@@ -163,6 +168,7 @@ spec:
     metadata:
       labels:
         app.kubernetes.io/name: hibernator
+        app.kubernetes.io/part-of: hibernator
         app.kubernetes.io/component: controller
       annotations:
         kubectl.kubernetes.io/default-container: controller
@@ -232,6 +238,7 @@ metadata:
   namespace: hibernator-system
   labels:
     app.kubernetes.io/name: hibernator
+    app.kubernetes.io/part-of: hibernator
     app.kubernetes.io/component: streaming
 spec:
   ports:

@@ -34,6 +34,7 @@ jobs:
             docs
             enhancement
             charts
+            ui
 
           # Configure which types are allowed.
           types: |

@@ -22,6 +22,7 @@ Hibernator is a Kubernetes operator that provides centralized, declarative manag
 - :material-chart-line: **Real-time progress streaming** via gRPC or HTTP webhooks between runners and control plane
 - :material-bell-outline: **Event-driven notifications** via Slack, Telegram, or generic webhooks on lifecycle events
 - :material-database-outline: **Durable restore metadata** persisted in ConfigMaps for safe recovery
+- :material-monitor-dashboard: **Optional Web UI** with fleet status board, schedule timeline, live runner logs and role-based access
 
 ## Why Hibernator?
 

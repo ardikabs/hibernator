@@ -75,8 +75,12 @@ func TestBuildProbeJob(t *testing.T) {
 	assert.Equal(t, "aws-prod", job.Labels[wellknown.LabelConnectorName])
 	assert.Equal(t, "team-a", job.Labels[wellknown.LabelConnectorNamespace])
 	assert.Equal(t, "true", job.Labels[wellknown.LabelConnectorProbe])
+	assert.Equal(t, wellknown.AppName, job.Labels[wellknown.LabelPartOf])
 	assert.NotContains(t, job.Labels, wellknown.LabelPlan)
 	assert.Equal(t, job.Labels, job.Spec.Template.Labels)
+	job.Labels["x"] = "y"
+	assert.NotContains(t, job.Spec.Template.Labels, "x", "Job and pod template must not share one labels map")
+	delete(job.Labels, "x")
 	assert.Equal(t, "aws-prod", job.Annotations[wellknown.AnnotationConnectorName])
 	assert.Equal(t, "team-a", job.Annotations[wellknown.AnnotationConnectorNamespace])
 	assert.Equal(t, "7", job.Annotations[wellknown.AnnotationConnectorGeneration])
@@ -158,5 +162,6 @@ func TestProbeJobSelector_MatchesJobLabels(t *testing.T) {
 		}
 		assert.Len(t, sel, 4)
 		assert.Equal(t, "true", sel[wellknown.LabelConnectorProbe])
+		assert.NotContains(t, sel, wellknown.LabelPartOf)
 	}
 }

@@ -1,0 +1,9 @@
+# Web UI with the chart-generated session Secret (no ui.session.existingSecret),
+# and a ServiceAccount the user names.
+apiServer:
+  enabled: true
+
+ui:
+  enabled: true
+  serviceAccount:
+    name: hibernator-web

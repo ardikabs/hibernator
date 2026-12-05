@@ -37,6 +37,9 @@ const (
 
 // Exception represents a schedule exception for evaluation.
 type Exception struct {
+	// Name is the optional Kubernetes ScheduleException resource name.
+	Name string
+
 	// Type is the exception type: extend, suspend, or replace.
 	Type ExceptionType
 
@@ -130,7 +133,7 @@ type EvaluationResult struct {
 // phase transitions at window boundaries for minimal windows (e.g., 23:59-00:00).
 func (e *ScheduleEvaluator) eval(window ScheduleWindow) (*EvaluationResult, error) {
 	now := e.Clock.Now()
-	loc, err := time.LoadLocation(window.Timezone)
+	loc, err := loadLocation(window.Timezone)
 	if err != nil {
 		return nil, fmt.Errorf("invalid timezone %s: %w", window.Timezone, err)
 	}
@@ -474,7 +477,7 @@ func (e *ScheduleEvaluator) applyExtend(baseResult *EvaluationResult, exceptionW
 // to the upstream evaluation pipeline.
 func (e *ScheduleEvaluator) applySuspend(baseResult *EvaluationResult, exception *Exception, timezone string) (*EvaluationResult, error) {
 	now := e.Clock.Now()
-	loc, err := time.LoadLocation(timezone)
+	loc, err := loadLocation(timezone)
 	if err != nil {
 		return nil, fmt.Errorf("invalid timezone %s: %w", timezone, err)
 	}
@@ -525,7 +528,16 @@ func (e *ScheduleEvaluator) applySuspend(baseResult *EvaluationResult, exception
 	nextWakeUp := baseResult.NextWakeUpTime
 
 	if inSuspensionWindow || inLeadTimeWindow || inSuspensionGrace {
-		suspensionEnd := e.findSuspensionEnd(exception.Windows, localNow)
+		// Inside the lead time the window has not opened yet, so findSuspensionEnd
+		// would find nothing at localNow. The flip back to hibernation is the end
+		// of the window that is about to open.
+		endRef := localNow
+		if !inSuspensionWindow && !inSuspensionGrace {
+			if opens := e.findNextSuspensionStart(exception.Windows, localNow); !opens.IsZero() {
+				endRef = opens
+			}
+		}
+		suspensionEnd := e.findSuspensionEnd(exception.Windows, endRef)
 		if !suspensionEnd.IsZero() && suspensionEnd.After(localNow) {
 			if suspensionEnd.Before(nextHibernate) || nextHibernate.IsZero() {
 				nextHibernate = suspensionEnd
@@ -545,7 +557,15 @@ func (e *ScheduleEvaluator) applySuspend(baseResult *EvaluationResult, exception
 
 	if shouldHibernate {
 		if next := e.findNextSuspensionStart(exception.Windows, localNow); !next.IsZero() {
-			nextWakeUp = earlierTime(nextWakeUp, next)
+			// Lead time wakes a still-hibernated plan before the window opens (see the
+			// inLeadTimeWindow branch above), so that is the instant ShouldHibernate
+			// flips. When the base wakes first, the lead time never applies.
+			wakeAt := next
+			baseWakesFirst := !baseResult.NextWakeUpTime.IsZero() && !baseResult.NextWakeUpTime.After(next)
+			if leadStart := next.Add(-exception.LeadTime); exception.LeadTime > 0 && !baseWakesFirst && leadStart.After(localNow) {
+				wakeAt = leadStart
+			}
+			nextWakeUp = earlierTime(nextWakeUp, wakeAt)
 		}
 	}
 

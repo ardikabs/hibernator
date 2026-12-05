@@ -6,8 +6,9 @@ Thank you for your interest in contributing to Hibernator! We welcome contributi
 
 ### Prerequisites
 
-- Go 1.24+
+- Go 1.26+
 - `make`
+- Node.js 26 (only for the Web UI in `ui/`)
 - A Kubernetes cluster (for testing)
 
 ### Build & Test
@@ -41,6 +42,18 @@ make run
 # Run tests with coverage
 make test-coverage
 ```
+
+### Web UI
+
+The Web UI lives in `ui/` and has its own toolchain. To try it with demo data and no cluster, run `make demo-ui`; see [`ui/README.md`](ui/README.md) for details and for running it against a real cluster.
+
+```bash
+cd ui
+npm ci
+npm run typecheck && npm run lint && npm test
+```
+
+The API contract, `api/openapi/v1/openapi.yaml`, generates code on both sides. After changing it, run `make generate-openapi` and `npm run generate:api` (in `ui/`) and commit the results. Executor parameter schemas are generated too: after changing a struct in `pkg/executorparams`, run `make generate-executor-schemas` and commit `pkg/executorparams/schemas/`. CI fails when any of them is stale.
 
 ## How to Contribute
 

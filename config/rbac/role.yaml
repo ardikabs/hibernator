@@ -19,18 +19,20 @@ rules:
 - apiGroups:
   - ""
   resources:
-  - events
-  verbs:
-  - create
-  - patch
-- apiGroups:
-  - ""
-  resources:
+  - pods
   - secrets
   verbs:
   - get
   - list
   - watch
+- apiGroups:
+  - ""
+  - events.k8s.io
+  resources:
+  - events
+  verbs:
+  - create
+  - patch
 - apiGroups:
   - batch
   resources:
@@ -44,25 +46,12 @@ rules:
   - update
   - watch
 - apiGroups:
-  - events.k8s.io
-  resources:
-  - events
-  verbs:
-  - create
-  - patch
-- apiGroups:
   - hibernator.ardikabs.com
   resources:
   - cloudproviders
-  - k8sclusters
-  verbs:
-  - get
-  - list
-  - watch
-- apiGroups:
-  - hibernator.ardikabs.com
-  resources:
+  - hibernatenotifications
   - hibernateplans
+  - k8sclusters
   - scheduleexceptions
   verbs:
   - create
@@ -75,18 +64,20 @@ rules:
 - apiGroups:
   - hibernator.ardikabs.com
   resources:
-  - hibernateplans/finalizers
-  - scheduleexceptions/finalizers
-  verbs:
-  - update
-- apiGroups:
-  - hibernator.ardikabs.com
-  resources:
   - cloudproviders/status
+  - hibernatenotifications/status
   - hibernateplans/status
   - k8sclusters/status
   - scheduleexceptions/status
   verbs:
   - get
   - patch
+  - update
+- apiGroups:
+  - hibernator.ardikabs.com
+  resources:
+  - hibernatenotifications/finalizers
+  - hibernateplans/finalizers
+  - scheduleexceptions/finalizers
+  verbs:
   - update

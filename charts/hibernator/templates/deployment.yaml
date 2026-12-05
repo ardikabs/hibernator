@@ -1,3 +1,11 @@
+{{- /*
+  hibernator-api shares the controller process, so a configuration it refuses at startup would
+  crash-loop every replica and stop the operator. Catch it at render time instead.
+*/ -}}
+{{- if .Values.apiServer.enabled }}
+{{- /* Resolving the trusted ServiceAccount fails when none can be determined. */ -}}
+{{- $_ := include "hibernator.apiServer.trustedSAName" . }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -48,6 +56,20 @@ spec:
             - --runner-service-account={{ include "hibernator.runnerServiceAccountName" . }}
             {{- if .Values.webhook.enabled }}
             - --webhook-cert-dir={{ .Values.webhook.certs.certDir }}
+            {{- else }}
+            - --enable-webhook=false
+            {{- end }}
+            {{- if .Values.valkey.addr }}
+            - --valkey-addr={{ .Values.valkey.addr }}
+            {{- end }}
+            {{- if .Values.apiServer.enabled }}
+            - --enable-api-server
+            - --api-bind-address=:{{ .Values.apiServer.port }}
+            - --rbac-configmap-namespace={{ .Release.Namespace }}
+            - --rbac-configmap-name={{ include "hibernator.rbacConfigMapName" . }}
+            - --api-auth-audience={{ .Values.apiServer.auth.audience }}
+            - --api-trusted-sa-namespace={{ include "hibernator.apiServer.trustedSANamespace" . }}
+            - --api-trusted-sa-name={{ include "hibernator.apiServer.trustedSAName" . }}
             {{- end }}
 
           ports:
@@ -66,6 +88,11 @@ spec:
             - name: health
               containerPort: 8081
               protocol: TCP
+            {{- if .Values.apiServer.enabled }}
+            - name: http-api
+              containerPort: {{ .Values.apiServer.port }}
+              protocol: TCP
+            {{- end }}
           env:
             - name: RUNNER_IMAGE
               value: "{{ .Values.image.runner.repository }}:{{ .Values.image.runner.tag | default .Chart.AppVersion }}"
@@ -93,6 +120,9 @@ spec:
               value: {{ .Values.operator.connector.probeTimeout | quote }}
             - name: CONNECTOR_PROBE_UNREFERENCED
               value: {{ .Values.operator.connector.probeUnreferenced | quote }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
 
           livenessProbe:
             httpGet:

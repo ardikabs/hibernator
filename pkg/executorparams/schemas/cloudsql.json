@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Cloud SQL parameters",
+  "description": "GCP Cloud SQL instances (pending API integration)",
+  "type": "object",
+  "properties": {
+    "instanceName": {
+      "type": "string",
+      "description": "InstanceName is the Cloud SQL instance name."
+    },
+    "project": {
+      "type": "string",
+      "description": "Project is the GCP project ID containing the instance."
+    }
+  },
+  "required": [
+    "instanceName",
+    "project"
+  ]
+}

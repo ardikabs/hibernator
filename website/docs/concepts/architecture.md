@@ -123,6 +123,16 @@ The control plane runs a gRPC server for real-time communication with runners:
 - **Progress reporting**: Runners report step-by-step progress
 - **Fallback**: HTTP webhook transport is available for environments where gRPC is restricted
 
+## Web UI and API
+
+An optional API server and browser UI sit beside the control plane. Neither takes part in hibernation itself; they read and edit the same resources you would with `kubectl`.
+
+- **`hibernator-api`** runs inside the controller process when `--enable-api-server` is set, and every controller replica serves it. It authenticates every caller with a Kubernetes TokenReview, enforces the access policy and reads or writes `HibernatePlan` and `ScheduleException` resources with the controller's ServiceAccount.
+- **`hibernator-ui`** is a separate Deployment. It signs users in with GitHub or GitLab, keeps the session in a cookie it alone can read, and relays API calls and live updates to the browser. It has no Kubernetes access of its own beyond a short-lived ServiceAccount token that proves to `hibernator-api` which caller it is.
+- **Valkey** (optional) shares the view cache and live-update fan-out between controller replicas.
+
+See [Web UI](../user-guides/web-ui.md).
+
 ## Restore Metadata
 
 During shutdown, executors capture the current state of resources:

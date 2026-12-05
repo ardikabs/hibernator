@@ -28,10 +28,6 @@ const (
 	maxExceptionPrefixLen = 54
 	hibernatorLabelDomain = "hibernator.ardikabs.com"
 	alphanumericAlphabet  = "abcdefghijklmnopqrstuvwxyz0123456789"
-	// managedByLabelKey is the standard Kubernetes managed-by label, used to
-	// record which tool created a ScheduleException. It is a label (not an
-	// annotation) so ownership stays visible to label-based tooling.
-	managedByLabelKey = "app.kubernetes.io/managed-by"
 	// defaultManagedBy is recorded when --managed-by is not supplied.
 	defaultManagedBy = "hibernator-cli"
 )

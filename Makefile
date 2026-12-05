@@ -8,6 +8,7 @@
 # Image configuration
 IMG ?= ghcr.io/ardikabs/hibernator:latest
 RUNNER_IMG ?= ghcr.io/ardikabs/hibernator-runner:latest
+UI_IMG ?= ghcr.io/ardikabs/hibernator-ui:latest
 PLATFORMS ?= linux/amd64,linux/arm64
 GOLANGCI_VERSION ?= 2.13.2
 
@@ -29,13 +30,18 @@ DOCS_IMAGE ?= squidfunk/mkdocs-material:9.6.14
 DOCS_DIR   := website
 
 # Tool binaries
-CONTROLLER_GEN ?= $(GOBIN)/controller-gen
+CONTROLLER_GEN_VERSION ?= v0.21.0
+CONTROLLER_GEN ?= $(CURDIR)/bin/controller-gen-$(CONTROLLER_GEN_VERSION)
+# Keep in sync with .github/workflows/helm.yaml
+HELM_DOCS_VERSION ?= v1.14.2
+HELM_DOCS ?= $(CURDIR)/bin/helm-docs-$(HELM_DOCS_VERSION)
 ENVTEST ?= $(GOBIN)/setup-envtest
 GINKGO ?= $(GOBIN)/ginkgo
 MOCKERY ?= $(GOBIN)/mockery
 PROTOC_GEN_GO ?= $(GOBIN)/protoc-gen-go
 PROTOC_GEN_GO_GRPC ?= $(GOBIN)/protoc-gen-go-grpc
 CRD_REF_DOCS ?= $(GOBIN)/crd-ref-docs
+OAPI_CODEGEN ?= $(GOBIN)/oapi-codegen
 
 # Test configuration
 COVERAGE_DIR ?= .coverage
@@ -44,7 +50,7 @@ COVERAGE_HTML ?= $(COVERAGE_DIR)/coverage.html
 COVERAGE_THRESHOLD ?= 50
 
 # Unit test packages (exclude e2e, cmd, and generated files)
-UNIT_TEST_PKGS ?= $(shell go list ./... | grep -vE '(/cmd/controller|/mocks|/test/e2e|/test/awsenv|/test/kind|/test/k8senv)')
+UNIT_TEST_PKGS ?= $(shell go list ./... | grep -vE '(/cmd/controller|/mocks|/test/e2e|/test/awsenv|/test/kind|/test/k8senv|/hibernator/ui(/|$$))')
 
 # Colors for output
 CYAN := \033[36m
@@ -73,12 +79,18 @@ help: ## Display this help.
 # ============================================================================
 
 .PHONY: generate
-generate: controller-gen docs-api-gen docs-executor-params-gen docs-sink-gen docs-cli-gen ## Generate code (DeepCopy, CRDs), sync to Helm chart, and generate API reference docs.
+generate: controller-gen helm-docs docs-api-gen docs-executor-params-gen docs-sink-gen docs-cli-gen generate-executor-schemas ## Generate code (DeepCopy, CRDs), sync to Helm chart, and generate API reference and Helm chart docs.
 	$(CONTROLLER_GEN) object:headerFile="hack/boilerplate.go.txt" paths="./api/..."
 	$(CONTROLLER_GEN) crd paths="./api/..." output:crd:artifacts:config=config/crd/bases
+	$(MAKE) --no-print-directory manifests
 	@echo "$(CYAN)Syncing CRDs to Helm chart...$(RESET)"
 	@cp -f config/crd/bases/*.yaml charts/hibernator/crds/
 	@echo "$(GREEN)CRDs synced to charts/hibernator/crds/$(RESET)"
+	$(HELM_DOCS) -t hack/CHART_README.md.gotmpl -c charts
+
+.PHONY: manifests
+manifests: controller-gen ## Generate the controller ClusterRole (config/rbac/role.yaml) from +kubebuilder:rbac markers.
+	$(CONTROLLER_GEN) rbac:roleName=hibernator-controller paths="./internal/..." paths="./cmd/..." output:rbac:artifacts:config=config/rbac
 
 .PHONY: generate-proto
 generate-proto: protoc-gen-go protoc-gen-go-grpc ## Generate protobuf code from .proto files.
@@ -94,6 +106,19 @@ clean-proto: ## Clean generated protobuf files.
 	@echo "$(CYAN)Cleaning generated protobuf files...$(RESET)"
 	@rm -f api/streaming/v1alpha1/*.pb.go
 	@echo "$(GREEN)Protobuf files cleaned$(RESET)"
+
+.PHONY: generate-openapi
+generate-openapi: oapi-codegen ## Generate Go server and model code from OpenAPI v1 contract.
+	@echo "$(CYAN)Generating OpenAPI Go code...$(RESET)"
+	@mkdir -p internal/api/v1
+	$(OAPI_CODEGEN) -config api/openapi/v1/oapi-codegen.yaml api/openapi/v1/openapi.yaml
+	@echo "$(GREEN)OpenAPI code generated in internal/api/v1/gen.go$(RESET)"
+
+.PHONY: generate-executor-schemas
+generate-executor-schemas: ## Generate executor parameter JSON Schemas (pkg/executorparams/schemas) from Go types.
+	@echo "$(CYAN)Generating executor parameter schemas...$(RESET)"
+	@$(GOCMD) run ./hack/tools/gen-executor-schemas/
+	@echo "$(GREEN)Executor parameter schemas generated in pkg/executorparams/schemas$(RESET)"
 
 .PHONY: fmt
 fmt: ## Run go fmt.
@@ -194,6 +219,10 @@ test-k8senv: envtest ## Run Kubernetes API executor integration tests (envtest: 
 	@echo "$(CYAN)Running Kubernetes API integration tests...$(RESET)"
 	@KUBEBUILDER_ASSETS=$$($(ENVTEST) use -p path 2>/dev/null) K8SENV_ENABLED=1 $(GOCMD) test ./test/k8senv/... -v -tags=k8senv -count=1
 
+.PHONY: demo-ui
+demo-ui: envtest ## Run the Web UI against a throwaway local cluster with demo data (no container runtime or OAuth app needed). Ctrl-C stops it.
+	@KUBEBUILDER_ASSETS=$$($(ENVTEST) use -p path 2>/dev/null) hack/dev-ui/demo.sh
+
 KIND ?= $(CURDIR)/bin/kind
 .PHONY: kind-tool
 kind-tool: ## Install kind to bin/.
@@ -260,7 +289,7 @@ run: generate fmt vet ## Run controller from source.
 	$(GOCMD) run ./cmd/controller
 
 .PHONY: docker-build
-docker-build: docker-build-controller docker-build-runner ## Build all docker images and push to registry.
+docker-build: docker-build-controller docker-build-runner docker-build-ui ## Build all docker images and push to registry.
 
 .PHONY: docker-build-controller
 docker-build-controller: ## Build controller docker image and push to registry.
@@ -273,6 +302,12 @@ docker-build-runner: ## Build runner docker image and push to registry.
 	@echo "$(CYAN)Building Runner Docker image (version=$(VERSION))...$(RESET)"
 	docker buildx build --push -t $(RUNNER_IMG) --platform $(PLATFORMS) --build-arg VERSION=$(VERSION) --build-arg COMMIT_HASH=$(COMMIT_HASH) -f Dockerfile --target runner .
 	@echo "$(GREEN)Runner image built: $(RUNNER_IMG)$(RESET)"
+
+.PHONY: docker-build-ui
+docker-build-ui: ## Build Web UI (hibernator-ui) docker image and push to registry.
+	@echo "$(CYAN)Building Web UI Docker image...$(RESET)"
+	docker buildx build --push -t $(UI_IMG) --platform $(PLATFORMS) -f ui/Dockerfile ui
+	@echo "$(GREEN)Web UI image built: $(UI_IMG)$(RESET)"
 
 .PHONY: clean
 clean: clean-coverage ## Clean build artifacts and coverage files.
@@ -304,10 +339,19 @@ undeploy: ## Undeploy controller from the cluster.
 # ============================================================================
 
 .PHONY: controller-gen
-controller-gen: ## Download controller-gen locally if necessary.
+controller-gen: ## Download controller-gen (pinned to CONTROLLER_GEN_VERSION) into bin/ if necessary.
 	@test -s $(CONTROLLER_GEN) || { \
-		echo "$(CYAN)Installing controller-gen...$(RESET)"; \
-		go install sigs.k8s.io/controller-tools/cmd/controller-gen@latest; \
+		echo "$(CYAN)Installing controller-gen $(CONTROLLER_GEN_VERSION)...$(RESET)"; \
+		GOBIN=$(CURDIR)/bin go install sigs.k8s.io/controller-tools/cmd/controller-gen@$(CONTROLLER_GEN_VERSION) && \
+		mv $(CURDIR)/bin/controller-gen $(CONTROLLER_GEN); \
+	}
+
+.PHONY: helm-docs
+helm-docs: ## Download helm-docs (pinned to HELM_DOCS_VERSION) into bin/ if necessary.
+	@test -s $(HELM_DOCS) || { \
+		echo "$(CYAN)Installing helm-docs $(HELM_DOCS_VERSION)...$(RESET)"; \
+		GOBIN=$(CURDIR)/bin go install github.com/norwoodj/helm-docs/cmd/helm-docs@$(HELM_DOCS_VERSION) && \
+		mv $(CURDIR)/bin/helm-docs $(HELM_DOCS); \
 	}
 
 .PHONY: envtest
@@ -383,8 +427,15 @@ ginkgo: ## Download ginkgo CLI locally if necessary.
 		go install github.com/onsi/ginkgo/v2/ginkgo@v2.27.2; \
 	}
 
+.PHONY: oapi-codegen
+oapi-codegen: ## Download oapi-codegen locally if necessary.
+	@test -s $(OAPI_CODEGEN) || { \
+		echo "$(CYAN)Installing oapi-codegen...$(RESET)"; \
+		go install github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@v2.9.0; \
+	}
+
 .PHONY: tools
-tools: controller-gen envtest ginkgo mockery protoc-gen-go protoc-gen-go-grpc crd-ref-docs ## Install all required tools.
+tools: controller-gen envtest ginkgo mockery protoc-gen-go protoc-gen-go-grpc crd-ref-docs oapi-codegen ## Install all required tools.
 
 # ============================================================================
 ##@ Documentation

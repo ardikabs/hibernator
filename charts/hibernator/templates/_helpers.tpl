@@ -37,6 +37,7 @@ Common labels
 {{- define "hibernator.labels" -}}
 helm.sh/chart: {{ include "hibernator.chart" . }}
 {{ include "hibernator.selectorLabels" . }}
+app.kubernetes.io/part-of: hibernator
 {{- if .Chart.AppVersion }}
 app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 {{- end }}
@@ -74,6 +75,61 @@ Create the name of the runner service account to use
 {{- else }}
 {{- default "hibernator-runner" .Values.runnerServiceAccount.name }}
 {{- end }}
+{{- end }}
+
+{{/*
+Create the fully qualified name for the API server component
+*/}}
+{{- define "hibernator.apiServer.fullname" -}}
+{{- printf "%s-apiserver" (include "hibernator.fullname" .) | trunc 63 | trimSuffix "-" }}
+{{- end }}
+
+
+{{/*
+Create the fully qualified name for the Web UI component
+*/}}
+{{- define "hibernator.ui.fullname" -}}
+{{- printf "%s-ui" (include "hibernator.fullname" .) | trunc 63 | trimSuffix "-" }}
+{{- end }}
+
+{{/*
+Name of the ServiceAccount the Web UI runs as. It is the one identity hibernator-api trusts to
+name end users, so it must be a dedicated ServiceAccount rather than "default".
+*/}}
+{{- define "hibernator.ui.serviceAccountName" -}}
+{{- if .Values.ui.serviceAccount.create }}
+{{- default (include "hibernator.ui.fullname" .) .Values.ui.serviceAccount.name }}
+{{- else }}
+{{- required "ui.serviceAccount.name is required when ui.serviceAccount.create is false" .Values.ui.serviceAccount.name }}
+{{- end }}
+{{- end }}
+
+{{/*
+Namespace of the ServiceAccount hibernator-api trusts to act for end users.
+*/}}
+{{- define "hibernator.apiServer.trustedSANamespace" -}}
+{{- default .Release.Namespace .Values.apiServer.auth.trustedServiceAccount.namespace }}
+{{- end }}
+
+{{/*
+Name of the ServiceAccount hibernator-api trusts to act for end users:
+the explicit value, else this chart's Web UI ServiceAccount.
+*/}}
+{{- define "hibernator.apiServer.trustedSAName" -}}
+{{- if .Values.apiServer.auth.trustedServiceAccount.name }}
+{{- .Values.apiServer.auth.trustedServiceAccount.name }}
+{{- else if .Values.ui.enabled }}
+{{- include "hibernator.ui.serviceAccountName" . }}
+{{- else }}
+{{- fail "hibernator-api needs a trusted UI ServiceAccount: enable ui, or set apiServer.auth.trustedServiceAccount.name (and .namespace) to the ServiceAccount of an externally deployed UI" }}
+{{- end }}
+{{- end }}
+
+{{/*
+Create the name of the Casbin RBAC policy ConfigMap
+*/}}
+{{- define "hibernator.rbacConfigMapName" -}}
+{{- default "hibernator-rbac-cm" .Values.apiServer.rbacPolicy.configMapName }}
 {{- end }}
 
 {{/*

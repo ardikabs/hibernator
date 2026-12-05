@@ -30,7 +30,7 @@ func readTargetData(t *testing.T, ctx context.Context, c client.Client, plan, ta
 	t.Helper()
 	var cm corev1.ConfigMap
 	require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: "test-ns", Name: restore.GetRestoreConfigMap(plan)}, &cm))
-	_, _, data, err := loadTargetEntry(&cm, target)
+	data, err := restore.LoadEntry(&cm, target)
 	require.NoError(t, err)
 	return data
 }
@@ -108,7 +108,7 @@ func TestDiffResourceIDs(t *testing.T) {
 		}
 		return d
 	}
-	added, removed, changed := diffResourceIDs(mk("a", "b"), mk("b", "c"))
+	added, removed, changed := restore.DiffResourceIDs(mk("a", "b"), mk("b", "c"))
 	require.Equal(t, []string{"c"}, added)
 	require.Equal(t, []string{"a"}, removed)
 	require.Empty(t, changed, "identical content is not a change")
@@ -117,11 +117,11 @@ func TestDiffResourceIDs(t *testing.T) {
 	from := mk("a")
 	to := mk("a")
 	to.State["a"] = map[string]any{"v": "other"}
-	_, _, changed = diffResourceIDs(from, to)
+	_, _, changed = restore.DiffResourceIDs(from, to)
 	require.Equal(t, []string{"a"}, changed)
 
 	// Identical sets: nothing reported.
-	added, removed, changed = diffResourceIDs(mk("a"), mk("a"))
+	added, removed, changed = restore.DiffResourceIDs(mk("a"), mk("a"))
 	require.Empty(t, added)
 	require.Empty(t, removed)
 	require.Empty(t, changed)

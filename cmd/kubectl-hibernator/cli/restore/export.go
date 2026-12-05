@@ -77,7 +77,7 @@ func runExport(ctx context.Context, opts *exportOptions, planName string) error 
 		return fmt.Errorf("no restore point found for plan %q: %w", planName, err)
 	}
 
-	_, raw, data, err := loadTargetEntry(&cm, opts.target)
+	data, err := restore.LoadEntry(&cm, opts.target)
 	if err != nil {
 		return err
 	}
@@ -94,7 +94,7 @@ func runExport(ctx context.Context, opts *exportOptions, planName string) error 
 		}
 	} else {
 		// Raw entry bytes round-trip verbatim on import.
-		payload = []byte(raw)
+		payload = []byte(cm.Data[restore.EntryKey(opts.target)])
 	}
 
 	if err := os.MkdirAll(filepath.Dir(opts.file), 0o755); err != nil {
@@ -110,20 +110,4 @@ func runExport(ctx context.Context, opts *exportOptions, planName string) error 
 		out.Success("Exported target %q (%d resources) to %q", opts.target, len(data.State), opts.file)
 	}
 	return nil
-}
-
-// loadTargetEntry finds the ConfigMap data entry for target, skipping values
-// that do not decode as restore data.
-func loadTargetEntry(cm *corev1.ConfigMap, target string) (key, raw string, data restore.Data, err error) {
-	for k, val := range cm.Data {
-		var d restore.Data
-		if uerr := json.Unmarshal([]byte(val), &d); uerr != nil {
-			continue
-		}
-		if d.Target != target {
-			continue
-		}
-		return k, val, d, nil
-	}
-	return "", "", restore.Data{}, fmt.Errorf("target %q not found in restore point", target)
 }

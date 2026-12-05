@@ -81,3 +81,24 @@ jobs:
             COMMIT_HASH=${{ steps.setup-config.outputs.sha_short }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Metadata (UI)
+        id: meta-ui
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}-ui
+          tags: |
+            type=raw,value=latest
+
+      - name: Build UI
+        uses: docker/build-push-action@v5
+        with:
+          context: ui
+          file: ui/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta-ui.outputs.tags }}
+          labels: ${{ steps.meta-ui.outputs.labels }}
+          annotations: ${{ steps.meta-ui.outputs.annotations }}
+          cache-from: type=gha,scope=ui
+          cache-to: type=gha,mode=max,scope=ui

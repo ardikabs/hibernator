@@ -6,15 +6,22 @@ Licensed under the Apache License, Version 2.0.
 package app
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 	_ "time/tzdata"
 
 	"github.com/go-logr/logr"
+	"github.com/valkey-io/valkey-go"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/klog/v2"
 	"k8s.io/utils/clock"
@@ -26,12 +33,20 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
 	hibernatorv1alpha1 "github.com/ardikabs/hibernator/api/v1alpha1"
+	"github.com/ardikabs/hibernator/internal/api/auth"
+	"github.com/ardikabs/hibernator/internal/api/server"
 	"github.com/ardikabs/hibernator/internal/jobresources"
 	"github.com/ardikabs/hibernator/internal/provider"
 	"github.com/ardikabs/hibernator/internal/streaming"
+	"github.com/ardikabs/hibernator/internal/streaming/pubsub"
 	"github.com/ardikabs/hibernator/internal/validationwebhook"
 	"github.com/ardikabs/hibernator/internal/version"
 	"github.com/ardikabs/hibernator/pkg/envutil"
+)
+
+const (
+	defaultRBACConfigMapNamespace = "hibernator-system"
+	defaultRBACConfigMapName      = "hibernator-rbac-cm"
 )
 
 var (
@@ -58,6 +73,8 @@ type Options struct {
 	GRPCServerAddr          string
 	WebSocketServerAddr     string
 	EnableStreaming         bool
+	ValkeyAddr              string
+	EnableWebhook           bool
 	WebhookCertDir          string
 	Workers                 int
 	SyncPeriod              time.Duration
@@ -66,6 +83,13 @@ type Options struct {
 	ConnectorMaxProbes      int
 	ConnectorProbeTimeout   time.Duration
 	ConnectorProbeUnused    bool
+	EnableAPIServer         bool
+	APIBindAddress          string
+	APIAuthAudience         string
+	APITrustedSANamespace   string
+	APITrustedSAName        string
+	RBACConfigMapNamespace  string
+	RBACConfigMapName       string
 }
 
 // ParseFlags parses command-line flags and environment variables.
@@ -73,51 +97,7 @@ func ParseFlags() Options {
 	var opts Options
 	var showVersion bool
 
-	flag.BoolVar(&showVersion, "version", false, "Print version and exit.")
-	flag.StringVar(&opts.MetricsAddr, "metrics-bind-address", ":8080", "The address the metric endpoint binds to.")
-	flag.StringVar(&opts.ProbeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
-	flag.BoolVar(&opts.EnableLeaderElection, "leader-elect", envutil.GetBool("LEADER_ELECTION_ENABLED", true),
-		"Enable leader election for controller manager. "+
-			"Enabling this will ensure there is only one active controller manager.")
-	flag.StringVar(&opts.LeaderElectionNamespace, "leader-election-namespace", envutil.GetString("LEADER_ELECTION_NAMESPACE", "hibernator-system"),
-		"The namespace in which the leader election resource will be created.")
-	flag.StringVar(&opts.RunnerImage, "runner-image", envutil.GetString("RUNNER_IMAGE", "ghcr.io/ardikabs/hibernator-runner:latest"),
-		"The runner container image to use for execution jobs.")
-	flag.StringVar(&opts.JobResources, "runner-job-resources", envutil.GetString("RUNNER_JOB_RESOURCES", ""),
-		"JSON resource requirements for runner Jobs.")
-	flag.StringVar(&opts.RunnerServiceAccount, "runner-service-account", "hibernator-runner",
-		"The ServiceAccount name used by runner pods.")
-	flag.StringVar(&opts.ControlPlaneEndpoint, "control-plane-endpoint", envutil.GetString("CONTROL_PLANE_ENDPOINT", ""),
-		"The endpoint for runner streaming callbacks.")
-	flag.StringVar(&opts.ControlPlaneNamespace, "control-plane-namespace", envutil.GetString("CONTROL_PLANE_NAMESPACE", "hibernator-system"),
-		"The namespace of the runner ServiceAccount.")
-	flag.StringVar(&opts.GRPCServerAddr, "grpc-server-address", ":9444",
-		"The address for the gRPC streaming server.")
-	flag.StringVar(&opts.WebSocketServerAddr, "websocket-server-address", ":8082",
-		"The address for the WebSocket streaming server.")
-	flag.BoolVar(&opts.EnableStreaming, "enable-streaming", true,
-		"Enable gRPC and WebSocket streaming servers for runner communication.")
-	flag.StringVar(&opts.WebhookCertDir, "webhook-cert-dir", "/tmp/k8s-webhook-server/serving-certs",
-		"The directory where webhook certificates are stored.")
-	flag.IntVar(&opts.Workers, "workers", envutil.GetInt("WORKERS", 1),
-		"The number of concurrent reconcile workers. Controls MaxConcurrentReconciles for controllers.")
-	flag.DurationVar(&opts.SyncPeriod, "sync-period", envutil.GetDuration("SYNC_PERIOD", 10*time.Hour),
-		"The minimum interval at which watched resources are reconciled. Default is 10 hours.")
-	flag.StringVar(&opts.ScheduleBufferDuration, "schedule-buffer-duration", envutil.GetString("SCHEDULE_BUFFER_DURATION", "1m"),
-		"The buffer duration added to schedule evaluation windows. Defaults to 1m (1-minute) buffer duration to allow full-day operation both for shutdown and wakeup.")
-	flag.DurationVar(&opts.ConnectorResync, "connector-resync-interval", envutil.GetDuration("CONNECTOR_RESYNC_INTERVAL", 15*time.Minute),
-		"The interval between probes of an unchanged CloudProvider or K8SCluster.")
-	flag.IntVar(&opts.ConnectorMaxProbes, "connector-max-concurrent-probes", envutil.GetInt("CONNECTOR_MAX_CONCURRENT_PROBES", 5),
-		"The maximum number of connector probe Jobs running at once.")
-	flag.DurationVar(&opts.ConnectorProbeTimeout, "connector-probe-timeout", envutil.GetDuration("CONNECTOR_PROBE_TIMEOUT", 30*time.Second),
-		"The timeout of a single connector probe.")
-	flag.BoolVar(&opts.ConnectorProbeUnused, "connector-probe-unreferenced", envutil.GetBool("CONNECTOR_PROBE_UNREFERENCED", false),
-		"Probe CloudProvider and K8SCluster connectors that no active HibernatePlan uses. By default they are skipped and report NotInUse.")
-
-	zapOpts := zap.Options{
-		Development: true,
-	}
-	zapOpts.BindFlags(flag.CommandLine)
+	zapOpts := registerFlags(flag.CommandLine, &opts, &showVersion)
 	flag.Parse()
 
 	// Check if version flag is set
@@ -126,41 +106,192 @@ func ParseFlags() Options {
 		os.Exit(0)
 	}
 
-	logger := zap.New(zap.UseFlagOptions(&zapOpts))
+	logger := zap.New(zap.UseFlagOptions(zapOpts))
 	ctrl.SetLogger(logger)
 	klog.SetLogger(logger)
 
 	return opts
 }
 
-// Run starts the hibernator controller manager.
-func Run(opts Options) error {
-	jobResources := loadJobResources(opts.JobResources, setupLog)
+func registerFlags(fs *flag.FlagSet, opts *Options, showVersion *bool) *zap.Options {
+	fs.BoolVar(showVersion, "version", false, "Print version and exit.")
+	fs.StringVar(&opts.MetricsAddr, "metrics-bind-address", ":8080", "The address the metric endpoint binds to.")
+	fs.StringVar(&opts.ProbeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
+	fs.BoolVar(&opts.EnableLeaderElection, "leader-elect", envutil.GetBool("LEADER_ELECTION_ENABLED", true),
+		"Enable leader election for controller manager. "+
+			"Enabling this will ensure there is only one active controller manager.")
+	fs.StringVar(&opts.LeaderElectionNamespace, "leader-election-namespace", envutil.GetString("LEADER_ELECTION_NAMESPACE", "hibernator-system"),
+		"The namespace in which the leader election resource will be created.")
+	fs.StringVar(&opts.RunnerImage, "runner-image", envutil.GetString("RUNNER_IMAGE", "ghcr.io/ardikabs/hibernator-runner:latest"),
+		"The runner container image to use for execution jobs.")
+	fs.StringVar(&opts.JobResources, "runner-job-resources", envutil.GetString("RUNNER_JOB_RESOURCES", ""),
+		"JSON resource requirements for runner Jobs.")
+	fs.StringVar(&opts.RunnerServiceAccount, "runner-service-account", "hibernator-runner",
+		"The ServiceAccount name used by runner pods.")
+	fs.StringVar(&opts.ControlPlaneEndpoint, "control-plane-endpoint", envutil.GetString("CONTROL_PLANE_ENDPOINT", ""),
+		"The endpoint for runner streaming callbacks.")
+	fs.StringVar(&opts.ControlPlaneNamespace, "control-plane-namespace", envutil.GetString("CONTROL_PLANE_NAMESPACE", "hibernator-system"),
+		"The namespace of the runner ServiceAccount.")
+	fs.StringVar(&opts.GRPCServerAddr, "grpc-server-address", ":9444",
+		"The address for the gRPC streaming server.")
+	fs.StringVar(&opts.WebSocketServerAddr, "websocket-server-address", ":8082",
+		"The address for the WebSocket streaming server.")
+	fs.BoolVar(&opts.EnableStreaming, "enable-streaming", true,
+		"Enable gRPC and WebSocket streaming servers for runner communication.")
+	fs.StringVar(&opts.ValkeyAddr, "valkey-addr", envutil.GetString("VALKEY_ADDR", ""),
+		"Optional Valkey address for streaming pub/sub event fan-out and API Server backends.")
+	fs.BoolVar(&opts.EnableWebhook, "enable-webhook", envutil.GetBool("ENABLE_WEBHOOK", true),
+		"Serve the validating admission webhooks. Disable for local runs without serving certificates; "+
+			"the cluster's webhook configuration keeps pointing at the in-cluster Service either way.")
+	fs.StringVar(&opts.WebhookCertDir, "webhook-cert-dir", "/tmp/k8s-webhook-server/serving-certs",
+		"The directory where webhook certificates are stored.")
+	fs.IntVar(&opts.Workers, "workers", envutil.GetInt("WORKERS", 1),
+		"The number of concurrent reconcile workers. Controls MaxConcurrentReconciles for controllers.")
+	fs.DurationVar(&opts.SyncPeriod, "sync-period", envutil.GetDuration("SYNC_PERIOD", 10*time.Hour),
+		"The minimum interval at which watched resources are reconciled. Default is 10 hours.")
+	fs.StringVar(&opts.ScheduleBufferDuration, "schedule-buffer-duration", envutil.GetString("SCHEDULE_BUFFER_DURATION", "1m"),
+		"The buffer duration added to schedule evaluation windows. Defaults to 1m (1-minute) buffer duration to allow full-day operation both for shutdown and wakeup.")
+	fs.DurationVar(&opts.ConnectorResync, "connector-resync-interval", envutil.GetDuration("CONNECTOR_RESYNC_INTERVAL", 15*time.Minute),
+		"The interval between probes of an unchanged CloudProvider or K8SCluster.")
+	fs.IntVar(&opts.ConnectorMaxProbes, "connector-max-concurrent-probes", envutil.GetInt("CONNECTOR_MAX_CONCURRENT_PROBES", 5),
+		"The maximum number of connector probe Jobs running at once.")
+	fs.DurationVar(&opts.ConnectorProbeTimeout, "connector-probe-timeout", envutil.GetDuration("CONNECTOR_PROBE_TIMEOUT", 30*time.Second),
+		"The timeout of a single connector probe.")
+	fs.BoolVar(&opts.ConnectorProbeUnused, "connector-probe-unreferenced", envutil.GetBool("CONNECTOR_PROBE_UNREFERENCED", false),
+		"Probe CloudProvider and K8SCluster connectors that no active HibernatePlan uses. By default they are skipped and report NotInUse.")
+	fs.BoolVar(&opts.EnableAPIServer, "enable-api-server", envutil.GetBool("ENABLE_API_SERVER", false),
+		"Serve the hibernator-api HTTP/SSE server for hibernator-ui on every replica, alongside the controller.")
+	fs.StringVar(&opts.APIBindAddress, "api-bind-address", envutil.GetString("API_BIND_ADDRESS", ":8090"),
+		"The address the hibernator-api HTTP server binds to.")
+	fs.StringVar(&opts.APIAuthAudience, "api-auth-audience", envutil.GetString("API_AUTH_AUDIENCE", auth.DefaultKubernetesAudience),
+		"Audience a ServiceAccount token must be issued for.")
+	fs.StringVar(&opts.APITrustedSANamespace, "api-trusted-sa-namespace", envutil.GetString("API_TRUSTED_SA_NAMESPACE", ""),
+		"Namespace of the hibernator-ui ServiceAccount allowed to act on behalf of end users (required with --enable-api-server).")
+	fs.StringVar(&opts.APITrustedSAName, "api-trusted-sa-name", envutil.GetString("API_TRUSTED_SA_NAME", ""),
+		"Name of the hibernator-ui ServiceAccount allowed to act on behalf of end users (required with --enable-api-server).")
+	fs.StringVar(&opts.RBACConfigMapNamespace, "rbac-configmap-namespace", envutil.GetString("RBAC_CONFIGMAP_NAMESPACE", defaultRBACConfigMapNamespace),
+		"Namespace of the Casbin RBAC policy ConfigMap.")
+	fs.StringVar(&opts.RBACConfigMapName, "rbac-configmap-name", envutil.GetString("RBAC_CONFIGMAP_NAME", defaultRBACConfigMapName),
+		"Name of the Casbin RBAC policy ConfigMap.")
 
-	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
-		Scheme: scheme,
-		Logger: ctrl.Log.WithName("controller-runtime"),
-		Cache: cache.Options{
-			SyncPeriod: &opts.SyncPeriod,
-		},
-		Metrics: metricsserver.Options{
-			BindAddress: opts.MetricsAddr,
-		},
-		WebhookServer: webhook.NewServer(webhook.Options{
-			Port:    9443,
-			CertDir: opts.WebhookCertDir,
-		}),
-		HealthProbeBindAddress:  opts.ProbeAddr,
-		LeaderElection:          opts.EnableLeaderElection,
-		LeaderElectionID:        "hibernator.ardikabs.com",
-		LeaderElectionNamespace: opts.LeaderElectionNamespace,
-	})
+	zapOpts := &zap.Options{
+		Development: true,
+	}
+	zapOpts.BindFlags(fs)
+	return zapOpts
+}
+
+// Run starts the hibernator controller manager, optionally with hibernator-api.
+func Run(opts Options) error {
+	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), buildManagerOptions(opts))
 	if err != nil {
 		setupLog.Error(err, "unable to start manager")
 		return err
 	}
 
+	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
+		setupLog.Error(err, "unable to set up health check")
+		return err
+	}
+	if err := mgr.AddReadyzCheck("readyz", healthz.Ping); err != nil {
+		setupLog.Error(err, "unable to set up ready check")
+		return err
+	}
+
 	clk := clock.RealClock{}
+	signalCtx := ctrl.SetupSignalHandler()
+
+	// The API server is set up before streaming so the runner publisher can
+	// bridge onto the API's in-process bus when there is no Valkey.
+	var apiBus server.StreamBus
+	if opts.EnableAPIServer {
+		bus, cleanup, err := setupAPIServer(signalCtx, mgr, opts, clk, ctrl.Log.WithName("api-server"))
+		if err != nil {
+			setupLog.Error(err, "unable to initialize API server")
+			return err
+		}
+		defer cleanup()
+		apiBus = bus
+	}
+
+	if err := setupControllerComponents(mgr, opts, clk); err != nil {
+		return err
+	}
+
+	if opts.EnableStreaming {
+		pub := initStreamingPublisher(opts.ValkeyAddr, apiBus, setupLog)
+		defer func() {
+			if err := pub.Close(); err != nil {
+				setupLog.Error(err, "failed to close streaming publisher")
+			}
+		}()
+
+		if err := streaming.SetupStreamingServerWithManager(mgr, streaming.Options{
+			GRPCAddr:                      opts.GRPCServerAddr,
+			WebSocketAddr:                 opts.WebSocketServerAddr,
+			Clock:                         clk,
+			RunnerServiceAccount:          opts.RunnerServiceAccount,
+			RunnerServiceAccountNamespace: opts.ControlPlaneNamespace,
+			Publisher:                     pub,
+		}); err != nil {
+			setupLog.Error(err, "unable to initialize streaming servers")
+			return err
+		}
+	}
+
+	setupLog.Info("starting manager", "apiServerEnabled", opts.EnableAPIServer, "streamingEnabled", opts.EnableStreaming)
+	if err := mgr.Start(signalCtx); err != nil {
+		setupLog.Error(err, "problem running manager")
+		return err
+	}
+
+	return nil
+}
+
+func buildManagerOptions(opts Options) ctrl.Options {
+	mgrOpts := ctrl.Options{
+		Scheme: scheme,
+		Logger: ctrl.Log.WithName("controller-runtime"),
+		Metrics: metricsserver.Options{
+			BindAddress: opts.MetricsAddr,
+		},
+		HealthProbeBindAddress: opts.ProbeAddr,
+	}
+	if opts.SyncPeriod > 0 {
+		syncPeriod := opts.SyncPeriod
+		mgrOpts.Cache = cache.Options{
+			SyncPeriod: &syncPeriod,
+		}
+	}
+
+	mgrOpts.LeaderElection = opts.EnableLeaderElection
+	mgrOpts.LeaderElectionID = "hibernator.ardikabs.com"
+	mgrOpts.LeaderElectionNamespace = opts.LeaderElectionNamespace
+	if opts.EnableWebhook {
+		mgrOpts.WebhookServer = webhook.NewServer(webhook.Options{
+			Port:    9443,
+			CertDir: opts.WebhookCertDir,
+		})
+	}
+	return mgrOpts
+}
+
+// rbacConfigMapRef resolves the Casbin policy ConfigMap location, falling back
+// to the chart defaults when the flags are blank.
+func rbacConfigMapRef(opts Options) (namespace, name string) {
+	namespace = strings.TrimSpace(opts.RBACConfigMapNamespace)
+	if namespace == "" {
+		namespace = defaultRBACConfigMapNamespace
+	}
+	name = strings.TrimSpace(opts.RBACConfigMapName)
+	if name == "" {
+		name = defaultRBACConfigMapName
+	}
+	return namespace, name
+}
+
+func setupControllerComponents(mgr ctrl.Manager, opts Options, clk clock.Clock) error {
+	jobResources := loadJobResources(opts.JobResources, setupLog)
 
 	setupLog.Info("setting up providers")
 	if err := provider.Setup(mgr, clk, provider.ProviderOptions{
@@ -181,43 +312,214 @@ func Run(opts Options) error {
 		return err
 	}
 
-	// Set up validation webhooks
-	if err = validationwebhook.SetupWithManager(mgr, ctrl.Log.WithName("validationwebhook")); err != nil {
+	if err := setupValidationWebhooks(mgr, opts.EnableWebhook); err != nil {
 		setupLog.Error(err, "unable to setup webhooks")
 		return err
 	}
 
-	// Add health checks
-	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
-		setupLog.Error(err, "unable to set up health check")
-		return err
+	return nil
+}
+
+// setupValidationWebhooks registers the admission webhooks unless disabled.
+// Skipping registration matters on its own: mgr.GetWebhookServer lazily adds a
+// default TLS server that fails the whole manager when no certificates exist.
+func setupValidationWebhooks(mgr ctrl.Manager, enabled bool) error {
+	if !enabled {
+		setupLog.Info("validating admission webhooks disabled")
+		return nil
 	}
-	if err := mgr.AddReadyzCheck("readyz", healthz.Ping); err != nil {
-		setupLog.Error(err, "unable to set up ready check")
-		return err
+	return validationwebhook.SetupWithManager(mgr, ctrl.Log.WithName("validationwebhook"))
+}
+
+type apiBackends struct {
+	cache server.ViewCache
+	bus   server.StreamBus
+}
+
+// newTokenReviewer builds the client that validates ServiceAccount tokens. It is a variable so
+// tests can substitute a fake clientset for the in-cluster one.
+var newTokenReviewer = func(mgr ctrl.Manager) (auth.TokenReviewer, error) {
+	cs, err := kubernetes.NewForConfig(mgr.GetConfig())
+	if err != nil {
+		return nil, err
+	}
+	return cs.AuthenticationV1().TokenReviews(), nil
+}
+
+// buildAPIAuthenticator configures TokenReview authentication. It fails closed: without a trusted
+// UI ServiceAccount the server would have no way to name end users, so it refuses to start.
+func buildAPIAuthenticator(mgr ctrl.Manager, opts Options, clk clock.Clock, log logr.Logger) (auth.Authenticator, error) {
+	reviewer, err := newTokenReviewer(mgr)
+	if err != nil {
+		return nil, fmt.Errorf("create TokenReview client: %w", err)
+	}
+	authenticator, err := auth.NewKubernetesAuthenticator(auth.KubernetesAuthConfig{
+		Reviewer:              reviewer,
+		Audience:              opts.APIAuthAudience,
+		TrustedNamespace:      strings.TrimSpace(opts.APITrustedSANamespace),
+		TrustedServiceAccount: strings.TrimSpace(opts.APITrustedSAName),
+		Clock:                 clk,
+		Logger:                log.WithName("kubernetes-auth"),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("configure API authentication: %w", err)
+	}
+	return authenticator, nil
+}
+
+// setupAPIServer registers hibernator-api with mgr and returns its stream bus
+// so the runner streaming publisher can bridge events onto it.
+func setupAPIServer(ctx context.Context, mgr ctrl.Manager, opts Options, clk clock.Clock, log logr.Logger) (server.StreamBus, func(), error) {
+	authenticator, err := buildAPIAuthenticator(mgr, opts, clk, log)
+	if err != nil {
+		return nil, nil, err
 	}
 
-	// Start streaming servers if enabled
-	if opts.EnableStreaming {
-		if err := streaming.SetupStreamingServerWithManager(mgr, streaming.Options{
-			GRPCAddr:                      opts.GRPCServerAddr,
-			WebSocketAddr:                 opts.WebSocketServerAddr,
-			Clock:                         clk,
-			RunnerServiceAccount:          opts.RunnerServiceAccount,
-			RunnerServiceAccountNamespace: opts.ControlPlaneNamespace,
-		}); err != nil {
-			setupLog.Error(err, "unable to initialize streaming servers")
-			return err
+	enforcer, err := auth.NewEnforcer("", "")
+	if err != nil {
+		return nil, nil, fmt.Errorf("create Casbin enforcer: %w", err)
+	}
+
+	rbacNS, rbacName := rbacConfigMapRef(opts)
+	loadInitialRBACPolicy(ctx, mgr, enforcer, rbacNS, rbacName, log)
+
+	backends, cleanup := initAPIBackends(opts.ValkeyAddr, log.WithName("backends"))
+
+	authMW, err := auth.NewMiddleware(auth.MiddlewareConfig{
+		Authenticator: authenticator,
+		Enforcer:      enforcer,
+		Logger:        log.WithName("auth"),
+	})
+	if err != nil {
+		cleanup()
+		return nil, nil, fmt.Errorf("create auth middleware: %w", err)
+	}
+
+	apiSrv, err := server.New(server.Config{
+		BindAddr:         opts.APIBindAddress,
+		Client:           mgr.GetClient(),
+		APIReader:        mgr.GetAPIReader(),
+		Auth:             authMW,
+		Enforcer:         enforcer,
+		Cache:            backends.cache,
+		Bus:              backends.bus,
+		Clock:            clk,
+		Logger:           log.WithName("http"),
+		ValkeyConfigured: opts.ValkeyAddr != "",
+	})
+	if err != nil {
+		cleanup()
+		return nil, nil, fmt.Errorf("create API server: %w", err)
+	}
+
+	if err := server.SetupInformerWatchers(ctx, mgr, backends.cache, backends.bus, enforcer, rbacNS, rbacName, log.WithName("watch")); err != nil {
+		cleanup()
+		return nil, nil, fmt.Errorf("setup API informer watchers: %w", err)
+	}
+
+	// Start only fails on a listener bind error, which is a misconfiguration, so
+	// it stops the process like any other runnable instead of being retried (D9).
+	if err := mgr.Add(apiSrv); err != nil {
+		cleanup()
+		return nil, nil, fmt.Errorf("register API server with manager: %w", err)
+	}
+	// The API Service selects controller pods, so readiness must wait for the
+	// API listener; otherwise rollouts route UI traffic to an unbound port.
+	if err := mgr.AddReadyzCheck("api-server", apiSrv.ReadyCheck); err != nil {
+		cleanup()
+		return nil, nil, fmt.Errorf("register API server readiness check: %w", err)
+	}
+
+	return backends.bus, cleanup, nil
+}
+
+func loadInitialRBACPolicy(ctx context.Context, mgr ctrl.Manager, enforcer *auth.Enforcer, namespace, name string, log logr.Logger) {
+	readCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	var cm corev1.ConfigMap
+	if err := mgr.GetAPIReader().Get(readCtx, types.NamespacedName{Namespace: namespace, Name: name}, &cm); err != nil {
+		if apierrors.IsNotFound(err) {
+			log.Info("RBAC ConfigMap not found at startup; continuing with empty policy until created", "namespace", namespace, "name", name)
+			return
+		}
+		log.Error(err, "failed to read initial RBAC ConfigMap; continuing with empty policy until synced", "namespace", namespace, "name", name)
+		return
+	}
+
+	if err := enforcer.LoadFromConfigMap(&cm); err != nil {
+		log.Error(err, "failed to load initial Casbin RBAC policy from ConfigMap", "namespace", namespace, "name", name)
+		return
+	}
+	log.Info("loaded initial Casbin RBAC policy from ConfigMap", "namespace", namespace, "name", name)
+}
+
+func initAPIBackends(addr string, log logr.Logger) (apiBackends, func()) {
+	if addr == "" {
+		return fallbackAPIBackends()
+	}
+
+	client, err := newValkeyClient(addr)
+	if err != nil {
+		log.Error(err, "failed to initialize Valkey API backends; falling back to in-memory/no-op backends", "valkeyAddr", addr)
+		return fallbackAPIBackends()
+	}
+
+	viewCache, err := server.NewValkeyViewCache(client)
+	if err != nil {
+		client.Close()
+		log.Error(err, "failed to initialize Valkey view cache; falling back to in-memory/no-op backends", "valkeyAddr", addr)
+		return fallbackAPIBackends()
+	}
+
+	streamBus, err := server.NewValkeyStreamBus(client, log.WithName("streambus"))
+	if err != nil {
+		_ = viewCache.Close()
+		client.Close()
+		log.Error(err, "failed to initialize Valkey stream bus; falling back to in-memory/no-op backends", "valkeyAddr", addr)
+		return fallbackAPIBackends()
+	}
+
+	log.Info("initialized Valkey API backends", "valkeyAddr", addr)
+	return apiBackends{
+			cache: viewCache,
+			bus:   streamBus,
+		}, func() {
+			if err := streamBus.Close(); err != nil {
+				log.Error(err, "failed to close API stream bus")
+			}
+			if err := viewCache.Close(); err != nil {
+				log.Error(err, "failed to close API view cache")
+			}
+			client.Close()
+		}
+}
+
+func newValkeyClient(addr string) (valkey.Client, error) {
+	var clientOpt valkey.ClientOption
+	if strings.Contains(addr, "://") {
+		var err error
+		clientOpt, err = valkey.ParseURL(addr)
+		if err != nil {
+			return nil, fmt.Errorf("invalid valkey URL: %w", err)
+		}
+	} else {
+		clientOpt = valkey.ClientOption{
+			InitAddress: []string{addr},
 		}
 	}
+	clientOpt.DisableCache = true
+	return valkey.NewClient(clientOpt)
+}
 
-	setupLog.Info("starting manager")
-	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
-		setupLog.Error(err, "problem running manager")
-		return err
-	}
-
-	return nil
+func fallbackAPIBackends() (apiBackends, func()) {
+	bus := server.NewMemoryStreamBus()
+	return apiBackends{
+			cache: server.NoopViewCache{},
+			bus:   bus,
+		}, func() {
+			_ = bus.Close()
+		}
 }
 
 func loadJobResources(raw string, log logr.Logger) jobresources.Profiles {
@@ -227,4 +529,40 @@ func loadJobResources(raw string, log logr.Logger) jobresources.Profiles {
 		return jobresources.DefaultProfiles()
 	}
 	return profiles
+}
+
+// initStreamingPublisher picks where runner events go. localBus is the API
+// server's bus when --enable-api-server is set and nil otherwise.
+func initStreamingPublisher(addr string, localBus server.StreamBus, log logr.Logger) pubsub.Publisher {
+	// An in-memory API bus means the API side runs without Valkey (unset, or it
+	// fell back after a failed connect). Its subscribers only listen in-process,
+	// so publishing to Valkey would lose every event even if Valkey is now up.
+	if addr == "" || isMemoryBus(localBus) {
+		return localPublisher(localBus, log)
+	}
+
+	pub, err := pubsub.NewValkeyPublisher(addr, log.WithName("pubsub"))
+	if err != nil {
+		log.Error(err, "failed to initialize Valkey streaming publisher; falling back to in-process delivery", "valkeyAddr", addr)
+		return localPublisher(localBus, log)
+	}
+
+	log.Info("initialized Valkey streaming publisher", "valkeyAddr", addr)
+	return pub
+}
+
+// localPublisher bridges onto an in-memory API bus, which only exists when the
+// API server shares this process and has no Valkey. A Valkey-backed API bus is
+// left alone: its subscribers listen on Valkey, not in-process.
+func localPublisher(localBus server.StreamBus, log logr.Logger) pubsub.Publisher {
+	if memBus, ok := localBus.(*server.MemoryStreamBus); ok {
+		log.Info("streaming runner events to the in-process hibernator-api stream bus")
+		return server.NewMemoryBusPublisher(memBus)
+	}
+	return pubsub.NoopPublisher{}
+}
+
+func isMemoryBus(bus server.StreamBus) bool {
+	_, ok := bus.(*server.MemoryStreamBus)
+	return ok
 }

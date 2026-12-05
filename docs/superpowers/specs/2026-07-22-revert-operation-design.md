@@ -28,10 +28,10 @@ Introduce a **Revert Operation** that is schedule-aware and selective:
 3. System queries `RestoreManager` to find targets with `IsLive=true` (meaningful restore data exists).
 4. **Selective wakeup**: transition to `WakingUp` only if at least one target has live restore data. The runner then wakes each target; targets without live restore data no-op.
 5. **Schedule-aware transition** after successful wakeup:
-   - If currently in hibernation window → `Suspended` (`spec.Suspend=true`, `suspend-reason=revert`).
+   - If currently in hibernation window → `Suspended` (`suspend-until` = next wake-up, `suspend-reason=revert`; falls back to `spec.Suspend=true` when no wake-up is known).
    - If currently in active window → `Active` (annotation removed, schedule continues).
 
-The `revert` annotation is **consumed** during the flow: removed by `idleState` after a successful revert to `Active`, or replaced by `spec.Suspend=true` + `suspend-reason=revert` during a hibernation window.
+The `revert` annotation is **consumed** during the flow: removed by `idleState` after a successful revert to `Active`, or replaced by `suspend-until` (next wake-up) + `suspend-reason=revert` during a hibernation window, with `spec.Suspend=true` as the fallback when no wake-up is known.
 
 ## Architecture
 
@@ -87,7 +87,7 @@ The runner-level no-op for missing restore data is the second line of defense: i
 **Behavior:**
 - Detected by `revertGate` on plans in `PhaseError`.
 - Removed automatically on successful revert to `Active`.
-- Removed and replaced by `spec.Suspend=true` + `suspend-reason=revert` when revert completes during a hibernation window.
+- Removed and replaced by `suspend-until` (next wake-up) + `suspend-reason=revert` (fallback: `spec.Suspend=true`) when revert completes during a hibernation window.
 - If set on a non-`Error` plan, it has no effect until the plan reaches `PhaseError`.
 
 ### CLI Command
@@ -117,7 +117,7 @@ Options:
 4. **`internal/provider/processor/plan/state/state_idle.go`**
    - Added revert annotation consumption in `PhaseActive`.
    - Active window: remove annotation.
-   - Hibernation window: set `spec.Suspend=true` + `suspend-reason=revert`.
+   - Hibernation window: set `suspend-until` to the next wake-up + `suspend-reason=revert` (spec untouched); fall back to `spec.Suspend=true` when no wake-up is known.
 
 5. **`internal/provider/processor/plan/state/state_wakingup.go`**
    - `OnError` removes the revert annotation on wakeup failure to prevent infinite loops.
@@ -184,7 +184,7 @@ if !found {
 4. wakingUpState execution completes
    └── On success:
        ├── idleState consumes revert annotation
-       ├── If hibernation window → spec.Suspend=true, suspend-reason=revert
+       ├── If hibernation window → suspend-until=next wake-up (fallback spec.Suspend=true), suspend-reason=revert
        └── If active window → annotation removed, plan Active
 
 5. On wakeup failure:

@@ -18,6 +18,7 @@ For detailed design documents, see the [proposals directory](https://github.com/
 | **kubectl hibernator CLI** | :white_check_mark: Implemented | [Available](user-guides/cli.md) |
 | **Notification System** | :white_check_mark: Implemented | Slack, email, webhook ([RFC-0006](https://github.com/ardikabs/hibernator/tree/main/docs/proposals/0006-notification-system.md)) |
 | **WorkloadScaler Executor** | :white_check_mark: Implemented | Kubernetes scale subresource |
+| **Web UI** | :white_check_mark: Implemented | Optional, [see the guide](user-guides/web-ui.md) |
 | **CLI One-Line Installer** | :white_check_mark: Implemented | curl + bash installer with tarball distribution and checksum verification |
 | **GCP Executors** | :zzz: On-Demand | Implemented when use case arises |
 | **Azure Executors** | :zzz: On-Demand | Implemented when use case arises |
@@ -63,6 +64,7 @@ For detailed design documents, see the [proposals directory](https://github.com/
 - [x] TokenReview validation for streaming requests
 - [x] RBAC enforcement for controller and runner
 - [x] IRSA integration for cloud provider credentials
+- [x] Web UI sign-in with GitHub or GitLab, short-lived signed session tokens and [policy-based access control](user-guides/web-ui.md#access-control)
 
 ### Observability
 
@@ -80,6 +82,7 @@ For detailed design documents, see the [proposals directory](https://github.com/
 - [x] Helm Chart packaging
 - [x] CI/CD pipeline (GitHub Actions)
 - [x] kubectl hibernator CLI plugin
+- [x] [Web UI](user-guides/web-ui.md) with a fleet status board, schedule timeline, live runner logs and a [REST API](reference/rest-api.md)
 - [x] One-line CLI installer (`curl | bash`) with tarball distribution and checksum verification
 
 ## Planned
@@ -96,7 +99,6 @@ For detailed design documents, see the [proposals directory](https://github.com/
 ### Long-Term
 
 - **Multi-Cluster Management** — Cross-cluster hibernation coordination
-- **Web Dashboard** — UI for monitoring and managing plans
 - **Custom Executor SDK** — Framework for building out-of-tree executors
 
 ### On-Demand

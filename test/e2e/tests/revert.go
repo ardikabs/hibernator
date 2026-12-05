@@ -191,11 +191,71 @@ var _ = Describe("Revert operation E2E", func() {
 		databaseWakeupJob := testutil.EventuallyJobCreated(ctx, k8sClient, testNamespace, plan.Name, hibernatorv1alpha1.OperationWakeUp, "database")
 		testutil.SimulateJobSuccess(ctx, k8sClient, databaseWakeupJob, fakeClock.Now())
 
-		By("Verifying plan settles in Suspended with revert reason and annotation consumed")
+		By("Verifying plan settles in Suspended until the window ends, with revert reason and annotation consumed")
 		testutil.EventuallyPhase(ctx, k8sClient, plan, hibernatorv1alpha1.PhaseSuspended)
 		testutil.EventuallyAnnotationRemoved(ctx, k8sClient, plan, wellknown.AnnotationRevert)
-		Expect(plan.Spec.Suspend).To(BeTrue())
+		// The suspension is annotation-only (suspend-until = next wake-up), so spec stays untouched.
+		Expect(plan.Spec.Suspend).To(BeFalse())
+		// The deadline is the next wake-up (Tue 06:00) plus the 1m schedule buffer configured in
+		// the suite plus the 10s safety buffer the controller adds.
+		Expect(plan.Annotations).To(HaveKeyWithValue(wellknown.AnnotationSuspendUntil,
+			time.Date(2026, 2, 10, 6, 1, 10, 0, time.UTC).Format(time.RFC3339)))
 		Expect(plan.Annotations[wellknown.AnnotationSuspendReason]).To(Equal("revert"))
+	})
+
+	It("RevertSuspendResume: should resume to Active when the suspend-until deadline passes and hibernate on the next window", func() {
+		By("Creating plan at Monday 08:00 UTC (active window)")
+		fakeClock.SetTime(time.Date(2026, 2, 9, 8, 0, 0, 0, time.UTC))
+		buildRevertPlan("revert-suspend-resume-test")
+		testutil.EventuallyPhase(ctx, k8sClient, plan, hibernatorv1alpha1.PhaseActive)
+
+		By("Advancing time to hibernation window and failing partially")
+		fakeClock.SetTime(time.Date(2026, 2, 9, 20, 1, 11, 0, time.UTC))
+		testutil.EventuallyPhase(ctx, k8sClient, plan, hibernatorv1alpha1.PhaseHibernating)
+
+		databaseJob := testutil.EventuallyJobCreated(ctx, k8sClient, testNamespace, plan.Name, hibernatorv1alpha1.OperationHibernate, "database")
+		testutil.SimulateJobSuccess(ctx, k8sClient, databaseJob, fakeClock.Now())
+		Expect(restoreManager.Save(ctx, plan.Namespace, plan.Name, "database", &restore.Data{
+			Target: "database",
+			IsLive: true,
+		})).To(Succeed())
+
+		cacheJob := testutil.EventuallyJobCreated(ctx, k8sClient, testNamespace, plan.Name, hibernatorv1alpha1.OperationHibernate, "cache")
+		testutil.SimulateJobFailure(ctx, k8sClient, cacheJob, fakeClock.Now())
+		testutil.EventuallyPhase(ctx, k8sClient, plan, hibernatorv1alpha1.PhaseError)
+
+		By("Applying revert annotation while still in hibernation window")
+		fakeClock.SetTime(time.Date(2026, 2, 9, 22, 0, 0, 0, time.UTC))
+		testutil.ConsistentllyAtPhase(ctx, k8sClient, plan, hibernatorv1alpha1.PhaseError, 2*time.Second)
+		setRevertAnnotation()
+		testutil.TriggerReconcile(ctx, k8sClient, plan)
+		testutil.EventuallyPhase(ctx, k8sClient, plan, hibernatorv1alpha1.PhaseWakingUp)
+
+		cacheWakeupJob := testutil.EventuallyJobCreated(ctx, k8sClient, testNamespace, plan.Name, hibernatorv1alpha1.OperationWakeUp, "cache")
+		testutil.SimulateJobSuccess(ctx, k8sClient, cacheWakeupJob, fakeClock.Now())
+		databaseWakeupJob := testutil.EventuallyJobCreated(ctx, k8sClient, testNamespace, plan.Name, hibernatorv1alpha1.OperationWakeUp, "database")
+		testutil.SimulateJobSuccess(ctx, k8sClient, databaseWakeupJob, fakeClock.Now())
+
+		By("Verifying plan is Suspended with suspend-until set")
+		testutil.EventuallyPhase(ctx, k8sClient, plan, hibernatorv1alpha1.PhaseSuspended)
+		Expect(plan.Annotations).To(HaveKeyWithValue(wellknown.AnnotationSuspendUntil,
+			time.Date(2026, 2, 10, 6, 1, 10, 0, time.UTC).Format(time.RFC3339)))
+		Expect(plan.Spec.Suspend).To(BeFalse())
+
+		By("Advancing time past the suspend-until deadline")
+		fakeClock.SetTime(time.Date(2026, 2, 10, 6, 2, 0, 0, time.UTC))
+		testutil.TriggerReconcile(ctx, k8sClient, plan)
+
+		By("Verifying plan resumes to Active and suspension annotations are removed")
+		testutil.EventuallyPhase(ctx, k8sClient, plan, hibernatorv1alpha1.PhaseActive)
+		testutil.EventuallyAnnotationRemoved(ctx, k8sClient, plan, wellknown.AnnotationSuspendUntil)
+		testutil.EventuallyAnnotationRemoved(ctx, k8sClient, plan, wellknown.AnnotationSuspendReason)
+		Expect(plan.Spec.Suspend).To(BeFalse())
+
+		By("Advancing time to the next hibernation window (Tuesday 20:01:11 UTC)")
+		fakeClock.SetTime(time.Date(2026, 2, 10, 20, 1, 11, 0, time.UTC))
+		testutil.TriggerReconcile(ctx, k8sClient, plan)
+		testutil.EventuallyPhase(ctx, k8sClient, plan, hibernatorv1alpha1.PhaseHibernating)
 	})
 
 	It("RevertOnNoLiveRestoreData: should no-op revert when no live restore data exists", func() {

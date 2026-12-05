@@ -6,9 +6,8 @@ Licensed under the Apache License, Version 2.0.
 package state
 
 import (
-	"time"
-
 	hibernatorv1alpha1 "github.com/ardikabs/hibernator/api/v1alpha1"
+	"github.com/ardikabs/hibernator/internal/suspension"
 	"github.com/ardikabs/hibernator/internal/wellknown"
 )
 
@@ -50,14 +49,17 @@ func suspensionGate(s *state) Handler {
 	return s.checkAutoSuspendAnnotation()
 }
 
+// checkAutoSuspendAnnotation routes to preSuspensionState when the suspend-until
+// annotation carries a future deadline, whatever Spec.Suspend says (annotation-only
+// suspension, see internal/suspension). An unparseable or past deadline is ignored.
 func (s *state) checkAutoSuspendAnnotation() Handler {
 	plan := s.plan()
-	val, ok := plan.Annotations[wellknown.AnnotationSuspendUntil]
-	if !ok {
+	deadline, present, err := suspension.Deadline(plan.Annotations)
+	if !present {
 		return nil
 	}
 
-	deadline, err := time.Parse(time.RFC3339, val)
+	val := plan.Annotations[wellknown.AnnotationSuspendUntil]
 	if err != nil {
 		s.Log.Error(err, "invalid suspend-until format, ignoring...",
 			"plan", s.Key.String(),
@@ -65,8 +67,7 @@ func (s *state) checkAutoSuspendAnnotation() Handler {
 		return nil
 	}
 
-	now := s.Clock.Now()
-	if now.Before(deadline) {
+	if s.Clock.Now().Before(deadline) {
 		return &preSuspensionState{state: s}
 	}
 

@@ -21,16 +21,23 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
 	authv1 "k8s.io/api/authentication/v1"
+	batchv1 "k8s.io/api/batch/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	streamingv1alpha1 "github.com/ardikabs/hibernator/api/streaming/v1alpha1"
 	"github.com/ardikabs/hibernator/internal/streaming/auth"
+	"github.com/ardikabs/hibernator/internal/streaming/pubsub"
 	"github.com/ardikabs/hibernator/internal/streaming/types"
+	"github.com/ardikabs/hibernator/internal/wellknown"
 )
 
 // ---- helpers ----
@@ -519,4 +526,178 @@ func TestStreamLogs_UnexpectedError(t *testing.T) {
 	if err == nil {
 		t.Error("expected error for unexpected stream error")
 	}
+}
+
+func TestStreamLogs_PublishesLogEvents(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, batchv1.AddToScheme(scheme))
+
+	execID := "stream-plan-eks-12345"
+	job := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "hibernate-runner-stream",
+			Namespace: "prod",
+			Labels: map[string]string{
+				wellknown.LabelExecutionID: execID,
+				wellknown.LabelPlan:        "stream-plan",
+				wellknown.LabelTarget:      "eks",
+			},
+		},
+	}
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(job).Build()
+
+	pub := &mockPublisher{}
+	svc := NewExecutionServiceServer(fakeClient, nil, clk, WithPublisher(pub))
+
+	ts := time.Date(2026, 11, 30, 14, 0, 0, 0, time.UTC)
+	stream := &mockLogStream{
+		entries: []*streamingv1alpha1.LogEntry{
+			{
+				ExecutionId: execID,
+				Level:       "INFO",
+				Message:     "starting shutdown",
+				Timestamp:   ts.Format(time.RFC3339),
+				Fields:      map[string]string{"cluster": "main"},
+			},
+			{
+				ExecutionId: execID,
+				Level:       "ERROR",
+				Message:     "nodegroup drain warning",
+				Timestamp:   ts.Add(time.Second).Format(time.RFC3339),
+			},
+		},
+	}
+
+	require.NoError(t, svc.StreamLogs(stream))
+	require.NotNil(t, stream.closed)
+	assert.Equal(t, int64(2), stream.closed.ReceivedCount)
+
+	recs := pub.records()
+	require.Len(t, recs, 2)
+
+	expectedChannel := pubsub.ChannelForExecution("prod", "stream-plan", execID)
+	assert.Equal(t, expectedChannel, recs[0].channel)
+	assert.Equal(t, pubsub.EventTypeLog, recs[0].event.Type)
+	assert.Equal(t, "prod", recs[0].event.Namespace)
+	assert.Equal(t, "stream-plan", recs[0].event.PlanName)
+	assert.Equal(t, "eks", recs[0].event.TargetName)
+	assert.Equal(t, execID, recs[0].event.ExecutionID)
+	assert.Equal(t, "INFO", recs[0].event.Level)
+	assert.Equal(t, "starting shutdown", recs[0].event.Message)
+	assert.Equal(t, map[string]string{"cluster": "main"}, recs[0].event.Fields)
+	assert.Equal(t, ts, recs[0].event.Timestamp)
+
+	assert.Equal(t, expectedChannel, recs[1].channel)
+	assert.Equal(t, "ERROR", recs[1].event.Level)
+	assert.Equal(t, "nodegroup drain warning", recs[1].event.Message)
+}
+
+func TestStreamLogs_NoopPublisherNeverBreaksStream(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, batchv1.AddToScheme(scheme))
+
+	execID := "stream-noop-exec"
+	job := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "hibernate-runner-noop",
+			Namespace: "default",
+			Labels: map[string]string{
+				wellknown.LabelExecutionID: execID,
+				wellknown.LabelPlan:        "noop-plan",
+				wellknown.LabelTarget:      "rds",
+			},
+		},
+	}
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(job).Build()
+
+	svc := NewExecutionServiceServer(fakeClient, nil, clk, WithPublisher(pubsub.NoopPublisher{}))
+	stream := &mockLogStream{
+		entries: []*streamingv1alpha1.LogEntry{
+			{ExecutionId: execID, Level: "INFO", Message: "ok", Timestamp: time.Now().Format(time.RFC3339)},
+		},
+	}
+
+	require.NoError(t, svc.StreamLogs(stream))
+	require.NotNil(t, stream.closed)
+	assert.Equal(t, int64(1), stream.closed.ReceivedCount)
+}
+
+func TestWebhookServer_PublishesEventsOnCallbacks(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, batchv1.AddToScheme(scheme))
+
+	execID := "webhook-plan-ec2-999"
+	job := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "hibernate-runner-webhook",
+			Namespace: "hibernator-system",
+			Labels: map[string]string{
+				wellknown.LabelExecutionID: execID,
+				wellknown.LabelPlan:        "webhook-plan",
+				wellknown.LabelTarget:      "ec2",
+			},
+		},
+	}
+	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(job).Build()
+
+	pub := &mockPublisher{}
+	ws := buildValidWebhookServer()
+	ws.execService = NewExecutionServiceServer(k8sClient, nil, clk, WithPublisher(pub))
+
+	sendCallback := func(payload types.WebhookPayload) {
+		t.Helper()
+		body, err := json.Marshal(payload)
+		require.NoError(t, err)
+		req := httptest.NewRequest(http.MethodPost, "/v1alpha1/callback", bytes.NewReader(body))
+		addBearerAuth(req)
+		rec := httptest.NewRecorder()
+		ws.handleCallback(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code)
+	}
+
+	sendCallback(types.WebhookPayload{
+		Type: "log",
+		Log: &types.LogEntry{
+			ExecutionID: execID,
+			Level:       "INFO",
+			Message:     "stopping instances",
+			Timestamp:   time.Date(2026, 11, 30, 15, 0, 0, 0, time.UTC),
+		},
+	})
+	sendCallback(types.WebhookPayload{
+		Type: "progress",
+		Progress: &types.ProgressReport{
+			ExecutionID:     execID,
+			Phase:           "Stopping",
+			ProgressPercent: 75,
+			Message:         "3 of 4 stopped",
+			Timestamp:       time.Now(),
+		},
+	})
+	sendCallback(types.WebhookPayload{
+		Type: "completion",
+		Completion: &types.CompletionReport{
+			ExecutionID: execID,
+			Success:     true,
+			Timestamp:   time.Now(),
+		},
+	})
+
+	recs := pub.records()
+	require.Len(t, recs, 3)
+
+	expectedCh := pubsub.ChannelForExecution("hibernator-system", "webhook-plan", execID)
+	assert.Equal(t, expectedCh, recs[0].channel)
+	assert.Equal(t, pubsub.EventTypeLog, recs[0].event.Type)
+	assert.Equal(t, "stopping instances", recs[0].event.Message)
+
+	assert.Equal(t, expectedCh, recs[1].channel)
+	assert.Equal(t, pubsub.EventTypeProgress, recs[1].event.Type)
+	assert.Equal(t, int32(75), recs[1].event.ProgressPercent)
+	assert.Equal(t, "Stopping", recs[1].event.Phase)
+
+	assert.Equal(t, expectedCh, recs[2].channel)
+	assert.Equal(t, pubsub.EventTypeCompletion, recs[2].event.Type)
+	require.NotNil(t, recs[2].event.Success)
+	assert.True(t, *recs[2].event.Success)
 }

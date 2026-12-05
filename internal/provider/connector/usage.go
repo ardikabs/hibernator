@@ -13,6 +13,8 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	hibernatorv1alpha1 "github.com/ardikabs/hibernator/api/v1alpha1"
@@ -30,9 +32,30 @@ type Usage struct {
 }
 
 // planActive reports whether a plan counts as using its connectors. A suspended
-// or deleting plan does not.
+// or deleting plan does not. A plan is suspended through spec.suspend or, without
+// touching spec, through a suspend-until annotation; the controller moves the plan
+// into the Suspended phase for both, and out of it when the suspension ends. The
+// phase is used rather than the annotation's deadline because this feeds a field
+// index, which is only recomputed when the plan is written.
 func planActive(plan *hibernatorv1alpha1.HibernatePlan) bool {
-	return !plan.Spec.Suspend && plan.DeletionTimestamp == nil
+	return !plan.Spec.Suspend &&
+		plan.Status.Phase != hibernatorv1alpha1.PhaseSuspended &&
+		plan.DeletionTimestamp == nil
+}
+
+// planSuspendedPhaseChanged passes plan updates that move the plan into or out of the
+// Suspended phase. These are status writes, so GenerationChangedPredicate misses them.
+var planSuspendedPhaseChanged = predicate.Funcs{
+	CreateFunc:  func(event.CreateEvent) bool { return false },
+	DeleteFunc:  func(event.DeleteEvent) bool { return false },
+	GenericFunc: func(event.GenericEvent) bool { return false },
+	UpdateFunc: func(e event.UpdateEvent) bool {
+		oldPlan, okOld := e.ObjectOld.(*hibernatorv1alpha1.HibernatePlan)
+		newPlan, okNew := e.ObjectNew.(*hibernatorv1alpha1.HibernatePlan)
+		return okOld && okNew &&
+			(oldPlan.Status.Phase == hibernatorv1alpha1.PhaseSuspended) !=
+				(newPlan.Status.Phase == hibernatorv1alpha1.PhaseSuspended)
+	},
 }
 
 func connectorIndexKey(kind string, key types.NamespacedName) string {

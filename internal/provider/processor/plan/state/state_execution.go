@@ -655,6 +655,7 @@ func (s *state) createRunnerJob(ctx context.Context, log logr.Logger, clk clock.
 				wellknown.LabelExecutionID: executionID,
 				wellknown.LabelExecutor:    target.Type,
 				wellknown.LabelTarget:      target.Name,
+				wellknown.LabelPartOf:      wellknown.AppName,
 			},
 			Annotations: map[string]string{
 				wellknown.AnnotationPlan:   plan.Name,
@@ -673,6 +674,7 @@ func (s *state) createRunnerJob(ctx context.Context, log logr.Logger, clk clock.
 						wellknown.LabelExecutionID: executionID,
 						wellknown.LabelExecutor:    target.Type,
 						wellknown.LabelTarget:      target.Name,
+						wellknown.LabelPartOf:      wellknown.AppName,
 					},
 					Annotations: map[string]string{
 						wellknown.AnnotationPlan:   plan.Name,

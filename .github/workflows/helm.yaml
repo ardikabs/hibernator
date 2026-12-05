@@ -56,9 +56,49 @@ jobs:
           if [[ $(git diff --stat) != '' ]]; then
             echo -e '\033[0;31mDocumentation outdated!\033[0m ❌'
             git diff --color
+            exit 1
           else
             echo -e '\033[0;32mDocumentation up to date\033[0m ✔'
           fi
+
+      # The default values leave the API server and UI disabled, so render each
+      # Web UI configuration explicitly and check that a misconfiguration is
+      # rejected at render time rather than failing sign-ins (or the controller) at runtime.
+      - name: Render Web UI configurations
+        run: |
+          for values in charts/hibernator/ci/*-values.yaml; do
+            echo "Rendering with ${values}"
+            helm template hibernator charts/hibernator -f "${values}" > /dev/null
+          done
+
+          # A projected token for hibernator-api, a trusted ServiceAccount flag, and a session
+          # key private to the UI: no key shared between the UI and the API.
+          rendered="$(helm template hibernator charts/hibernator -f charts/hibernator/ci/web-ui-values.yaml)"
+          for want in '--api-auth-audience=' '--api-trusted-sa-name=' 'serviceAccountToken:' 'BFF_SESSION_SECRET' 'BFF_API_TOKEN_FILE'; do
+            if ! grep -qF -- "${want}" <<< "${rendered}"; then
+              echo "::error::the Web UI must render ${want}"
+              exit 1
+            fi
+          done
+          for unwanted in 'API_JWT_SECRET' 'BFF_JWT_' 'BFF_AUTH_MODE' '--api-jwt-' '--api-auth-mode' '--api-revocation'; do
+            if grep -qF -- "${unwanted}" <<< "${rendered}"; then
+              echo "::error::the Web UI must not render ${unwanted}"
+              exit 1
+            fi
+          done
+
+          # Each of these must fail to render.
+          expect_failure() {
+            description="$1"; shift
+            if helm template hibernator charts/hibernator "$@" > /dev/null 2>&1; then
+              echo "::error::${description} must fail to render"
+              exit 1
+            fi
+          }
+          values=charts/hibernator/ci/web-ui-values.yaml
+          expect_failure "an API server without a trusted UI ServiceAccount" --set apiServer.enabled=true
+          expect_failure "a ui.serviceAccount that is not created and has no name" -f "${values}" --set ui.serviceAccount.create=false
+          expect_failure "a projected token lifetime below the Kubernetes minimum" -f "${values}" --set ui.apiToken.expirationSeconds=300
 
       - name: Run helm-unittest
         id: helm-unittest

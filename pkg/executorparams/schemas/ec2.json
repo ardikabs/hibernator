@@ -1,0 +1,137 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "EC2 parameters",
+  "description": "AWS EC2 instances",
+  "type": "object",
+  "properties": {
+    "selector": {
+      "type": "object",
+      "properties": {
+        "tags": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "x-hibernator-widget": "keyValue",
+          "description": "Tags filters instances by AWS resource tags using DescribeInstances Filters. Applied server-side before instances are returned. Mutually exclusive with InstanceIDs (both are server-side filters)."
+        },
+        "tagSelector": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/tagSelector"
+            }
+          ],
+          "description": "TagSelector provides flexible expression-based tag matching. Applied client-side after instances are fetched. Mutually exclusive with Tags."
+        },
+        "instanceIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "InstanceIDs is a list of explicit EC2 instance IDs to target. Applied server-side via DescribeInstances InstanceIds. Mutually exclusive with Tags (both are server-side filters)."
+        }
+      },
+      "description": "Selector defines how to find EC2 instances to hibernate.",
+      "x-hibernator-choices": [
+        {
+          "label": "Select instances by",
+          "options": [
+            {
+              "label": "Tags",
+              "description": "Instances with all of these tags, filtered by AWS.",
+              "fields": [
+                "tags"
+              ]
+            },
+            {
+              "label": "Tag selector",
+              "description": "Expression-based tag matching.",
+              "fields": [
+                "tagSelector"
+              ]
+            },
+            {
+              "label": "Instance IDs",
+              "description": "Explicit instance IDs, optionally narrowed by a tag selector.",
+              "fields": [
+                "instanceIds",
+                "tagSelector"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "awaitCompletion": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Enabled controls whether to wait for operation completion. Default: false"
+        },
+        "timeout": {
+          "type": "string",
+          "description": "Timeout is the maximum duration to wait for operation completion. Format: duration string (e.g., \"5m\", \"10m\", \"15m30s\") Empty string means no timeout (wait indefinitely). Only applies when Enabled=true.",
+          "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$",
+          "x-hibernator-format": "go-duration"
+        }
+      },
+      "description": "AwaitCompletion configures whether to wait for EC2 instances to reach the desired state."
+    }
+  },
+  "required": [
+    "selector"
+  ],
+  "$defs": {
+    "tagSelector": {
+      "type": "object",
+      "properties": {
+        "matchTags": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "x-hibernator-widget": "keyValue",
+          "description": "MatchTags is a map of {key,value} pairs. A single {key,value} is equivalent to a MatchExpression with operator \"In\" and a single value. Empty value means match any value for that key (Exists semantics)."
+        },
+        "matchExpressions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "key": {
+                "type": "string",
+                "description": "Key is the tag key that the selector applies to."
+              },
+              "operator": {
+                "type": "string",
+                "description": "Operator represents a key's relationship to a set of values. Valid operators are `In`, `NotIn`, `Exists`, `DoesNotExist`, `Matches`, and `NotMatches`.",
+                "enum": [
+                  "In",
+                  "NotIn",
+                  "Exists",
+                  "DoesNotExist",
+                  "Matches",
+                  "NotMatches"
+                ]
+              },
+              "values": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Values is an array of string values. If the operator is `In`, `NotIn`, `Matches`, or `NotMatches`, the values array must be non-empty. If the operator is `Exists` or `DoesNotExist`, the values array must be empty."
+              }
+            },
+            "required": [
+              "key",
+              "operator"
+            ]
+          },
+          "description": "MatchExpressions is a list of tag selector requirements. The requirements are ANDed."
+        }
+      },
+      "x-hibernator-widget": "tagSelector"
+    }
+  }
+}

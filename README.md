@@ -24,6 +24,7 @@ Hibernator is a Kubernetes operator that provides centralized, declarative manag
 - 📊 **Real-time progress streaming** via gRPC (preferred) or HTTP webhooks (fallback)
 - 🔔 **Event-driven notifications** via Slack, Telegram, or generic webhooks on lifecycle events
 - 💾 **Durable restore metadata** persisted in ConfigMaps for safe recovery
+- 🖥️ **Optional Web UI** with fleet status board, schedule timeline, live runner logs and role-based access
 
 ## Why Hibernator?
 
@@ -90,6 +91,7 @@ The operator adopts a **unified reconciler pattern**:
 ## Documentation
 
 - 🚀 **[Usage Guide](https://ardikabs.github.io/hibernator/getting-started/)**: Installation, Quick Start, and Configuration.
+- 🖥️ **[Web UI](https://ardikabs.github.io/hibernator/user-guides/web-ui/)**: Enable the browser UI, sign-in, and access control.
 - 🗺️ **[Roadmap](https://ardikabs.github.io/hibernator/roadmap/)**: Current status, planned features, and known limitations.
 - 🤝 **[Contributing](CONTRIBUTING.md)**: How to get involved and development guidelines.
 - 📚 **[Reference Documentation](docs/proposals/)**: Detailed design RFCs and architecture principles.

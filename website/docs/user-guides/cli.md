@@ -1097,7 +1097,8 @@ hibernated. Targets that failed to hibernate are skipped (treated as no-op).
 
 After wakeup completes:
 
-  - During hibernation window: plan transitions to Suspended
+  - During hibernation window: plan transitions to Suspended until the window
+    ends (its next scheduled wakeup), then resumes its schedule
   - During active window: plan transitions to Active
 
 Use --dry-run to preview which targets would be reverted without making changes.

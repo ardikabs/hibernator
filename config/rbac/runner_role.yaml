@@ -6,6 +6,7 @@ metadata:
   name: hibernator-runner
   labels:
     app.kubernetes.io/name: hibernator
+    app.kubernetes.io/part-of: hibernator
     app.kubernetes.io/component: runner
 rules:
   # Read CloudProvider and K8SCluster connectors

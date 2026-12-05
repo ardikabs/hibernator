@@ -54,7 +54,8 @@ import (
 //
 // # Priority
 //
-// Spec.Suspend=true always wins (enforced by selectHandler before this handler).
+// Suspension always wins: Spec.Suspend=true or a future suspend-until (enforced by
+// suspensionGate in selectHandler before this handler).
 //
 // # Transition helpers
 //

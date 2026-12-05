@@ -688,6 +688,131 @@ func TestSuspend_NextHibernateForwardLook(t *testing.T) {
 	}
 }
 
+// TestSuspend_NextWakeUpHonorsLeadTime pins NextWakeUpTime to the instant
+// ShouldHibernate actually flips. A suspend lead time wakes a hibernated plan
+// LeadTime before the suspension window opens, so advertising the window start
+// makes the controller requeue (and the projection report) the wake-up late.
+func TestSuspend_NextWakeUpHonorsLeadTime(t *testing.T) {
+	validFrom := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	validUntil := time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC)
+	allDays := []string{"MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"}
+
+	suspend := func(lead time.Duration) []*Exception {
+		return []*Exception{{
+			Type: ExceptionSuspend, ValidFrom: validFrom, ValidUntil: validUntil, LeadTime: lead,
+			Windows: []OffHourWindow{{Start: "09:00", End: "10:45", DaysOfWeek: allDays}},
+		}}
+	}
+
+	tests := []struct {
+		name         string
+		base         []OffHourWindow
+		lead         time.Duration
+		wantNextWake time.Time
+	}{
+		{
+			// Base stays hibernated past the suspension start (wakes 09:30), so the
+			// lead time pulls the wake-up forward to 09:00 - 1h30 = 07:30.
+			name:         "wake-up moves to lead-time start",
+			base:         []OffHourWindow{{Start: "12:30", End: "09:30", DaysOfWeek: allDays}},
+			lead:         90 * time.Minute,
+			wantNextWake: time.Date(2026, 10, 12, 7, 30, 0, 0, time.UTC),
+		},
+		{
+			// Base wakes at 06:00, before the lead window opens at 08:00: the lead
+			// time never suppresses hibernation, so the wake-up stays at 06:00.
+			name:         "base wakes before lead window - unchanged",
+			base:         []OffHourWindow{{Start: "20:00", End: "06:00", DaysOfWeek: allDays}},
+			lead:         time.Hour,
+			wantNextWake: time.Date(2026, 10, 12, 6, 0, 0, 0, time.UTC),
+		},
+		{
+			name:         "no lead time - wake-up at window start",
+			base:         []OffHourWindow{{Start: "12:30", End: "09:30", DaysOfWeek: allDays}},
+			lead:         0,
+			wantNextWake: time.Date(2026, 10, 12, 9, 0, 0, 0, time.UTC),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			now := time.Date(2026, 10, 12, 0, 30, 0, 0, time.UTC)
+			result, err := NewScheduleEvaluator(clocktesting.NewFakeClock(now)).Evaluate(tt.base, "UTC", suspend(tt.lead))
+			require.NoError(t, err)
+			require.True(t, result.ShouldHibernate, "plan starts hibernated")
+			assert.Equal(t, tt.wantNextWake, result.NextWakeUpTime.UTC())
+
+			// The advertised edge must be a real flip: hibernated just before it,
+			// awake at it.
+			before, err := NewScheduleEvaluator(clocktesting.NewFakeClock(tt.wantNextWake.Add(-time.Minute))).Evaluate(tt.base, "UTC", suspend(tt.lead))
+			require.NoError(t, err)
+			at, err := NewScheduleEvaluator(clocktesting.NewFakeClock(tt.wantNextWake)).Evaluate(tt.base, "UTC", suspend(tt.lead))
+			require.NoError(t, err)
+			assert.True(t, before.ShouldHibernate, "hibernated one minute before the edge")
+			assert.False(t, at.ShouldHibernate, "awake at the edge")
+		})
+	}
+}
+
+// TestSuspend_NextHibernateInLeadWindowIsSuspensionEnd pins NextHibernateTime
+// while a suspend lead time holds the plan awake before the window has opened.
+// The next flip is the end of the upcoming window; reporting the base's next
+// hibernate instead leaves the plan awake for hours after the window closes.
+func TestSuspend_NextHibernateInLeadWindowIsSuspensionEnd(t *testing.T) {
+	validFrom := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	validUntil := time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC)
+	allDays := []string{"MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"}
+
+	tests := []struct {
+		name     string
+		base     OffHourWindow
+		suspend  OffHourWindow
+		lead     time.Duration
+		now      time.Time
+		wantNext time.Time
+	}{
+		{
+			// Hibernated base woken by the lead time at 18:45; the window runs
+			// 19:15-20:45, after which the base hibernates the plan again.
+			name:     "woken by lead time - hibernate at window end",
+			base:     OffHourWindow{Start: "04:15", End: "21:45", DaysOfWeek: allDays},
+			suspend:  OffHourWindow{Start: "19:15", End: "20:45", DaysOfWeek: allDays},
+			lead:     30 * time.Minute,
+			now:      time.Date(2026, 10, 13, 18, 50, 0, 0, time.UTC),
+			wantNext: time.Date(2026, 10, 13, 20, 45, 0, 0, time.UTC),
+		},
+		{
+			// Base hibernate at 20:00 is suppressed by the lead time (window opens
+			// 21:00); the plan hibernates once the window closes at 23:00.
+			name:     "hibernation held back by lead time - hibernate at window end",
+			base:     OffHourWindow{Start: "20:00", End: "06:00", DaysOfWeek: allDays},
+			suspend:  OffHourWindow{Start: "21:00", End: "23:00", DaysOfWeek: allDays},
+			lead:     time.Hour,
+			now:      time.Date(2026, 10, 13, 20, 30, 0, 0, time.UTC),
+			wantNext: time.Date(2026, 10, 13, 23, 0, 0, 0, time.UTC),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			exc := []*Exception{{
+				Type: ExceptionSuspend, ValidFrom: validFrom, ValidUntil: validUntil, LeadTime: tt.lead,
+				Windows: []OffHourWindow{tt.suspend},
+			}}
+			eval := func(at time.Time) *EvaluationResult {
+				r, err := NewScheduleEvaluator(clocktesting.NewFakeClock(at)).Evaluate([]OffHourWindow{tt.base}, "UTC", exc)
+				require.NoError(t, err)
+				return r
+			}
+
+			result := eval(tt.now)
+			require.False(t, result.ShouldHibernate, "lead window keeps the plan awake")
+			assert.Equal(t, tt.wantNext, result.NextHibernateTime.UTC())
+			assert.True(t, eval(tt.wantNext).ShouldHibernate, "hibernated at the advertised edge")
+		})
+	}
+}
+
 // TestExtend_NextWakeUpSkipsIntoExtendWindow is a regression test for the case where
 // the base schedule wakeup falls at the start of an extend window.
 // Previously evaluateExtend picked min(base.nextWakeUp, extend.nextWakeUp) which produced
@@ -874,6 +999,64 @@ func TestIsInLeadTimeWindow(t *testing.T) {
 			},
 			now:      time.Date(2026, 1, 28, 22, 0, 0, 0, time.UTC), // After 21:00
 			leadTime: 1 * time.Hour,
+			want:     false,
+		},
+		{
+			// The lead window of a TUE-only window sits before the window on TUE
+			// itself, not 24h earlier on the unlisted MON.
+			name: "lead window that stays within the day does not apply the day before",
+			windows: []OffHourWindow{
+				{Start: "20:00", End: "05:00", DaysOfWeek: []string{"TUE"}},
+			},
+			now:      time.Date(2026, 10, 12, 19, 50, 0, 0, time.UTC), // Mon
+			leadTime: 15 * time.Minute,
+			want:     false,
+		},
+		{
+			name: "lead window that stays within the day applies on the listed day",
+			windows: []OffHourWindow{
+				{Start: "20:00", End: "05:00", DaysOfWeek: []string{"TUE"}},
+			},
+			now:      time.Date(2026, 10, 13, 19, 50, 0, 0, time.UTC), // Tue
+			leadTime: 15 * time.Minute,
+			want:     true,
+		},
+		{
+			// A lead window that crosses midnight starts on the day before the
+			// window's listed day.
+			name: "lead window crossing midnight applies the evening before",
+			windows: []OffHourWindow{
+				{Start: "00:30", End: "04:00", DaysOfWeek: []string{"THU"}},
+			},
+			now:      time.Date(2026, 10, 14, 23, 45, 0, 0, time.UTC), // Wed
+			leadTime: time.Hour,
+			want:     true,
+		},
+		{
+			name: "lead window crossing midnight applies after midnight on the listed day",
+			windows: []OffHourWindow{
+				{Start: "00:30", End: "04:00", DaysOfWeek: []string{"THU"}},
+			},
+			now:      time.Date(2026, 10, 15, 0, 15, 0, 0, time.UTC), // Thu
+			leadTime: time.Hour,
+			want:     true,
+		},
+		{
+			name: "lead window crossing midnight does not apply the evening of the listed day",
+			windows: []OffHourWindow{
+				{Start: "00:30", End: "04:00", DaysOfWeek: []string{"THU"}},
+			},
+			now:      time.Date(2026, 10, 15, 23, 45, 0, 0, time.UTC), // Thu evening, window is on FRI
+			leadTime: time.Hour,
+			want:     false,
+		},
+		{
+			name: "lead window crossing midnight does not apply two evenings before",
+			windows: []OffHourWindow{
+				{Start: "00:30", End: "04:00", DaysOfWeek: []string{"THU"}},
+			},
+			now:      time.Date(2026, 10, 13, 23, 45, 0, 0, time.UTC), // Tue evening
+			leadTime: time.Hour,
 			want:     false,
 		},
 	}

@@ -1,0 +1,18 @@
+# Controller and hibernator-api with a value taken from a Secret through extraEnv: the Valkey
+# address carries credentials, so valkey.addr stays empty and VALKEY_ADDR comes from the Secret.
+# Used by `ct lint`.
+apiServer:
+  enabled: true
+
+ui:
+  enabled: true
+  publicUrl: https://hibernator.example.com
+  session:
+    existingSecret: hibernator-ui-session
+
+extraEnv:
+  - name: VALKEY_ADDR
+    valueFrom:
+      secretKeyRef:
+        name: hibernator-valkey
+        key: addr

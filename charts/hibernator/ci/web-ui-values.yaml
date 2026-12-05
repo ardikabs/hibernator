@@ -1,0 +1,18 @@
+# Web UI: the UI presents a projected ServiceAccount
+# token and hibernator-api validates it with a TokenReview. No key is shared. Used by
+# `ct lint` so the API server and UI templates are rendered, which the default values leave
+# disabled. The session Secret is supplied rather than generated, as it would be under
+# `helm template` or Argo CD.
+valkey:
+  addr: valkey.hibernator-system.svc:6379
+
+apiServer:
+  enabled: true
+
+ui:
+  enabled: true
+  publicUrl: https://hibernator.example.com
+  session:
+    existingSecret: hibernator-ui-session
+  oauth:
+    existingSecret: hibernator-oauth

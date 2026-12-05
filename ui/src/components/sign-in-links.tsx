@@ -1,0 +1,47 @@
+"use client";
+
+import { usePathname, useSearchParams } from "next/navigation";
+import { Suspense } from "react";
+import { buildDevLoginHref, buildLoginHref } from "@/lib/auth/cookies";
+import type { OAuthProvider } from "@/lib/auth/providers";
+
+interface SignInLinksProps {
+  providers: OAuthProvider[];
+  // Subjects offered by development sign-in (BFF_DEV_LOGIN); empty when it is off.
+  devUsers?: string[];
+}
+
+function ProviderLinks({ providers, devUsers = [], returnTo }: SignInLinksProps & { returnTo: string | null }) {
+  return (
+    <div className="actions">
+      {providers.map((provider) => (
+        <a key={provider} href={buildLoginHref(provider, returnTo)} className="btn btn--primary">
+          Sign in with {provider === "github" ? "GitHub" : "GitLab"}
+        </a>
+      ))}
+      {devUsers.map((subject) => (
+        <a key={subject} href={buildDevLoginHref(subject, returnTo)} className="btn btn--primary">
+          Continue as {subject}
+        </a>
+      ))}
+    </div>
+  );
+}
+
+function ProviderLinksWithReturnTo({ providers, devUsers }: SignInLinksProps) {
+  const pathname = usePathname();
+  const search = useSearchParams().toString();
+  return (
+    <ProviderLinks providers={providers} devUsers={devUsers} returnTo={search ? `${pathname}?${search}` : pathname} />
+  );
+}
+
+// The dashboard layout renders the sign-in card in place of any page, so the
+// links send the user back to the page they asked for once OAuth completes.
+export function SignInLinks({ providers, devUsers }: SignInLinksProps) {
+  return (
+    <Suspense fallback={<ProviderLinks providers={providers} devUsers={devUsers} returnTo={null} />}>
+      <ProviderLinksWithReturnTo providers={providers} devUsers={devUsers} />
+    </Suspense>
+  );
+}

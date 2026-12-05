@@ -1,0 +1,12 @@
+# Build context for the root Dockerfile (controller and runner images).
+# Keep local artifacts and the Web UI's host-built files out of the context.
+.git
+bin
+dist
+.coverage
+website/site
+
+ui/node_modules
+ui/.next
+ui/.env*
+ui/tsconfig.tsbuildinfo
