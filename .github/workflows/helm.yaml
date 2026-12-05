@@ -15,6 +15,13 @@ on:
       - charts/**
       - hack/CHART_README.md.gotmpl
 
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Preview the release (version and notes) without tagging or publishing.'
+        type: boolean
+        default: false
+
 jobs:
   chart-test:
     name: Helm Chart Test
@@ -109,7 +116,7 @@ jobs:
   chart-release:
     name: Release Helm Chart
     needs: [chart-test]
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -152,6 +159,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           semantic_version: 24
+          dry_run: ${{ inputs.dry_run || false }}
           extra_plugins: |
             @semantic-release/git
             @semantic-release/exec
