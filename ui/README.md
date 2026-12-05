@@ -108,6 +108,8 @@ The BFF reads these environment variables. In the Helm chart they come from `ui.
 
 A provider is offered on the sign-in page only when its client ID and secret are set.
 
+`GET /api/auth/providers` doubles as the liveness and readiness probe. It returns 503 with the reason when `BFF_SESSION_SECRET` is missing or shorter than 32 characters, or `BFF_SESSION_TTL_SECONDS` is invalid, so a misconfigured pod never becomes Ready.
+
 ### Hosting Constraint
 
 The UI must be served from the root of its own host, such as `https://hibernator.example.com/`. Serving it under a path prefix such as `https://example.com/hibernator/` is not supported, with or without a reverse proxy that rewrites the prefix.
