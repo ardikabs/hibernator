@@ -1,3 +1,17 @@
+<a name="v1.8.0"></a>
+
+## [v1.8.0](https://github.com/ardikabs/hibernator/compare/v1.8.0-rc.3...v1.8.0) (2026-12-05)
+
+### ✨ Features
+
+* add Web UI (Hibernator Console) ([#223](https://github.com/ardikabs/hibernator/issues/223))
+* configure runner Job resource profiles ([#222](https://github.com/ardikabs/hibernator/issues/222))
+* [connector] probe only connectors used by active plans ([#218](https://github.com/ardikabs/hibernator/issues/218))
+
+### 🧹 Miscellaneous
+
+* move Annotations from wellknown/labels ([#221](https://github.com/ardikabs/hibernator/issues/221))
+
 <a name="v1.8.0-rc.3"></a>
 
 ## [v1.8.0-rc.3](https://github.com/ardikabs/hibernator/compare/v1.8.0-rc.2...v1.8.0-rc.3) (2026-11-21)
