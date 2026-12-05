@@ -2,8 +2,8 @@ apiVersion: v2
 name: hibernator
 description: A Helm chart for Hibernator Operator - Kubernetes-native time-based infrastructure hibernation.
 type: application
-version: 1.7.1
-appVersion: 
+version: 1.7.2
+appVersion: 1.8.0
 keywords:
   - kubernetes
   - operator
