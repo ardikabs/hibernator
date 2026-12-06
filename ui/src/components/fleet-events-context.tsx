@@ -2,6 +2,7 @@
 
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import type { FleetStreamEvent, FleetStreamEventType } from "@/lib/api/types";
+import { createStreamRecovery } from "@/lib/auth/refresh-client";
 import { createReconnectTracker, createReloadEvent } from "@/lib/hooks/reconnect-tracker";
 import { createSyncClock, type SyncTimes } from "@/lib/views/sync-status";
 
@@ -72,72 +73,92 @@ export function FleetEventsProvider({
     }
 
     setStatus("connecting");
-    const source = new EventSource(streamUrl, { withCredentials: true });
     // The stream only carries changes made while it is open. After a drop the
     // server may have missed events, so a reopen has to make the views reload.
     const reconnects = createReconnectTracker();
     const clock = createSyncClock();
+    let detach: () => void = () => {};
 
-    const handleIncoming = (event: MessageEvent<string>, fallbackType?: FleetStreamEventType) => {
-      setStatus("connected");
-      const parsed = parseFleetEvent(event.data, fallbackType);
+    const connect = () => {
+      detach();
+      const current = new EventSource(streamUrl, { withCredentials: true });
 
-      if (parsed?.type === "heartbeat") {
-        setSync(clock.beat(Date.now()));
-        return;
-      }
+      const handleIncoming = (event: MessageEvent<string>, fallbackType?: FleetStreamEventType) => {
+        setStatus("connected");
+        const parsed = parseFleetEvent(event.data, fallbackType);
 
-      setSync(clock.change(Date.now()));
-      if (!parsed) {
-        return;
-      }
+        if (parsed?.type === "heartbeat") {
+          setSync(clock.beat(Date.now()));
+          return;
+        }
 
-      setLastEvent(parsed);
-      setRevision((prev) => prev + 1);
-    };
+        setSync(clock.change(Date.now()));
+        if (!parsed) {
+          return;
+        }
 
-    const handleOpen = () => {
-      setStatus("connected");
-      clock.reset();
-      if (reconnects.open()) {
-        setLastEvent(createReloadEvent());
+        setLastEvent(parsed);
         setRevision((prev) => prev + 1);
-      }
-    };
-
-    const handleError = () => {
-      reconnects.error();
-      if (source.readyState === EventSource.CLOSED) {
-        setStatus("error");
-      } else {
-        setStatus("reconnecting");
-      }
-    };
-
-    const handleDefaultMessage = (event: MessageEvent<string>) => {
-      handleIncoming(event);
-    };
-
-    source.addEventListener("open", handleOpen);
-    source.addEventListener("error", handleError);
-    source.addEventListener("message", handleDefaultMessage);
-
-    const typedHandlers = STREAM_EVENT_TYPES.map((eventType) => {
-      const listener = (event: Event) => {
-        handleIncoming(event as MessageEvent<string>, eventType);
       };
-      source.addEventListener(eventType, listener);
-      return { eventType, listener };
+
+      const handleOpen = () => {
+        setStatus("connected");
+        recovery.opened();
+        clock.reset();
+        if (reconnects.open()) {
+          setLastEvent(createReloadEvent());
+          setRevision((prev) => prev + 1);
+        }
+      };
+
+      const handleError = () => {
+        reconnects.error();
+        setStatus("reconnecting");
+        if (current.readyState === EventSource.CLOSED) {
+          // The browser does not retry a closed stream, and the usual reason is an expired
+          // session. Try one refresh and one reconnect; giving up shows the error.
+          void recovery.closed();
+        }
+      };
+
+      const handleDefaultMessage = (event: MessageEvent<string>) => {
+        handleIncoming(event);
+      };
+
+      current.addEventListener("open", handleOpen);
+      current.addEventListener("error", handleError);
+      current.addEventListener("message", handleDefaultMessage);
+
+      const typedHandlers = STREAM_EVENT_TYPES.map((eventType) => {
+        const listener = (event: Event) => {
+          handleIncoming(event as MessageEvent<string>, eventType);
+        };
+        current.addEventListener(eventType, listener);
+        return { eventType, listener };
+      });
+
+      detach = () => {
+        current.removeEventListener("open", handleOpen);
+        current.removeEventListener("error", handleError);
+        current.removeEventListener("message", handleDefaultMessage);
+        for (const { eventType, listener } of typedHandlers) {
+          current.removeEventListener(eventType, listener);
+        }
+        current.close();
+        detach = () => {};
+      };
+    };
+
+    const recovery = createStreamRecovery({
+      reconnect: connect,
+      giveUp: () => setStatus("error"),
     });
 
+    connect();
+
     return () => {
-      source.removeEventListener("open", handleOpen);
-      source.removeEventListener("error", handleError);
-      source.removeEventListener("message", handleDefaultMessage);
-      for (const { eventType, listener } of typedHandlers) {
-        source.removeEventListener(eventType, listener);
-      }
-      source.close();
+      recovery.dispose();
+      detach();
     };
   }, [streamUrl]);
 

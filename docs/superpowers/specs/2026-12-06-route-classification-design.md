@@ -1,6 +1,7 @@
 # Route classification refactor (design)
 
-Status: implemented. Size: small change (one package, behavior-preserving).
+Status: implemented, then revised (see "Revision: policy keyed by the matched route" at the end,
+which supersedes the table walk and parts of Constraints and Non-goals below). Size: small change.
 
 ## Intent and why
 
@@ -129,3 +130,47 @@ Tests: the existing classify tests move to `route_test.go` unchanged. New tests:
   permission vocabulary, not route-specific.
 - The healthz bypass stays in `Handler`, not in the route table. The table's modes all run
   after authentication, and a public mode would reorder `Handler`, which is a non-goal.
+
+## Revision: policy keyed by the matched route (2026-12-06)
+
+Why: walking `routeTable` per request costs more as routes are added, and the matcher was a
+second parser of URLs the router had already parsed. The cost was small (about 140 ns for 27
+rows), so the driver is that a new route should add nothing per request and that the router and
+the policy cannot drift apart.
+
+What changed:
+
+- `routeTable` stays the readable policy and is compiled at init into `policy`, a map keyed by the
+  pattern the generated router registers (`"GET /api/v1/plans/{namespace}/{name}"`). Rows no longer
+  depend on order. The Chain of Responsibility walk is gone. Strategy (`decider`) and Decorator
+  (`withGuard`, `withActionMap`) are unchanged.
+- `Middleware.Handler` authenticates only (healthz bypass, token, identity headers, traversal).
+  `Middleware.Authorize` authorizes: it looks up `http.Request.Pattern`, reads `{param}` values
+  from `r.PathValue`, and runs the same Enforce / CanAccessNamespace switch as before. The server
+  installs it as the generated router's per-route `Middlewares`.
+- `server.New` records every pattern the generated code registers and fails if `auth.VerifyPolicy`
+  finds a route without a policy row or a row without a route.
+- healthz is a row with `routeModePublic`, because the router now registers it behind `Authorize`.
+  The unauthenticated bypass itself still lives in `Handler`.
+- `classifyRoute` and `pattern.match` no longer exist. The characterization tests keep their
+  assertions and run through a real `http.ServeMux` registered with every policy pattern.
+
+Behavior changes, accepted:
+
+- An authenticated request to a path the router does not serve now gets the router's 404, and a
+  wrong method on a known path gets 405, instead of 403. Unauthenticated callers still get 401
+  first, so route existence is not disclosed to them.
+- Parameter binding in the generated wrapper runs before `Authorize`, so a malformed parameter
+  on a route the caller may not use answers 400 where it used to answer 403.
+- A non-clean path (`//`) is redirected by the router for an authenticated caller instead of being
+  denied. The redirect target is authenticated and authorized again.
+
+Kept identical, and proven so: for every combination in a 9.5M method x path sweep (segments drawn
+from the route vocabulary plus near-misses, 8 methods) the new decision equals the original
+`classifyRoute` decision, with healthz now answering `routeModePublic`. HEAD stays denied on every
+route except healthz. A `{param}` value that is empty or contains `/` (an encoded `%2F`) is denied,
+which keeps an object like `team-a/x` from being forged out of one path segment.
+
+Not measured: the router's own matching cost. `decisionFor` itself takes about 37 ns for a route
+without params and 270-360 ns for a scoped route, almost all of it allocation (the `params` map, the
+value slice, the joined object), the same cost as before and now independent of the route's position.

@@ -6,6 +6,8 @@ Licensed under the Apache License, Version 2.0.
 package auth
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"sort"
 	"strings"
@@ -15,6 +17,25 @@ import (
 	"github.com/stretchr/testify/require"
 	"sigs.k8s.io/yaml"
 )
+
+// newPolicyMux is a router with one handler per policy pattern, registered the way the
+// OpenAPI-generated code registers its routes. onMatch sees every request the router matches.
+func newPolicyMux(onMatch func(r *http.Request)) *http.ServeMux {
+	mux := http.NewServeMux()
+	for key := range policy {
+		mux.HandleFunc(key, func(_ http.ResponseWriter, r *http.Request) { onMatch(r) })
+	}
+	return mux
+}
+
+// classifyRoute sends method and path through the router and returns the decision Authorize would
+// act on. A request the router does not match never reaches Authorize, so it is denied here.
+func classifyRoute(method, path string) routeDecision {
+	got := denyDecision()
+	newPolicyMux(func(r *http.Request) { got = decisionFor(r) }).
+		ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(method, path, nil))
+	return got
+}
 
 func TestClassifyConnectorRoutes(t *testing.T) {
 	cases := []struct {
@@ -128,22 +149,48 @@ func TestParsePattern(t *testing.T) {
 	}
 }
 
-func TestPatternMatch(t *testing.T) {
-	p := parsePattern("/plans/{namespace}/{name}")
+func TestDecisionFor(t *testing.T) {
+	deny := routeDecision{mode: routeModeDeny}
 
-	got, ok := p.match([]string{"plans", "team-a", "app"})
-	assert.True(t, ok)
-	assert.Equal(t, params{"namespace": "team-a", "name": "app"}, got)
+	t.Run("a request the router did not match is denied", func(t *testing.T) {
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/plans", nil)
+		assert.Equal(t, deny, decisionFor(r), "no Pattern set")
 
-	for _, parts := range [][]string{
-		{"plans", "team-a"},
-		{"plans", "team-a", "app", "x"},
-		{"Plans", "team-a", "app"},
-		{"plans", "", "app"},
-	} {
-		_, ok := p.match(parts)
-		assert.False(t, ok, parts)
+		r.Pattern = "GET /api/v1/not-a-route"
+		assert.Equal(t, deny, decisionFor(r), "Pattern without a policy row")
+	})
+
+	t.Run("a path value with a slash or nothing in it is denied", func(t *testing.T) {
+		for _, path := range []string{
+			"/api/v1/plans/team-a/app%2Fx",
+			"/api/v1/plans/team-a%2Fx/app",
+			"/api/v1/plans/team-a/..%2Fteam-b%2Fapp",
+		} {
+			assert.Equal(t, deny, classifyRoute(http.MethodGet, path), path)
+		}
+	})
+
+	t.Run("HEAD is denied on a GET route", func(t *testing.T) {
+		assert.Equal(t, deny, classifyRoute(http.MethodHead, "/api/v1/plans"))
+		assert.Equal(t, routeDecision{mode: routeModePublic}, classifyRoute(http.MethodHead, "/api/v1/healthz"))
+	})
+}
+
+func TestVerifyPolicy(t *testing.T) {
+	var all []string
+	for key := range policy {
+		all = append(all, key)
 	}
+	sort.Strings(all)
+	require.NoError(t, VerifyPolicy(all))
+
+	err := VerifyPolicy(append(append([]string{}, all...), "GET /api/v1/brand-new"))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "GET /api/v1/brand-new")
+
+	err = VerifyPolicy(all[1:])
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), all[0])
 }
 
 func TestDeciders(t *testing.T) {
@@ -213,13 +260,13 @@ func TestDeciders(t *testing.T) {
 	})
 }
 
+// Every row must be what the router resolves its own sample path to. Registering the patterns
+// also makes http.ServeMux panic if two of them are ambiguous.
 func TestRouteTableStructure(t *testing.T) {
-	seen := map[string]bool{}
-	for _, r := range routeTable {
-		key := r.method + " " + r.pattern.String()
-		assert.False(t, seen[key], "duplicate rule %s", key)
-		seen[key] = true
+	var matched string
+	mux := newPolicyMux(func(r *http.Request) { matched = r.Pattern })
 
+	for key, r := range policy {
 		parts := make([]string, len(r.pattern.segments))
 		for i, seg := range r.pattern.segments {
 			if seg.param != "" {
@@ -228,23 +275,14 @@ func TestRouteTableStructure(t *testing.T) {
 				parts[i] = seg.literal
 			}
 		}
-		var first *rule
-		for i := range routeTable {
-			c := &routeTable[i]
-			if c.method != r.method {
-				continue
-			}
-			if _, ok := c.pattern.match(parts); ok {
-				first = c
-				break
-			}
-		}
-		if assert.NotNil(t, first, "no rule matches its own sample %s /%s", r.method, strings.Join(parts, "/")) {
-			assert.Equal(t, r.pattern.String(), first.pattern.String(),
-				"%s is shadowed by %s", key, first.pattern.String())
-		}
+
+		matched = ""
+		mux.ServeHTTP(httptest.NewRecorder(),
+			httptest.NewRequest(r.method, strings.TrimSuffix(apiV1Prefix, "/")+"/"+strings.Join(parts, "/"), nil))
+		assert.Equal(t, key, matched, "the router resolves the sample path of %s to another route", key)
 	}
-	assert.Len(t, routeTable, 27)
+
+	assert.Panics(t, func() { compilePolicy([]rule{routeTable[0], routeTable[0]}) }, "duplicate rows")
 }
 
 func TestClassifyRouteEdgeCases(t *testing.T) {
@@ -272,8 +310,8 @@ func TestClassifyRouteEdgeCases(t *testing.T) {
 }
 
 // routeTable and the OpenAPI spec must list the same operations, so a route added to one and
-// forgotten in the other fails here. The healthz probe is the one exception: Middleware.Handler
-// answers it before authentication, so it has no row.
+// forgotten in the other fails here. The server also checks the table against the routes the
+// generated router registers (VerifyPolicy), which catches a spec change that was not regenerated.
 func TestRouteTableMatchesOpenAPISpec(t *testing.T) {
 	raw, err := os.ReadFile("../../../api/openapi/v1/openapi.yaml")
 	require.NoError(t, err)
@@ -284,8 +322,6 @@ func TestRouteTableMatchesOpenAPISpec(t *testing.T) {
 	require.NoError(t, yaml.Unmarshal(raw, &doc))
 	require.NotEmpty(t, doc.Paths)
 
-	// Table patterns keep the leading slash that apiV1Prefix consumes.
-	prefix := strings.TrimSuffix(apiV1Prefix, "/")
 	httpMethods := map[string]bool{
 		"get": true, "put": true, "post": true, "delete": true,
 		"patch": true, "head": true, "options": true,
@@ -294,18 +330,14 @@ func TestRouteTableMatchesOpenAPISpec(t *testing.T) {
 	for path, item := range doc.Paths {
 		for key := range item {
 			if httpMethods[key] {
-				spec[strings.ToUpper(key)+" "+strings.TrimPrefix(path, prefix)] = true
+				spec[strings.ToUpper(key)+" "+path] = true
 			}
 		}
 	}
 
-	healthz := "GET " + strings.TrimPrefix(healthzPath, prefix)
-	require.True(t, spec[healthz], "spec must declare %s", healthz)
-	delete(spec, healthz)
-
 	table := map[string]bool{}
-	for _, r := range routeTable {
-		table[r.method+" "+r.pattern.String()] = true
+	for key := range policy {
+		table[key] = true
 	}
 
 	var missingFromTable, missingFromSpec []string

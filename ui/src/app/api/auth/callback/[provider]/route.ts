@@ -2,19 +2,19 @@ import crypto from "node:crypto";
 import { NextResponse, type NextRequest } from "next/server";
 import {
   buildClearedCookieOptions,
-  buildTokenCookieOptions,
   isSecureCookie,
   OAUTH_STATE_COOKIE_NAME,
   sanitizeReturnTo,
-  TOKEN_COOKIE_NAME,
 } from "@/lib/auth/cookies";
-import { issueSession, loadSessionConfig } from "@/lib/auth/session";
+import { loadSessionConfig } from "@/lib/auth/session";
+import { SessionStoreUnavailableError } from "@/lib/auth/session-store";
 import {
   exchangeCodeForIdentity,
   isSupportedProvider,
   loadOAuthConfigFromEnv,
 } from "@/lib/auth/providers";
 import { buildCallbackUrl, resolvePublicOrigin } from "@/lib/auth/origin";
+import { createSession, setSessionCookies } from "../../session-flow";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -91,7 +91,7 @@ export async function GET(
 
     // Exchange authorization code for identity and discard provider token immediately.
     const identity = await exchangeCodeForIdentity(provider, oauthConfig, code, callbackUrl);
-    const { token, ttlSeconds } = await issueSession(identity, sessionConfig);
+    const issued = await createSession(identity, sessionConfig);
 
     const safeReturnTo = sanitizeReturnTo(stored.returnTo);
     const redirectTarget = new URL(safeReturnTo, resolvePublicOrigin(request.url, request.headers));
@@ -99,9 +99,13 @@ export async function GET(
     const secure = isSecureCookie();
 
     response.cookies.set(OAUTH_STATE_COOKIE_NAME, "", buildClearedCookieOptions(secure));
-    response.cookies.set(TOKEN_COOKIE_NAME, token, buildTokenCookieOptions(ttlSeconds, secure));
+    setSessionCookies(response, issued, sessionConfig, secure);
     return response;
   } catch (err) {
+    if (err instanceof SessionStoreUnavailableError) {
+      console.error("hibernator-ui: session store unavailable during sign-in");
+      return clearStateAndError(503, "session_store_unavailable", "The session store is unavailable");
+    }
     const message = err instanceof Error ? err.message : "OAuth2 callback exchange failed";
     return clearStateAndError(502, "oauth_exchange_failed", message);
   }

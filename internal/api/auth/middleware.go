@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"path"
 	"slices"
 	"strings"
 
@@ -103,8 +102,10 @@ func NewMiddleware(cfg MiddlewareConfig) (*Middleware, error) {
 	}, nil
 }
 
-// Handler wraps next with AuthN and Casbin AuthZ checks.
-// Its signature matches func(http.Handler) http.Handler for net/http and oapi-codegen std-http-server.
+// Handler wraps next with authentication: it admits the public healthz probe, validates the
+// bearer token, attaches the Principal, and rejects path traversal. It does not authorize.
+// Wrap each route with Authorize for that, and register both so no route is served unchecked.
+// Its signature matches func(http.Handler) http.Handler for net/http.
 func (m *Middleware) Handler(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.URL.Path == healthzPath {
@@ -140,18 +141,37 @@ func (m *Middleware) Handler(next http.Handler) http.Handler {
 			return
 		}
 
-		decision := classifyRoute(r.Method, path.Clean(r.URL.Path))
+		next.ServeHTTP(w, r)
+	})
+}
+
+// Authorize wraps a route with its Casbin check. It must run after the router has matched the
+// request (http.Request.Pattern) and after Handler has authenticated it, so install it as the
+// router's per-route middleware. A route with no policy row is denied.
+// Its signature matches v1.MiddlewareFunc.
+func (m *Middleware) Authorize(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		decision := decisionFor(r)
+		if decision.mode == routeModePublic {
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		principal, ok := PrincipalFromContext(r.Context())
+		if !ok {
+			writeJSONError(w, http.StatusUnauthorized, "unauthorized", "missing authenticated principal")
+			return
+		}
+
 		switch decision.mode {
 		case routeModeAuthenticatedOnly:
 			next.ServeHTTP(w, r)
-			return
 		case routeModeScoped:
 			if !m.enforcer.Enforce(principal, decision.resource, decision.action, decision.object) {
 				writeJSONError(w, http.StatusForbidden, "forbidden", "insufficient permissions")
 				return
 			}
 			next.ServeHTTP(w, r)
-			return
 		case routeModeCollection:
 			ns := strings.TrimSpace(r.URL.Query().Get("namespace"))
 			if !m.enforcer.CanAccessNamespace(principal, decision.resource, decision.action, ns) {
@@ -159,10 +179,8 @@ func (m *Middleware) Handler(next http.Handler) http.Handler {
 				return
 			}
 			next.ServeHTTP(w, r)
-			return
 		default:
 			writeJSONError(w, http.StatusForbidden, "forbidden", "access denied")
-			return
 		}
 	})
 }

@@ -18,6 +18,9 @@ For example, `kubectl create token <serviceaccount> --audience hibernator-api`. 
 - **The trusted UI ServiceAccount** (`apiServer.auth.trustedServiceAccount`, the UI's own by default): the end user, named by the `X-Hibernator-User` header (required), `X-Hibernator-Email` and `X-Hibernator-Groups` (comma-separated). A request without `X-Hibernator-User` is refused with `401`.
 - **Any other ServiceAccount**: that ServiceAccount, with the subject `sa:<namespace>/<name>` and the group `sa-ns:<namespace>`. The `X-Hibernator-*` headers are ignored.
 
+!!! warning
+    Because `hibernator-api` trusts `X-Hibernator-*` headers from the trusted UI ServiceAccount, anyone who can obtain an `hibernator-api`-audience token for it (via UI pod compromise or Kubernetes `serviceaccounts/token` permission) can impersonate any user or group. Keep `serviceaccounts/token` and `pods/portforward` RBAC tight, dedicate that ServiceAccount exclusively to `hibernator-ui`, and restrict `hibernator-api:8090` ingress with a NetworkPolicy.
+
 The subject and groups are what the [access policy](../user-guides/web-ui.md#access-control) matches. See [Sessions and API Authentication](../user-guides/web-ui.md#sessions-and-api-authentication).
 
 | Status | Meaning |

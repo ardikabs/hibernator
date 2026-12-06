@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import type { ReactNode } from "react";
+import { SessionKeeper } from "./session-keeper";
 import { SignOutButton } from "./sign-out-button";
 import { SyncIndicator } from "./sync-indicator";
 import { AppFooter } from "./app-footer";
@@ -15,8 +16,16 @@ export interface DashboardPrincipal {
   groups: string[];
 }
 
+export interface DashboardSession {
+  // True when the BFF renews sessions; false leaves the session exactly as it was.
+  refresh: boolean;
+  // When the access cookie expires, as an ISO time.
+  expiresAt: string;
+}
+
 export interface DashboardShellProps {
   principal: DashboardPrincipal;
+  session?: DashboardSession;
   children: ReactNode;
 }
 
@@ -54,7 +63,7 @@ const NAV_ITEMS: readonly NavItem[] = [
   },
 ];
 
-export function DashboardShell({ principal, children }: DashboardShellProps) {
+export function DashboardShell({ principal, session, children }: DashboardShellProps) {
   const pathname = usePathname() || "/";
   const { mode, setMode, viewerTimezone } = useTimezonePreference();
   const displayIdentity = principal.email?.trim() || principal.subject;
@@ -65,6 +74,7 @@ export function DashboardShell({ principal, children }: DashboardShellProps) {
 
   return (
     <div className="app-shell">
+      {session ? <SessionKeeper enabled={session.refresh} expiresAt={session.expiresAt} /> : null}
       <header className="topbar">
         <div className="topbar__inner">
           <div className="topbar__brand-nav">

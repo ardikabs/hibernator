@@ -42,7 +42,7 @@ func TestNewMiddlewareValidation(t *testing.T) {
 }
 
 func TestMiddlewareAuthNAndAuthZ(t *testing.T) {
-	policy := `
+	rbacPolicy := `
 p, role:team-a-editor, plans, get, team-a/*, allow
 p, role:team-a-editor, plans, create, team-a/*, allow
 p, role:team-a-editor, plans, update, team-a/*, allow
@@ -58,7 +58,7 @@ p, user:alice, plans, delete, team-a/protected, deny
 
 g, grp:team-a, role:team-a-editor
 `
-	enforcer, err := NewEnforcer(policy, "")
+	enforcer, err := NewEnforcer(rbacPolicy, "")
 	require.NoError(t, err)
 
 	mw, err := NewMiddleware(MiddlewareConfig{
@@ -77,7 +77,13 @@ g, grp:team-a, role:team-a-editor
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
 	})
-	handler := mw.Handler(backend)
+	// The same wiring the server uses: authentication around the router, authorization around
+	// every route the router serves.
+	mux := http.NewServeMux()
+	for key := range policy {
+		mux.Handle(key, mw.Authorize(backend))
+	}
+	handler := mw.Handler(mux)
 
 	aliceToken := "alice-token"
 	noRoleToken := "nobody-token"
@@ -131,7 +137,7 @@ g, grp:team-a, role:team-a-editor
 	})
 
 	t.Run("the revoke endpoint no longer exists", func(t *testing.T) {
-		assertErrorJSON(t, doReq(http.MethodPost, "/api/v1/auth/revoke", "Bearer "+noRoleToken), http.StatusForbidden, "forbidden")
+		assert.Equal(t, http.StatusNotFound, doReq(http.MethodPost, "/api/v1/auth/revoke", "Bearer "+noRoleToken).Code)
 	})
 
 	t.Run("scoped plans, exceptions, and logs endpoints", func(t *testing.T) {
@@ -156,6 +162,10 @@ g, grp:team-a, role:team-a-editor
 
 		// Path traversal blocked even with valid token
 		assertErrorJSON(t, doReq(http.MethodGet, "/api/v1/plans/team-b/../team-a/app", "Bearer "+aliceToken), http.StatusForbidden, "forbidden")
+
+		// An encoded slash cannot smuggle a second path segment into the object being authorized
+		assertErrorJSON(t, doReq(http.MethodGet, "/api/v1/plans/team-a/..%2Fteam-b%2Fapp", "Bearer "+aliceToken), http.StatusForbidden, "forbidden")
+		assertErrorJSON(t, doReq(http.MethodGet, "/api/v1/plans/team-a%2Fx/app", "Bearer "+aliceToken), http.StatusForbidden, "forbidden")
 	})
 
 	t.Run("collection routes with namespace-scoped roles", func(t *testing.T) {
@@ -181,8 +191,31 @@ g, grp:team-a, role:team-a-editor
 		assertErrorJSON(t, doReq(http.MethodPost, "/api/v1/plans", "Bearer "+noRoleToken), http.StatusForbidden, "forbidden")
 	})
 
-	t.Run("unrecognized routes fail closed with 403", func(t *testing.T) {
-		assertErrorJSON(t, doReq(http.MethodGet, "/api/v1/unknown", "Bearer "+aliceToken), http.StatusForbidden, "forbidden")
-		assertErrorJSON(t, doReq(http.MethodPost, "/api/v1/me", "Bearer "+aliceToken), http.StatusForbidden, "forbidden")
+	t.Run("a route the router does not serve never reaches the backend", func(t *testing.T) {
+		// Authenticated callers get the router's answer. It is a non-2xx either way.
+		assert.Equal(t, http.StatusNotFound, doReq(http.MethodGet, "/api/v1/unknown", "Bearer "+aliceToken).Code)
+		assert.Equal(t, http.StatusMethodNotAllowed, doReq(http.MethodPost, "/api/v1/me", "Bearer "+aliceToken).Code)
+		assert.Nil(t, seenPrincipal)
+
+		// Unauthenticated callers learn nothing about which routes exist.
+		assertErrorJSON(t, doReq(http.MethodGet, "/api/v1/unknown", ""), http.StatusUnauthorized, "unauthorized")
+		assertErrorJSON(t, doReq(http.MethodPost, "/api/v1/me", ""), http.StatusUnauthorized, "unauthorized")
+	})
+
+	t.Run("HEAD is not served on GET routes", func(t *testing.T) {
+		assertErrorJSON(t, doReq(http.MethodHead, "/api/v1/plans", "Bearer "+aliceToken), http.StatusForbidden, "forbidden")
+		assertErrorJSON(t, doReq(http.MethodHead, "/api/v1/me", "Bearer "+aliceToken), http.StatusForbidden, "forbidden")
+	})
+
+	t.Run("a route registered without a policy row is denied", func(t *testing.T) {
+		stray := http.NewServeMux()
+		stray.Handle("GET /api/v1/stray", mw.Authorize(backend))
+		strayHandler := mw.Handler(stray)
+
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/stray", nil)
+		req.Header.Set("Authorization", "Bearer "+aliceToken)
+		rec := httptest.NewRecorder()
+		strayHandler.ServeHTTP(rec, req)
+		assertErrorJSON(t, rec, http.StatusForbidden, "forbidden")
 	})
 }

@@ -8,7 +8,7 @@ package auth
 import (
 	"fmt"
 	"net/http"
-	"slices"
+	"sort"
 	"strings"
 )
 
@@ -19,6 +19,9 @@ const (
 	routeModeAuthenticatedOnly
 	routeModeScoped
 	routeModeCollection
+	// routeModePublic is reached without authentication. Only the healthz probe uses it, and
+	// only because Middleware.Handler lets that one path through unauthenticated.
+	routeModePublic
 )
 
 type routeDecision struct {
@@ -97,31 +100,6 @@ func parsePattern(raw string) pattern {
 // String returns the pattern as it was written.
 func (p pattern) String() string { return p.raw }
 
-// match reports whether parts fit the pattern: same length, equal literals (case-sensitive),
-// and every {param} captures its part.
-func (p pattern) match(parts []string) (params, bool) {
-	if len(parts) != len(p.segments) {
-		return nil, false
-	}
-	var captured params
-	for i, seg := range p.segments {
-		if seg.param == "" {
-			if seg.literal != parts[i] {
-				return nil, false
-			}
-			continue
-		}
-		if parts[i] == "" {
-			return nil, false
-		}
-		if captured == nil {
-			captured = params{}
-		}
-		captured[seg.param] = parts[i]
-	}
-	return captured, true
-}
-
 // decider is the Strategy that turns the params captured by a matched pattern into a
 // routeDecision.
 type decider interface {
@@ -133,6 +111,13 @@ type deciderFunc func(p params) routeDecision
 func (f deciderFunc) Decide(p params) routeDecision { return f(p) }
 
 func denyDecision() routeDecision { return routeDecision{mode: routeModeDeny} }
+
+// public needs neither a session nor a permission check.
+func public() decider {
+	return deciderFunc(func(params) routeDecision {
+		return routeDecision{mode: routeModePublic}
+	})
+}
 
 // authenticatedOnly requires a valid session and no permission check.
 func authenticatedOnly() decider {
@@ -221,9 +206,14 @@ func route(method, rawPattern string, d decider) rule {
 func isConnectorKind(kind string) bool { return kind == "CloudProvider" || kind == "K8SCluster" }
 
 // routeTable is the authorization policy: which method and path may reach which resource and
-// action. It is ordered and the first matching rule wins; no pattern may shadow a later one.
-// Anything not listed is denied. Each (method, pattern) is its own row.
+// action. Each (method, pattern) is its own row, and the order is only for reading. A route the
+// router serves but this table omits is refused at startup (VerifyPolicy) and denied at request
+// time.
 var routeTable = []rule{
+	// Middleware.Handler answers the probe before authentication; this row is what lets the
+	// router's own registration of it pass VerifyPolicy and Authorize.
+	route(http.MethodGet, "/healthz", public()),
+
 	route(http.MethodGet, "/me", authenticatedOnly()),
 	// The executor catalog is static product data, not cluster state.
 	route(http.MethodGet, "/executors", authenticatedOnly()),
@@ -271,27 +261,84 @@ var routeTable = []rule{
 		scoped(ResourceLogs, ActionGet, "namespace", "plan")),
 }
 
-// classifyRoute walks routeTable as a Chain of Responsibility: the table is ordered and the
-// first rule whose method and pattern match decides; if none does, the request is denied. A path
-// outside apiV1Prefix, empty after it, or with an empty segment is denied before the walk.
-func classifyRoute(method, cleanPath string) routeDecision {
-	rel, ok := strings.CutPrefix(cleanPath, apiV1Prefix)
-	if !ok || rel == "" {
+// policy indexes routeTable by the pattern the router registers for each route, such as
+// "GET /api/v1/plans/{namespace}/{name}". Authorizing a request is one lookup on the pattern
+// the router matched (http.Request.Pattern), so a new route adds no work per request.
+var policy = compilePolicy(routeTable)
+
+// compilePolicy indexes table by policyKey and panics on a duplicate row.
+func compilePolicy(table []rule) map[string]rule {
+	idx := make(map[string]rule, len(table))
+	for _, r := range table {
+		key := policyKey(r)
+		if _, dup := idx[key]; dup {
+			panic(fmt.Sprintf("duplicate route policy %q", key))
+		}
+		idx[key] = r
+	}
+	return idx
+}
+
+// policyKey is the pattern string the OpenAPI-generated router registers for r.
+func policyKey(r rule) string {
+	return r.method + " " + strings.TrimSuffix(apiV1Prefix, "/") + r.pattern.raw
+}
+
+// VerifyPolicy compares the patterns a router registered with the policy and reports every
+// route that has no policy row and every row whose route does not exist. The server calls it
+// at startup so the two cannot drift apart unnoticed.
+func VerifyPolicy(registered []string) error {
+	known := make(map[string]bool, len(registered))
+	var unprotected, orphaned []string
+	for _, p := range registered {
+		known[p] = true
+		if _, ok := policy[p]; !ok {
+			unprotected = append(unprotected, p)
+		}
+	}
+	for key := range policy {
+		if !known[key] {
+			orphaned = append(orphaned, key)
+		}
+	}
+	if len(unprotected) == 0 && len(orphaned) == 0 {
+		return nil
+	}
+	sort.Strings(unprotected)
+	sort.Strings(orphaned)
+	return fmt.Errorf("route policy is out of sync with the router: routes without a policy row %q, policy rows without a route %q",
+		unprotected, orphaned)
+}
+
+// decisionFor authorizes a request the router has already matched. It looks the matched pattern
+// up in policy and reads the {param} values the router captured. A request the router did not
+// match, a route without a policy row, a method other than the row's, and a path value that is
+// empty or contains "/" (an encoded %2F) are all denied.
+func decisionFor(r *http.Request) routeDecision {
+	rl, ok := policy[r.Pattern]
+	if !ok {
 		return denyDecision()
 	}
 
-	parts := strings.Split(rel, "/")
-	if slices.Contains(parts, "") {
-		return denyDecision()
-	}
-
-	for _, r := range routeTable {
-		if r.method != method {
+	var captured params
+	for _, seg := range rl.pattern.segments {
+		if seg.param == "" {
 			continue
 		}
-		if captured, ok := r.pattern.match(parts); ok {
-			return r.decider.Decide(captured)
+		v := r.PathValue(seg.param)
+		if v == "" || strings.Contains(v, "/") {
+			return denyDecision()
 		}
+		if captured == nil {
+			captured = params{}
+		}
+		captured[seg.param] = v
 	}
-	return denyDecision()
+
+	d := rl.decider.Decide(captured)
+	// A GET pattern also serves HEAD. Only the probe is meant to answer it.
+	if r.Method != rl.method && d.mode != routeModePublic {
+		return denyDecision()
+	}
+	return d
 }

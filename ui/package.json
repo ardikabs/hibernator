@@ -13,6 +13,7 @@
     "generate:api": "openapi-typescript ../api/openapi/v1/openapi.yaml -o src/lib/api/schema.d.ts"
   },
   "dependencies": {
+    "ioredis": "^6.1.1",
     "jose": "^6.0.10",
     "next": "^15.3.2",
     "openapi-fetch": "^0.13.6",

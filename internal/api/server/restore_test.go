@@ -225,7 +225,7 @@ func TestGetPlanRestoreRequiresRestorePermission(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, rec.Code)
 
 	rec = doReq(t, env.handler, http.MethodPut, "/api/v1/plans/team-a/app/restore", mintToken("github:alice"), map[string]any{})
-	assert.Equal(t, http.StatusForbidden, rec.Code, "restore data is read-only")
+	assert.Equal(t, http.StatusMethodNotAllowed, rec.Code, "restore data is read-only: the router has no PUT route")
 }
 
 func TestCurrentUserAdvertisesRestorePermission(t *testing.T) {

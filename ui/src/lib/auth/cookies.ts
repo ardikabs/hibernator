@@ -1,6 +1,10 @@
 import type { OAuthProvider } from "@/lib/auth/providers";
 
 export const TOKEN_COOKIE_NAME = "hibernator_token";
+export const REFRESH_COOKIE_NAME = "hibernator_refresh";
+export const SESSION_HINT_COOKIE_NAME = "hibernator_session_hint";
+// The refresh cookie is sent to this route only.
+export const REFRESH_COOKIE_PATH = "/api/auth/refresh";
 export const OAUTH_STATE_COOKIE_NAME = "hibernator_oauth_state";
 export const OAUTH_STATE_TTL_SECONDS = 300;
 
@@ -42,11 +46,33 @@ export function buildOAuthStateCookieOptions(secure = isSecureCookie()): CookieO
   };
 }
 
-export function buildClearedCookieOptions(secure = isSecureCookie()): CookieOptions {
+export function buildRefreshCookieOptions(idleSeconds: number, secure = isSecureCookie()): CookieOptions {
   return {
     httpOnly: true,
     sameSite: "lax",
+    path: REFRESH_COOKIE_PATH,
+    secure,
+    maxAge: idleSeconds,
+  };
+}
+
+// The hint holds no secret. Page scripts and the layout read it to learn that a refresh is worth trying.
+export function buildHintCookieOptions(idleSeconds: number, secure = isSecureCookie()): CookieOptions {
+  return {
+    httpOnly: false,
+    sameSite: "lax",
     path: "/",
+    secure,
+    maxAge: idleSeconds,
+  };
+}
+
+// A cookie is cleared only by a Set-Cookie with the path it was set with.
+export function buildClearedCookieOptions(secure = isSecureCookie(), path = "/"): CookieOptions {
+  return {
+    httpOnly: true,
+    sameSite: "lax",
+    path,
     secure,
     maxAge: 0,
   };
