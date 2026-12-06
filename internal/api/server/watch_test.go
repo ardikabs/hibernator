@@ -19,10 +19,12 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	toolscache "k8s.io/client-go/tools/cache"
+	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/cache/informertest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllertest"
+	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	hibernatorv1alpha1 "github.com/ardikabs/hibernator/api/v1alpha1"
 	"github.com/ardikabs/hibernator/internal/api/auth"
@@ -84,6 +86,7 @@ type watchEnv struct {
 	cache     *spyViewCache
 	bus       *recordingStreamBus
 	enforcer  *auth.Enforcer
+	recorder  *events.FakeRecorder
 }
 
 func newWatchEnv(t *testing.T) *watchEnv {
@@ -120,12 +123,13 @@ func newWatchEnv(t *testing.T) *watchEnv {
 		cache:     newSpyViewCache(),
 		bus:       &recordingStreamBus{MemoryStreamBus: NewMemoryStreamBus()},
 		enforcer:  enforcer,
+		recorder:  events.NewFakeRecorder(16),
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	require.NoError(t, setupInformerWatchers(ctx, fake, env.cache, env.bus, enforcer,
-		watchTestRBACNamespace, watchTestRBACName, logr.Discard()))
+		watchTestRBACNamespace, watchTestRBACName, env.recorder, logr.Discard()))
 	return env
 }
 
@@ -333,4 +337,118 @@ func TestWatchersBumpEpochOnceAfterInitialSync(t *testing.T) {
 	require.Eventually(t, func() bool { return env.cache.bumpCalls.Load() == 1 }, 2*time.Second, 10*time.Millisecond)
 	assert.Never(t, func() bool { return env.cache.bumpCalls.Load() > 1 }, 100*time.Millisecond, 10*time.Millisecond)
 	assert.Empty(t, env.bus.published(), "initial sync must not broadcast fleet events")
+}
+
+func gatherMetricValue(t *testing.T, name string, wantLabels map[string]string) float64 {
+	t.Helper()
+	families, err := ctrlmetrics.Registry.Gather()
+	require.NoError(t, err)
+	for _, fam := range families {
+		if fam.GetName() != name {
+			continue
+		}
+		for _, m := range fam.GetMetric() {
+			if len(wantLabels) > 0 {
+				matched := 0
+				for _, lp := range m.GetLabel() {
+					if v, ok := wantLabels[lp.GetName()]; ok && v == lp.GetValue() {
+						matched++
+					}
+				}
+				if matched != len(wantLabels) {
+					continue
+				}
+			}
+			if c := m.GetCounter(); c != nil {
+				return c.GetValue()
+			}
+			if g := m.GetGauge(); g != nil {
+				return g.GetValue()
+			}
+		}
+	}
+	return 0
+}
+
+func TestWatchersRBACReloadFailureEmitsEventAndMetrics(t *testing.T) {
+	env := newWatchEnv(t)
+	alice := &auth.Principal{Subject: "github:alice"}
+	cm := env.informers["ConfigMap"]
+
+	beforeSuccess := gatherMetricValue(t, "hibernator_api_rbac_reload_total", map[string]string{"result": "success"})
+	beforeErr := gatherMetricValue(t, "hibernator_api_rbac_reload_total", map[string]string{"result": "error"})
+
+	// Seed a valid initial policy.
+	validV1 := rbacConfigMap("1", "p, github:alice, plans, get, team-a/*, allow")
+	cm.AddInitial(validV1)
+	require.True(t, env.enforcer.Enforce(alice, auth.ResourcePlans, auth.ActionGet, "team-a/app"))
+	assert.Equal(t, float64(1), gatherMetricValue(t, "hibernator_api_rbac_policy_valid", nil))
+	assert.Equal(t, beforeSuccess+1, gatherMetricValue(t, "hibernator_api_rbac_reload_total", map[string]string{"result": "success"}))
+	assert.Empty(t, env.recorder.Events)
+
+	// Push a malformed RBAC ConfigMap update: must emit Warning RBACPolicyReloadFailed,
+	// flip APIRBACPolicyValid to 0, increment error counter, and keep previous policy.
+	malformedV2 := rbacConfigMap("2", "p, github:alice, plans, get, team-a/*") // missing eft
+	cm.Update(validV1, malformedV2)
+
+	assert.True(t, env.enforcer.Enforce(alice, auth.ResourcePlans, auth.ActionGet, "team-a/app"),
+		"previous policy must remain active after a malformed ConfigMap update")
+	assert.Equal(t, float64(0), gatherMetricValue(t, "hibernator_api_rbac_policy_valid", nil))
+	assert.Equal(t, beforeErr+1, gatherMetricValue(t, "hibernator_api_rbac_reload_total", map[string]string{"result": "error"}))
+
+	select {
+	case ev := <-env.recorder.Events:
+		assert.Contains(t, ev, "Warning RBACPolicyReloadFailed")
+		assert.Contains(t, ev, "failed to load Casbin RBAC policy; keeping previous policy")
+	case <-time.After(time.Second):
+		t.Fatal("expected Warning RBACPolicyReloadFailed event on malformed RBAC ConfigMap")
+	}
+
+	// Recover with a valid ConfigMap update: flips APIRBACPolicyValid back to 1
+	// and increments success counter.
+	validV3 := rbacConfigMap("3", "p, github:alice, exceptions, get, team-a/*, allow")
+	cm.Update(malformedV2, validV3)
+
+	assert.False(t, env.enforcer.Enforce(alice, auth.ResourcePlans, auth.ActionGet, "team-a/app"))
+	assert.True(t, env.enforcer.Enforce(alice, auth.ResourceExceptions, auth.ActionGet, "team-a/freeze"))
+	assert.Equal(t, float64(1), gatherMetricValue(t, "hibernator_api_rbac_policy_valid", nil))
+	assert.Equal(t, beforeSuccess+2, gatherMetricValue(t, "hibernator_api_rbac_reload_total", map[string]string{"result": "success"}))
+	assert.Empty(t, env.recorder.Events)
+}
+
+func TestWatchersDeduplicateInitialRBACResourceVersion(t *testing.T) {
+	env := newWatchEnv(t)
+	alice := &auth.Principal{Subject: "github:alice"}
+	cm := env.informers["ConfigMap"]
+
+	// Simulate loadInitialRBACPolicy having already loaded RV "10".
+	initialValid := rbacConfigMap("10", "p, github:alice, plans, get, dev/*, allow")
+	require.NoError(t, env.enforcer.LoadFromConfigMap(initialValid))
+
+	beforeSuccess := gatherMetricValue(t, "hibernator_api_rbac_reload_total", map[string]string{"result": "success"})
+	beforeErr := gatherMetricValue(t, "hibernator_api_rbac_reload_total", map[string]string{"result": "error"})
+
+	// Informer initial list replays the exact same RV "10": must be skipped (no double count).
+	cm.AddInitial(initialValid)
+	assert.Equal(t, beforeSuccess, gatherMetricValue(t, "hibernator_api_rbac_reload_total", map[string]string{"result": "success"}))
+	assert.True(t, env.enforcer.Enforce(alice, auth.ResourcePlans, auth.ActionGet, "dev/app"))
+
+	// Simulate a malformed RV "11" already attempted at startup: informer replay must not double-count or double-event.
+	initialBad := rbacConfigMap("11", "p, bad-rule")
+	require.Error(t, env.enforcer.LoadFromConfigMap(initialBad))
+	cm.AddInitial(initialBad)
+	assert.Equal(t, beforeErr, gatherMetricValue(t, "hibernator_api_rbac_reload_total", map[string]string{"result": "error"}))
+	assert.Empty(t, env.recorder.Events)
+
+	// A new RV "12" reloads normally.
+	updatedV12 := rbacConfigMap("12", "p, github:alice, plans, get, prod/*, allow")
+	cm.Update(initialBad, updatedV12)
+	assert.Equal(t, beforeSuccess+1, gatherMetricValue(t, "hibernator_api_rbac_reload_total", map[string]string{"result": "success"}))
+	assert.True(t, env.enforcer.Enforce(alice, auth.ResourcePlans, auth.ActionGet, "prod/app"))
+	assert.False(t, env.enforcer.Enforce(alice, auth.ResourcePlans, auth.ActionGet, "dev/app"))
+
+	// Deleting clears the seen RV so recreating with even the same RV reloads cleanly.
+	cm.Delete(updatedV12)
+	assert.Equal(t, beforeSuccess+2, gatherMetricValue(t, "hibernator_api_rbac_reload_total", map[string]string{"result": "success"}))
+	assert.False(t, env.enforcer.HasSeenConfigMapVersion("12"))
 }

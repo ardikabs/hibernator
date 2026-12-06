@@ -6,6 +6,7 @@ Licensed under the Apache License, Version 2.0.
 package auth
 
 import (
+	"fmt"
 	"sync"
 	"testing"
 
@@ -357,26 +358,213 @@ g, grp:db, role:db-viewer
 }
 
 func TestEnforcerConcurrentReadAndReload(t *testing.T) {
-	enf, err := NewEnforcer(`p, role:dev, plans, get, dev/*, allow`, "role:dev")
+	policyA := `
+p, role:dev, plans, get, dev/*, allow
+p, role:dev, plans, get, dev/secret, deny
+p, role:readonly, statusboard, get, */*, allow
+g, role:dev, role:readonly
+g, group:devs, role:dev
+`
+	policyB := `
+p, role:ops, plans, get, prod/*, allow
+p, role:ops, plans, get, prod/locked, deny
+p, role:readonly, statusboard, get, */*, allow
+g, role:ops, role:readonly
+g, group:devs, role:ops
+`
+	enf, err := NewEnforcer(policyA, "role:dev")
 	require.NoError(t, err)
 
-	p := &Principal{Subject: "alice"}
+	p := &Principal{Subject: "alice", Groups: []string{"group:devs"}}
+	items := []string{"dev/app", "dev/secret", "prod/app", "prod/locked", "staging/app"}
+
 	var wg sync.WaitGroup
-	for i := 0; i < 10; i++ {
+	for i := 0; i < 8; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for j := 0; j < 25; j++ {
+			for j := 0; j < 50; j++ {
 				_ = enf.Enforce(p, "plans", "get", "dev/app")
+				_ = enf.Enforce(p, "plans", "get", "prod/app")
+				_ = enf.CanAccessAny(p, "plans", "get")
+				_ = enf.CanAccessAll(p, "statusboard", "get")
+				_ = enf.CanAccessNamespace(p, "plans", "get", "dev")
+				got := FilterAuthorized(enf, p, "plans", "get", items, func(s string) string { return s })
+				// Every single FilterAuthorized call must observe a consistent snapshot:
+				// either policyA's result (["dev/app"]) or policyB's result (["prod/app"]).
+				if len(got) != 1 || (got[0] != "dev/app" && got[0] != "prod/app") {
+					t.Errorf("FilterAuthorized observed mixed policy snapshot: %v", got)
+				}
 			}
 		}()
 	}
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		for j := 0; j < 10; j++ {
-			_ = enf.Reload(`p, role:dev, plans, get, dev/*, allow`, "role:dev")
+		for j := 0; j < 40; j++ {
+			if j%2 == 0 {
+				_ = enf.Reload(policyB, "role:ops")
+			} else {
+				_ = enf.Reload(policyA, "role:dev")
+			}
 		}
 	}()
 	wg.Wait()
+}
+
+func TestFilterAuthorizedAtomicSnapshotAndShortCircuit(t *testing.T) {
+	policyA := `
+p, role:viewer, plans, get, team-a/*, allow
+p, role:viewer, plans, get, team-a/secret, deny
+g, group:eng, role:viewer
+`
+	policyB := `
+p, role:viewer, plans, get, team-b/*, allow
+g, group:eng, role:viewer
+`
+	enf, err := NewEnforcer(policyA, "")
+	require.NoError(t, err)
+
+	p := &Principal{Subject: "alice", Groups: []string{"group:eng"}}
+	items := []string{"team-a/app1", "team-a/secret", "team-b/app2", "team-a/app3"}
+
+	// Trigger a Reload right after the first item is evaluated. Because FilterAuthorized
+	// snapshots the policy once before iterating, every item in this call must be filtered
+	// against policyA rather than splitting across policyA and policyB.
+	reloaded := false
+	gotFirst := FilterAuthorized(enf, p, "plans", "get", items, func(item string) string {
+		if !reloaded {
+			reloaded = true
+			require.NoError(t, enf.Reload(policyB, ""))
+		}
+		return item
+	})
+	assert.Equal(t, []string{"team-a/app1", "team-a/app3"}, gotFirst)
+
+	// The next call snapshots policyB cleanly.
+	gotSecond := FilterAuthorized(enf, p, "plans", "get", items, func(item string) string { return item })
+	assert.Equal(t, []string{"team-b/app2"}, gotSecond)
+
+	// Short-circuit: when no allow rules apply, objFn must not be called at all.
+	objCalls := 0
+	denied := FilterAuthorized(enf, p, "plans", "delete", items, func(item string) string {
+		objCalls++
+		return item
+	})
+	assert.NotNil(t, denied)
+	assert.Empty(t, denied)
+	assert.Zero(t, objCalls, "objFn must not be called when principal has no applicable allow rules")
+}
+
+func BenchmarkFilterAuthorized(b *testing.B) {
+	policy := `
+p, role:admin, *, *, *, allow
+p, role:dev, plans, get, team-*/*, allow
+p, role:dev, plans, update, team-a/*, allow
+p, role:dev, exceptions, get, team-*/*, allow
+p, role:dev, connectors, get, team-*/*, allow
+p, role:restricted, plans, get, team-a/secret-*, deny
+p, role:readonly, statusboard, get, */*, allow
+g, role:dev, role:readonly
+g, group:devs, role:dev
+g, group:restricted, role:restricted
+`
+	enf, err := NewEnforcer(policy, "")
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	p := &Principal{
+		Subject: "user:alice",
+		Groups:  []string{"group:devs", "group:restricted"},
+	}
+
+	items := make([]string, 200)
+	for i := range items {
+		switch i % 4 {
+		case 0:
+			items[i] = fmt.Sprintf("team-a/plan-%d", i)
+		case 1:
+			items[i] = fmt.Sprintf("team-a/secret-%d", i)
+		case 2:
+			items[i] = fmt.Sprintf("team-b/plan-%d", i)
+		default:
+			items[i] = fmt.Sprintf("prod/plan-%d", i)
+		}
+	}
+	objFn := func(s string) string { return s }
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = FilterAuthorized(enf, p, "plans", "get", items, objFn)
+	}
+}
+
+// TestEnforceMatchesCasbinModel guards equivalence between the pure-Go Enforce evaluator and the
+// Casbin RBACModel expression (with cross-identity deny override), so edits to RBACModel cannot
+// silently diverge from runtime enforcement.
+func TestEnforceMatchesCasbinModel(t *testing.T) {
+	policy := `
+p, role:readonly, plans, get, */*, allow
+p, role:dev, plans, *, dev-*/*, allow
+p, role:ops, plans, suspend, prod/*, allow
+p, role:restricted, plans, *, */secret-*, deny
+p, role:restricted, plans, delete, */*, deny
+p, github:bob, exceptions, create, team-b/*, allow
+g, role:dev, role:readonly
+g, group:devs, role:dev
+g, group:ops, role:ops
+g, github:carol, role:restricted
+`
+	enf, err := NewEnforcer(policy, "role:readonly")
+	if err != nil {
+		t.Fatalf("NewEnforcer failed: %v", err)
+	}
+
+	principals := []*Principal{
+		{Subject: "github:alice", Groups: []string{"group:devs"}},
+		{Subject: "github:bob", Groups: []string{"group:ops"}},
+		{Subject: "github:carol", Groups: []string{"group:devs", "group:ops"}},
+		{Subject: "github:stranger"},
+		{Subject: "role:ops", Groups: []string{"role:dev"}}, // role: spoofing must be stripped
+	}
+	resources := []string{"plans", "exceptions", "connectors"}
+	actions := []string{"get", "create", "update", "delete", "suspend"}
+	objects := []string{"dev-1/app", "dev-1/secret-db", "prod/app", "team-b/freeze"}
+
+	// Reference evaluation using casbin.Enforcer directly (matching RBACModel + deny override across all identities).
+	casbinReference := func(p *Principal, res, act, obj string) bool {
+		scope, ok := enf.scopeFor(p)
+		if !ok {
+			return false
+		}
+		for _, r := range scope.state.denyRules {
+			if globMatch(res, r.res) && globMatch(act, r.act) && globMatch(obj, r.obj) &&
+				anySubjectMatches(scope.roles, scope.identities, r.sub) {
+				return false
+			}
+		}
+		for _, id := range scope.identities {
+			allowed, err := scope.state.enforcer.Enforce(id, res, act, obj)
+			if err == nil && allowed {
+				return true
+			}
+		}
+		return false
+	}
+
+	for _, p := range principals {
+		for _, res := range resources {
+			for _, act := range actions {
+				for _, obj := range objects {
+					got := enf.Enforce(p, res, act, obj)
+					want := casbinReference(p, res, act, obj)
+					if got != want {
+						t.Fatalf("Enforce(%q, %v, %q, %q, %q) = %v, want %v (Casbin model mismatch)",
+							p.Subject, p.Groups, res, act, obj, got, want)
+					}
+				}
+			}
+		}
+	}
 }

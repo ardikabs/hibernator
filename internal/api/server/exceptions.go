@@ -108,7 +108,7 @@ func (s *Server) CreateException(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !s.enforcer.Enforce(principal, auth.ResourceExceptions, auth.ActionCreate, ns+"/"+name) {
+	if !s.enforceAndAudit(r, principal, auth.ResourceExceptions, auth.ActionCreate, ns+"/"+name) {
 		writeError(w, http.StatusForbidden, "forbidden", "insufficient permissions", nil)
 		return
 	}

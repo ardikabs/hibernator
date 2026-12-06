@@ -354,6 +354,12 @@ func (s *Server) GetCurrentUser(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) enforceAndAudit(r *http.Request, principal *auth.Principal, resource, action, object string) bool {
+	allowed := s.enforcer.Enforce(principal, resource, action, object)
+	auth.RecordAuthzDecision(s.log, r, principal, resource, action, object, allowed)
+	return allowed
+}
+
 func writeJSON(w http.ResponseWriter, statusCode int, payload any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(statusCode)

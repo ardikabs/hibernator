@@ -13,6 +13,8 @@ import (
 	"strings"
 
 	"github.com/go-logr/logr"
+
+	"github.com/ardikabs/hibernator/internal/metrics"
 )
 
 const (
@@ -167,7 +169,9 @@ func (m *Middleware) Authorize(next http.Handler) http.Handler {
 		case routeModeAuthenticatedOnly:
 			next.ServeHTTP(w, r)
 		case routeModeScoped:
-			if !m.enforcer.Enforce(principal, decision.resource, decision.action, decision.object) {
+			allowed := m.enforcer.Enforce(principal, decision.resource, decision.action, decision.object)
+			RecordAuthzDecision(m.logger, r, principal, decision.resource, decision.action, decision.object, allowed)
+			if !allowed {
 				writeJSONError(w, http.StatusForbidden, "forbidden", "insufficient permissions")
 				return
 			}
@@ -175,14 +179,85 @@ func (m *Middleware) Authorize(next http.Handler) http.Handler {
 		case routeModeCollection:
 			ns := strings.TrimSpace(r.URL.Query().Get("namespace"))
 			if !m.enforcer.CanAccessNamespace(principal, decision.resource, decision.action, ns) {
+				recordAuthzDecision(m.logger, r, principal, decision.resource, decision.action, "namespace", ns, false)
 				writeJSONError(w, http.StatusForbidden, "forbidden", "insufficient permissions")
 				return
 			}
+			// Mutating collection endpoints (POST /plans, /exceptions, /connectors) read the target
+			// namespace/name from the JSON body inside the handler. Defer allow/deny recording to
+			// the handler so passing this coarse namespace pre-check does not emit a premature
+			// "authz allowed" log or metric for a request the handler later denies.
+			if !isMutatingMethod(r.Method) {
+				recordAuthzDecision(m.logger, r, principal, decision.resource, decision.action, "namespace", ns, true)
+			}
 			next.ServeHTTP(w, r)
 		default:
+			RecordAuthzDecision(m.logger, r, principal, decision.resource, decision.action, decision.object, false)
 			writeJSONError(w, http.StatusForbidden, "forbidden", "access denied")
 		}
 	})
+}
+
+// RecordAuthzDecision records a Casbin authorization decision metric and emits a structured
+// audit log for denials and allowed mutating requests. Empty resource or action values are
+// normalized to "unknown". Handler-level authorization checks (such as POST collection creates
+// and cross-namespace reference checks) call this so metrics and audit logs match Middleware.Authorize.
+func RecordAuthzDecision(logger logr.Logger, r *http.Request, principal *Principal, resource, action, object string, allowed bool) {
+	recordAuthzDecision(logger, r, principal, resource, action, "object", object, allowed)
+}
+
+func recordAuthzDecision(logger logr.Logger, r *http.Request, principal *Principal, resource, action, targetKey, targetVal string, allowed bool) {
+	res := resource
+	if res == "" {
+		res = "unknown"
+	}
+	act := action
+	if act == "" {
+		act = "unknown"
+	}
+
+	var subject, method, pattern string
+	if principal != nil {
+		subject = principal.Subject
+	}
+	if r != nil {
+		method = r.Method
+		pattern = r.Pattern
+	}
+
+	if !allowed {
+		metrics.APIAuthzDecisionsTotal.WithLabelValues(res, act, "deny").Inc()
+		logger.Info("authz denied",
+			"subject", subject,
+			"method", method,
+			"pattern", pattern,
+			"resource", res,
+			"action", act,
+			targetKey, targetVal,
+		)
+		return
+	}
+
+	metrics.APIAuthzDecisionsTotal.WithLabelValues(res, act, "allow").Inc()
+	if isMutatingMethod(method) {
+		logger.Info("authz allowed",
+			"subject", subject,
+			"method", method,
+			"pattern", pattern,
+			"resource", res,
+			"action", act,
+			targetKey, targetVal,
+		)
+	}
+}
+
+func isMutatingMethod(method string) bool {
+	switch method {
+	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+		return true
+	default:
+		return false
+	}
 }
 
 func stripIdentityHeaders(h http.Header) {

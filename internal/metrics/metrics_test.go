@@ -158,6 +158,9 @@ func TestMetricsRegistration(t *testing.T) {
 		StatusWriterUpdatesTotal,
 		StatusWriterNoopTotal,
 		StatusWriterErrorsTotal,
+		APIAuthzDecisionsTotal,
+		APIRBACPolicyValid,
+		APIRBACReloadTotal,
 	}
 
 	for _, c := range collectors {
@@ -184,4 +187,20 @@ func TestExecutionDuration_Buckets(t *testing.T) {
 	if observer == nil {
 		t.Error("Observer should not be nil")
 	}
+}
+
+func TestAPIRBACMetrics_Labels(t *testing.T) {
+	c, err := APIAuthzDecisionsTotal.GetMetricWithLabelValues("plans", "get", "allow")
+	if err != nil || c == nil {
+		t.Fatalf("APIAuthzDecisionsTotal GetMetricWithLabelValues failed: c=%v err=%v", c, err)
+	}
+	c.Inc()
+
+	APIRBACPolicyValid.Set(1)
+
+	rc, err := APIRBACReloadTotal.GetMetricWithLabelValues("success")
+	if err != nil || rc == nil {
+		t.Fatalf("APIRBACReloadTotal GetMetricWithLabelValues failed: c=%v err=%v", rc, err)
+	}
+	rc.Inc()
 }

@@ -12,9 +12,12 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/clock"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
@@ -23,11 +26,14 @@ import (
 	fakeclient "sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
+	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
+	"sigs.k8s.io/controller-runtime/pkg/recorder"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
 	"github.com/ardikabs/hibernator/internal/api/auth"
 	"github.com/ardikabs/hibernator/internal/api/server"
 	"github.com/ardikabs/hibernator/internal/jobresources"
+	"github.com/ardikabs/hibernator/internal/metrics"
 	"github.com/ardikabs/hibernator/internal/streaming/pubsub"
 )
 
@@ -185,6 +191,7 @@ type apiSpyManager struct {
 	ctrl.Manager
 	client    client.Client
 	informers *informertest.FakeInformers
+	recorder  *events.FakeRecorder
 	added     []manager.Runnable
 	readyz    map[string]healthz.Checker
 }
@@ -193,6 +200,7 @@ func newAPISpyManager() *apiSpyManager {
 	return &apiSpyManager{
 		client:    fakeclient.NewClientBuilder().WithScheme(scheme).Build(),
 		informers: &informertest.FakeInformers{Scheme: scheme},
+		recorder:  events.NewFakeRecorder(16),
 		readyz:    map[string]healthz.Checker{},
 	}
 }
@@ -202,12 +210,13 @@ func (m *apiSpyManager) AddReadyzCheck(name string, check healthz.Checker) error
 	return nil
 }
 
-func (m *apiSpyManager) GetConfig() *rest.Config      { return &rest.Config{} }
-func (m *apiSpyManager) GetScheme() *runtime.Scheme   { return scheme }
-func (m *apiSpyManager) GetClient() client.Client     { return m.client }
-func (m *apiSpyManager) GetAPIReader() client.Reader  { return m.client }
-func (m *apiSpyManager) GetCache() cache.Cache        { return m.informers }
-func (m *apiSpyManager) Add(r manager.Runnable) error { m.added = append(m.added, r); return nil }
+func (m *apiSpyManager) GetConfig() *rest.Config                        { return &rest.Config{} }
+func (m *apiSpyManager) GetScheme() *runtime.Scheme                     { return scheme }
+func (m *apiSpyManager) GetClient() client.Client                       { return m.client }
+func (m *apiSpyManager) GetAPIReader() client.Reader                    { return m.client }
+func (m *apiSpyManager) GetCache() cache.Cache                             { return m.informers }
+func (m *apiSpyManager) GetEventRecorder(string) recorder.EventRecorder    { return m.recorder }
+func (m *apiSpyManager) Add(r manager.Runnable) error                      { m.added = append(m.added, r); return nil }
 
 func TestSetupAPIServer(t *testing.T) {
 	clk := clock.RealClock{}
@@ -462,4 +471,96 @@ func TestInitAPIBackends_GracefulFallbackWhenValkeyUnreachable(t *testing.T) {
 			assert.Contains(t, sink.messages[0], "failed to initialize Valkey API backends")
 		})
 	}
+}
+
+func gatherAppMetricValue(t *testing.T, name string, wantLabels map[string]string) float64 {
+	t.Helper()
+	families, err := ctrlmetrics.Registry.Gather()
+	require.NoError(t, err)
+	for _, fam := range families {
+		if fam.GetName() != name {
+			continue
+		}
+		for _, m := range fam.GetMetric() {
+			if len(wantLabels) > 0 {
+				matched := 0
+				for _, lp := range m.GetLabel() {
+					if v, ok := wantLabels[lp.GetName()]; ok && v == lp.GetValue() {
+						matched++
+					}
+				}
+				if matched != len(wantLabels) {
+					continue
+				}
+			}
+			if c := m.GetCounter(); c != nil {
+				return c.GetValue()
+			}
+			if g := m.GetGauge(); g != nil {
+				return g.GetValue()
+			}
+		}
+	}
+	return 0
+}
+
+func TestLoadInitialRBACPolicy_EventsAndMetrics(t *testing.T) {
+	t.Run("malformed ConfigMap emits Warning event and marks policy invalid", func(t *testing.T) {
+		badCM := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "hibernator-system", Name: "hibernator-rbac-cm"},
+			Data:       map[string]string{auth.ConfigMapPolicyCSVKey: "p, bad-rule"},
+		}
+		mgr := newAPISpyManager()
+		mgr.client = fakeclient.NewClientBuilder().WithScheme(scheme).WithObjects(badCM).Build()
+
+		enf, err := auth.NewEnforcer("", "")
+		require.NoError(t, err)
+
+		beforeErr := gatherAppMetricValue(t, "hibernator_api_rbac_reload_total", map[string]string{"result": "error"})
+		loadInitialRBACPolicy(context.Background(), mgr, enf, "hibernator-system", "hibernator-rbac-cm", mgr.recorder, logr.Discard())
+
+		assert.Equal(t, float64(0), gatherAppMetricValue(t, "hibernator_api_rbac_policy_valid", nil))
+		assert.Equal(t, beforeErr+1, gatherAppMetricValue(t, "hibernator_api_rbac_reload_total", map[string]string{"result": "error"}))
+
+		select {
+		case ev := <-mgr.recorder.Events:
+			assert.Contains(t, ev, "Warning RBACPolicyReloadFailed")
+		case <-time.After(time.Second):
+			t.Fatal("expected Warning RBACPolicyReloadFailed event")
+		}
+	})
+
+	t.Run("valid ConfigMap loads cleanly and marks policy valid", func(t *testing.T) {
+		goodCM := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "hibernator-system", Name: "hibernator-rbac-cm"},
+			Data:       map[string]string{auth.ConfigMapPolicyCSVKey: "p, user:alice, plans, get, */*, allow"},
+		}
+		mgr := newAPISpyManager()
+		mgr.client = fakeclient.NewClientBuilder().WithScheme(scheme).WithObjects(goodCM).Build()
+
+		enf, err := auth.NewEnforcer("", "")
+		require.NoError(t, err)
+
+		beforeSuccess := gatherAppMetricValue(t, "hibernator_api_rbac_reload_total", map[string]string{"result": "success"})
+		loadInitialRBACPolicy(context.Background(), mgr, enf, "hibernator-system", "hibernator-rbac-cm", mgr.recorder, logr.Discard())
+
+		assert.True(t, enf.Enforce(&auth.Principal{Subject: "user:alice"}, auth.ResourcePlans, auth.ActionGet, "team-a/app"))
+		assert.Equal(t, float64(1), gatherAppMetricValue(t, "hibernator_api_rbac_policy_valid", nil))
+		assert.Equal(t, beforeSuccess+1, gatherAppMetricValue(t, "hibernator_api_rbac_reload_total", map[string]string{"result": "success"}))
+		assert.Empty(t, mgr.recorder.Events)
+	})
+
+	t.Run("missing ConfigMap at startup marks empty policy valid", func(t *testing.T) {
+		mgr := newAPISpyManager()
+		mgr.client = fakeclient.NewClientBuilder().WithScheme(scheme).Build()
+
+		enf, err := auth.NewEnforcer("", "")
+		require.NoError(t, err)
+
+		metrics.APIRBACPolicyValid.Set(0)
+		loadInitialRBACPolicy(context.Background(), mgr, enf, "hibernator-system", "hibernator-rbac-cm", mgr.recorder, logr.Discard())
+
+		assert.Equal(t, float64(1), gatherAppMetricValue(t, "hibernator_api_rbac_policy_valid", nil))
+		assert.Empty(t, mgr.recorder.Events)
+	})
 }
