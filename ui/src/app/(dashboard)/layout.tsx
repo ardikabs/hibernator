@@ -1,4 +1,5 @@
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
+import { redirect } from "next/navigation";
 import type { ReactNode } from "react";
 import { AppFooter } from "@/components/app-footer";
 import { BrandMarkContent } from "@/components/brand-mark";
@@ -6,25 +7,43 @@ import { DashboardShell } from "@/components/dashboard-shell";
 import { FleetEventsProvider } from "@/components/fleet-events-context";
 import { SignInLinks } from "@/components/sign-in-links";
 import { TimezoneProvider } from "@/components/timezone-context";
-import { TOKEN_COOKIE_NAME } from "@/lib/auth/cookies";
+import { SESSION_HINT_COOKIE_NAME, TOKEN_COOKIE_NAME } from "@/lib/auth/cookies";
+import { PATH_HEADER, refreshBounceHref } from "@/lib/auth/refresh-client";
 import { PRODUCT_NAME } from "@/lib/brand";
 import { loadDevLoginConfig } from "@/lib/auth/dev-login";
-import { loadSessionConfig, readSession, type SessionPrincipal } from "@/lib/auth/session";
+import { loadSessionConfig, readSession, refreshEnabled, type SessionPrincipal } from "@/lib/auth/session";
 import { getEnabledProviders, loadOAuthConfigFromEnv } from "@/lib/auth/providers";
 
 export const dynamic = "force-dynamic";
 
-async function readSignedInPrincipal(): Promise<SessionPrincipal | null> {
+interface SessionState {
+  principal: SessionPrincipal | null;
+  // Whether the BFF renews sessions (a Valkey address is configured).
+  refresh: boolean;
+  // Whether a refresh is worth trying: the hint cookie says a refresh token was issued.
+  canRefresh: boolean;
+}
+
+async function readSessionState(): Promise<SessionState> {
   const cookieStore = await cookies();
+
+  let config: ReturnType<typeof loadSessionConfig>;
+  try {
+    config = loadSessionConfig();
+  } catch {
+    return { principal: null, refresh: false, canRefresh: false };
+  }
+  const refresh = refreshEnabled(config);
+  const canRefresh = refresh && Boolean(cookieStore.get(SESSION_HINT_COOKIE_NAME)?.value);
+
   const token = cookieStore.get(TOKEN_COOKIE_NAME)?.value;
   if (!token) {
-    return null;
+    return { principal: null, refresh, canRefresh };
   }
-
   try {
-    return await readSession(token, loadSessionConfig());
+    return { principal: await readSession(token, config), refresh, canRefresh };
   } catch {
-    return null;
+    return { principal: null, refresh, canRefresh };
   }
 }
 
@@ -44,9 +63,17 @@ export default async function DashboardLayout({
 }: Readonly<{
   children: ReactNode;
 }>) {
-  const principal = await readSignedInPrincipal();
+  const { principal, refresh, canRefresh } = await readSessionState();
 
   if (!principal) {
+    // The access cookie is missing or expired but a refresh token was issued: renew the session
+    // and come back to this page. Without the hint (an anonymous visitor, or after a failed
+    // refresh cleared it) this falls through to the sign-in card, so the bounce cannot loop.
+    if (canRefresh) {
+      const path = (await headers()).get(PATH_HEADER);
+      redirect(refreshBounceHref(path));
+    }
+
     const providers = getEnabledProviders(loadOAuthConfigFromEnv());
     const devLogin = readDevLogin();
 
@@ -112,6 +139,7 @@ export default async function DashboardLayout({
             email: principal.email,
             groups: principal.groups,
           }}
+          session={{ refresh: refresh && Boolean(principal.sid), expiresAt: principal.expiresAt.toISOString() }}
         >
           {children}
         </DashboardShell>

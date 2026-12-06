@@ -31,6 +31,10 @@ const (
 	// RBACModel defines the embedded Casbin RBAC model.
 	// Uses wildcardMatch (instead of Casbin's built-in globMatch, which AddFunction cannot override
 	// due to LoadOrStore) so both "*" and "<ns>/<name>" glob patterns behave predictably.
+	// Note: buildPolicyState uses casbin.Enforcer to validate rules and build the transitive
+	// RoleManager graph, while Enforce, FilterAuthorized, and CanAccess* evaluate allowRules and
+	// denyRules directly in Go against that RoleManager for single-snapshot atomicity and speed.
+	// TestEnforceMatchesCasbinModel guards equivalence with this model expression.
 	RBACModel = `[request_definition]
 r = sub, res, act, obj
 
@@ -65,8 +69,9 @@ type policyState struct {
 
 // Enforcer evaluates Casbin RBAC policies with atomic ConfigMap hot-reloading.
 type Enforcer struct {
-	mu    sync.RWMutex
-	state *policyState
+	mu              sync.RWMutex
+	state           *policyState
+	lastConfigMapRV string
 }
 
 // NewEnforcer constructs an Enforcer from a policy.csv payload and optional default role.
@@ -86,8 +91,22 @@ func (e *Enforcer) Reload(policyCSV, defaultRole string) error {
 	}
 	e.mu.Lock()
 	e.state = st
+	e.lastConfigMapRV = ""
 	e.mu.Unlock()
 	return nil
+}
+
+// HasSeenConfigMapVersion reports whether LoadFromConfigMap has already attempted rv (whether it
+// succeeded or failed). Empty resource versions are never considered seen so synthetic test objects
+// always reload. This prevents the informer initial list from double-reloading (and double-counting
+// metrics/events for) the exact ConfigMap version just loaded at startup.
+func (e *Enforcer) HasSeenConfigMapVersion(rv string) bool {
+	if e == nil || rv == "" {
+		return false
+	}
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.lastConfigMapRV == rv
 }
 
 // LoadFromConfigMap reloads RBAC policies from policy.csv and policy.default keys in cm.
@@ -101,7 +120,16 @@ func (e *Enforcer) LoadFromConfigMap(cm *corev1.ConfigMap) error {
 		policyCSV = cm.Data[ConfigMapPolicyCSVKey]
 		defaultRole = cm.Data[ConfigMapPolicyDefaultKey]
 	}
-	return e.Reload(policyCSV, defaultRole)
+	st, err := buildPolicyState(policyCSV, defaultRole)
+	e.mu.Lock()
+	if cm.ResourceVersion != "" {
+		e.lastConfigMapRV = cm.ResourceVersion
+	}
+	if err == nil {
+		e.state = st
+	}
+	e.mu.Unlock()
+	return err
 }
 
 // DefaultRole returns the currently configured fallback role (trimmed).
@@ -163,9 +191,11 @@ func (e *Enforcer) Enforce(p *Principal, resource, action, object string) bool {
 		}
 	}
 
-	for _, id := range identities {
-		allowed, err := st.enforcer.Enforce(id, resource, action, object)
-		if err == nil && allowed {
+	for _, rule := range st.allowRules {
+		if !globMatch(resource, rule.res) || !globMatch(action, rule.act) || !globMatch(object, rule.obj) {
+			continue
+		}
+		if anySubjectMatches(rm, identities, rule.sub) {
 			return true
 		}
 	}
@@ -259,19 +289,57 @@ func (e *Enforcer) CanAccessNamespace(p *Principal, resource, action, namespace 
 }
 
 // FilterAuthorized returns the subset of items authorized for p on (resource, action),
-// computing each item's Casbin object via objFn.
+// computing each item's Casbin object via objFn. It snapshots the active policy once and
+// pre-filters applicable allow/deny object patterns so the entire slice is evaluated
+// consistently against a single policy generation.
 func FilterAuthorized[T any](e *Enforcer, p *Principal, resource, action string, items []T, objFn func(T) string) []T {
 	if e == nil || p == nil || objFn == nil || len(items) == 0 {
 		return []T{}
 	}
 
+	scope, ok := e.scopeFor(p)
+	if !ok {
+		return []T{}
+	}
+	st, identities, rm := scope.state, scope.identities, scope.roles
+
+	var allowObjs []string
+	for _, rule := range st.allowRules {
+		if globMatch(resource, rule.res) && globMatch(action, rule.act) && anySubjectMatches(rm, identities, rule.sub) {
+			allowObjs = append(allowObjs, rule.obj)
+		}
+	}
+	if len(allowObjs) == 0 {
+		return []T{}
+	}
+
+	var denyObjs []string
+	for _, rule := range st.denyRules {
+		if globMatch(resource, rule.res) && globMatch(action, rule.act) && anySubjectMatches(rm, identities, rule.sub) {
+			denyObjs = append(denyObjs, rule.obj)
+		}
+	}
+
 	out := make([]T, 0, len(items))
 	for _, item := range items {
-		if e.Enforce(p, resource, action, objFn(item)) {
+		obj := objFn(item)
+		if matchesAnyGlob(obj, denyObjs) {
+			continue
+		}
+		if matchesAnyGlob(obj, allowObjs) {
 			out = append(out, item)
 		}
 	}
 	return out
+}
+
+func matchesAnyGlob(val string, patterns []string) bool {
+	for _, pat := range patterns {
+		if globMatch(val, pat) {
+			return true
+		}
+	}
+	return false
 }
 
 func buildPolicyState(policyCSV, defaultRole string) (*policyState, error) {

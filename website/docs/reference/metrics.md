@@ -144,6 +144,23 @@ increase(hibernator_notification_drop_total[1h])
 
 ---
 
+## API & RBAC Metrics
+
+Metrics for `hibernator-api` Casbin authorization decisions and RBAC ConfigMap reloads (when `--enable-api-server` is enabled).
+
+| Metric | Type | Labels | Description |
+|--------|------|--------|-------------|
+| `hibernator_api_authz_decisions_total` | Counter | `resource`, `action`, `decision` | Total number of API authorization decisions |
+| `hibernator_api_rbac_policy_valid` | Gauge | — | Whether the latest Casbin RBAC policy loaded cleanly (`1` = valid, `0` = reload failed, previous policy kept) |
+| `hibernator_api_rbac_reload_total` | Counter | `result` | Total number of Casbin RBAC policy reload attempts |
+
+**Label values:**
+
+- `decision`: `allow`, `deny`
+- `result`: `success`, `error`
+
+---
+
 ## Alerting Examples
 
 ```yaml

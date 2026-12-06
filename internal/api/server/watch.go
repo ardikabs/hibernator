@@ -13,6 +13,7 @@ import (
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/tools/cache"
+	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	crcache "sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -20,6 +21,7 @@ import (
 	hibernatorv1alpha1 "github.com/ardikabs/hibernator/api/v1alpha1"
 	"github.com/ardikabs/hibernator/internal/api/auth"
 	v1 "github.com/ardikabs/hibernator/internal/api/v1"
+	"github.com/ardikabs/hibernator/internal/metrics"
 	"github.com/ardikabs/hibernator/internal/wellknown"
 )
 
@@ -39,7 +41,7 @@ func SetupInformerWatchers(
 	if mgr == nil {
 		return fmt.Errorf("manager must not be nil")
 	}
-	return setupInformerWatchers(ctx, mgr.GetCache(), viewCache, bus, enforcer, rbacNamespace, rbacName, log)
+	return setupInformerWatchers(ctx, mgr.GetCache(), viewCache, bus, enforcer, rbacNamespace, rbacName, mgr.GetEventRecorder("hibernator-api"), log)
 }
 
 // fleetEventFunc builds the fleet event describing obj, leaving Type and
@@ -54,6 +56,7 @@ func setupInformerWatchers(
 	enforcer *auth.Enforcer,
 	rbacNamespace string,
 	rbacName string,
+	recorder events.EventRecorder,
 	log logr.Logger,
 ) error {
 	if log.GetSink() == nil {
@@ -175,18 +178,35 @@ func setupInformerWatchers(
 		}
 		// The RBAC branch ignores isInInitialList on purpose: the startup read
 		// can miss or fail, and the initial list is then the first time this
-		// process sees the policy.
+		// process sees the policy. When startup already attempted this exact
+		// ResourceVersion, skip to avoid double-reloading metrics and events.
 		if enforcer != nil && rbacName != "" && cm.Namespace == rbacNamespace && cm.Name == rbacName {
 			if deleted {
 				if err := enforcer.Reload("", ""); err != nil {
+					metrics.APIRBACPolicyValid.Set(0)
+					metrics.APIRBACReloadTotal.WithLabelValues("error").Inc()
 					log.Error(err, "failed to clear Casbin policy on RBAC ConfigMap deletion")
+				} else {
+					metrics.APIRBACPolicyValid.Set(1)
+					metrics.APIRBACReloadTotal.WithLabelValues("success").Inc()
 				}
 				return
 			}
+			if enforcer.HasSeenConfigMapVersion(cm.ResourceVersion) {
+				return
+			}
 			if err := enforcer.LoadFromConfigMap(cm); err != nil {
+				metrics.APIRBACPolicyValid.Set(0)
+				metrics.APIRBACReloadTotal.WithLabelValues("error").Inc()
+				if recorder != nil {
+					recorder.Eventf(cm, nil, corev1.EventTypeWarning, "RBACPolicyReloadFailed", "ReloadRBACPolicy",
+						"failed to load Casbin RBAC policy; keeping previous policy: %v", err)
+				}
 				log.Error(err, "failed to reload Casbin policy from RBAC ConfigMap; keeping previous policy",
 					"namespace", cm.Namespace, "name", cm.Name)
 			} else {
+				metrics.APIRBACPolicyValid.Set(1)
+				metrics.APIRBACReloadTotal.WithLabelValues("success").Inc()
 				log.Info("reloaded Casbin RBAC policy from ConfigMap", "namespace", cm.Namespace, "name", cm.Name)
 			}
 			return

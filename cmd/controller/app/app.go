@@ -23,6 +23,7 @@ import (
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/tools/events"
 	"k8s.io/klog/v2"
 	"k8s.io/utils/clock"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -36,6 +37,7 @@ import (
 	"github.com/ardikabs/hibernator/internal/api/auth"
 	"github.com/ardikabs/hibernator/internal/api/server"
 	"github.com/ardikabs/hibernator/internal/jobresources"
+	"github.com/ardikabs/hibernator/internal/metrics"
 	"github.com/ardikabs/hibernator/internal/provider"
 	"github.com/ardikabs/hibernator/internal/streaming"
 	"github.com/ardikabs/hibernator/internal/streaming/pubsub"
@@ -381,7 +383,7 @@ func setupAPIServer(ctx context.Context, mgr ctrl.Manager, opts Options, clk clo
 	}
 
 	rbacNS, rbacName := rbacConfigMapRef(opts)
-	loadInitialRBACPolicy(ctx, mgr, enforcer, rbacNS, rbacName, log)
+	loadInitialRBACPolicy(ctx, mgr, enforcer, rbacNS, rbacName, mgr.GetEventRecorder("hibernator-api"), log)
 
 	backends, cleanup := initAPIBackends(opts.ValkeyAddr, log.WithName("backends"))
 
@@ -433,24 +435,36 @@ func setupAPIServer(ctx context.Context, mgr ctrl.Manager, opts Options, clk clo
 	return backends.bus, cleanup, nil
 }
 
-func loadInitialRBACPolicy(ctx context.Context, mgr ctrl.Manager, enforcer *auth.Enforcer, namespace, name string, log logr.Logger) {
+func loadInitialRBACPolicy(ctx context.Context, mgr ctrl.Manager, enforcer *auth.Enforcer, namespace, name string, recorder events.EventRecorder, log logr.Logger) {
 	readCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
 	var cm corev1.ConfigMap
 	if err := mgr.GetAPIReader().Get(readCtx, types.NamespacedName{Namespace: namespace, Name: name}, &cm); err != nil {
 		if apierrors.IsNotFound(err) {
+			// An absent ConfigMap means an empty policy, which is valid (matching deletion in watch.go).
+			metrics.APIRBACPolicyValid.Set(1)
 			log.Info("RBAC ConfigMap not found at startup; continuing with empty policy until created", "namespace", namespace, "name", name)
 			return
 		}
+		metrics.APIRBACPolicyValid.Set(0)
+		metrics.APIRBACReloadTotal.WithLabelValues("error").Inc()
 		log.Error(err, "failed to read initial RBAC ConfigMap; continuing with empty policy until synced", "namespace", namespace, "name", name)
 		return
 	}
 
 	if err := enforcer.LoadFromConfigMap(&cm); err != nil {
+		metrics.APIRBACPolicyValid.Set(0)
+		metrics.APIRBACReloadTotal.WithLabelValues("error").Inc()
+		if recorder != nil {
+			recorder.Eventf(&cm, nil, corev1.EventTypeWarning, "RBACPolicyReloadFailed", "ReloadRBACPolicy",
+				"failed to load Casbin RBAC policy; keeping previous policy: %v", err)
+		}
 		log.Error(err, "failed to load initial Casbin RBAC policy from ConfigMap", "namespace", namespace, "name", name)
 		return
 	}
+	metrics.APIRBACPolicyValid.Set(1)
+	metrics.APIRBACReloadTotal.WithLabelValues("success").Inc()
 	log.Info("loaded initial Casbin RBAC policy from ConfigMap", "namespace", namespace, "name", name)
 }
 

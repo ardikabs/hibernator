@@ -128,7 +128,7 @@ func (s *Server) CreatePlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !s.enforcer.Enforce(principal, auth.ResourcePlans, auth.ActionCreate, ns+"/"+name) {
+	if !s.enforceAndAudit(r, principal, auth.ResourcePlans, auth.ActionCreate, ns+"/"+name) {
 		writeError(w, http.StatusForbidden, "forbidden", "insufficient permissions", nil)
 		return
 	}
@@ -138,7 +138,7 @@ func (s *Server) CreatePlan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error(), nil)
 		return
 	}
-	if !s.authorizeConnectorRefs(w, principal, ns, planConnectorRefs(spec)) {
+	if !s.authorizeConnectorRefs(w, r, principal, ns, planConnectorRefs(spec)) {
 		return
 	}
 
@@ -227,7 +227,7 @@ func (s *Server) UpdatePlan(w http.ResponseWriter, r *http.Request, namespace st
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error(), nil)
 		return
 	}
-	if !s.authorizeConnectorRefs(w, principal, namespace, planConnectorRefs(spec)) {
+	if !s.authorizeConnectorRefs(w, r, principal, namespace, planConnectorRefs(spec)) {
 		return
 	}
 

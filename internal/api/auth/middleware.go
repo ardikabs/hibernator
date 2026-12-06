@@ -9,11 +9,12 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"path"
 	"slices"
 	"strings"
 
 	"github.com/go-logr/logr"
+
+	"github.com/ardikabs/hibernator/internal/metrics"
 )
 
 const (
@@ -103,8 +104,10 @@ func NewMiddleware(cfg MiddlewareConfig) (*Middleware, error) {
 	}, nil
 }
 
-// Handler wraps next with AuthN and Casbin AuthZ checks.
-// Its signature matches func(http.Handler) http.Handler for net/http and oapi-codegen std-http-server.
+// Handler wraps next with authentication: it admits the public healthz probe, validates the
+// bearer token, attaches the Principal, and rejects path traversal. It does not authorize.
+// Wrap each route with Authorize for that, and register both so no route is served unchecked.
+// Its signature matches func(http.Handler) http.Handler for net/http.
 func (m *Middleware) Handler(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.URL.Path == healthzPath {
@@ -140,287 +143,127 @@ func (m *Middleware) Handler(next http.Handler) http.Handler {
 			return
 		}
 
-		decision := classifyRoute(r.Method, path.Clean(r.URL.Path))
+		next.ServeHTTP(w, r)
+	})
+}
+
+// Authorize wraps a route with its Casbin check. It must run after the router has matched the
+// request (http.Request.Pattern) and after Handler has authenticated it, so install it as the
+// router's per-route middleware. A route with no policy row is denied.
+// Its signature matches v1.MiddlewareFunc.
+func (m *Middleware) Authorize(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		decision := decisionFor(r)
+		if decision.mode == routeModePublic {
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		principal, ok := PrincipalFromContext(r.Context())
+		if !ok {
+			writeJSONError(w, http.StatusUnauthorized, "unauthorized", "missing authenticated principal")
+			return
+		}
+
 		switch decision.mode {
 		case routeModeAuthenticatedOnly:
 			next.ServeHTTP(w, r)
-			return
 		case routeModeScoped:
-			if !m.enforcer.Enforce(principal, decision.resource, decision.action, decision.object) {
+			allowed := m.enforcer.Enforce(principal, decision.resource, decision.action, decision.object)
+			RecordAuthzDecision(m.logger, r, principal, decision.resource, decision.action, decision.object, allowed)
+			if !allowed {
 				writeJSONError(w, http.StatusForbidden, "forbidden", "insufficient permissions")
 				return
 			}
 			next.ServeHTTP(w, r)
-			return
 		case routeModeCollection:
 			ns := strings.TrimSpace(r.URL.Query().Get("namespace"))
 			if !m.enforcer.CanAccessNamespace(principal, decision.resource, decision.action, ns) {
+				recordAuthzDecision(m.logger, r, principal, decision.resource, decision.action, "namespace", ns, false)
 				writeJSONError(w, http.StatusForbidden, "forbidden", "insufficient permissions")
 				return
 			}
+			// Mutating collection endpoints (POST /plans, /exceptions, /connectors) read the target
+			// namespace/name from the JSON body inside the handler. Defer allow/deny recording to
+			// the handler so passing this coarse namespace pre-check does not emit a premature
+			// "authz allowed" log or metric for a request the handler later denies.
+			if !isMutatingMethod(r.Method) {
+				recordAuthzDecision(m.logger, r, principal, decision.resource, decision.action, "namespace", ns, true)
+			}
 			next.ServeHTTP(w, r)
-			return
 		default:
+			RecordAuthzDecision(m.logger, r, principal, decision.resource, decision.action, decision.object, false)
 			writeJSONError(w, http.StatusForbidden, "forbidden", "access denied")
-			return
 		}
 	})
+}
+
+// RecordAuthzDecision records a Casbin authorization decision metric and emits a structured
+// audit log for denials and allowed mutating requests. Empty resource or action values are
+// normalized to "unknown". Handler-level authorization checks (such as POST collection creates
+// and cross-namespace reference checks) call this so metrics and audit logs match Middleware.Authorize.
+func RecordAuthzDecision(logger logr.Logger, r *http.Request, principal *Principal, resource, action, object string, allowed bool) {
+	recordAuthzDecision(logger, r, principal, resource, action, "object", object, allowed)
+}
+
+func recordAuthzDecision(logger logr.Logger, r *http.Request, principal *Principal, resource, action, targetKey, targetVal string, allowed bool) {
+	res := resource
+	if res == "" {
+		res = "unknown"
+	}
+	act := action
+	if act == "" {
+		act = "unknown"
+	}
+
+	var subject, method, pattern string
+	if principal != nil {
+		subject = principal.Subject
+	}
+	if r != nil {
+		method = r.Method
+		pattern = r.Pattern
+	}
+
+	if !allowed {
+		metrics.APIAuthzDecisionsTotal.WithLabelValues(res, act, "deny").Inc()
+		logger.Info("authz denied",
+			"subject", subject,
+			"method", method,
+			"pattern", pattern,
+			"resource", res,
+			"action", act,
+			targetKey, targetVal,
+		)
+		return
+	}
+
+	metrics.APIAuthzDecisionsTotal.WithLabelValues(res, act, "allow").Inc()
+	if isMutatingMethod(method) {
+		logger.Info("authz allowed",
+			"subject", subject,
+			"method", method,
+			"pattern", pattern,
+			"resource", res,
+			"action", act,
+			targetKey, targetVal,
+		)
+	}
+}
+
+func isMutatingMethod(method string) bool {
+	switch method {
+	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+		return true
+	default:
+		return false
+	}
 }
 
 func stripIdentityHeaders(h http.Header) {
 	h.Del(HeaderUser)
 	h.Del(HeaderEmail)
 	h.Del(HeaderGroups)
-}
-
-type routeAuthMode int
-
-const (
-	routeModeDeny routeAuthMode = iota
-	routeModeAuthenticatedOnly
-	routeModeScoped
-	routeModeCollection
-)
-
-type routeDecision struct {
-	mode     routeAuthMode
-	resource string
-	action   string
-	object   string
-}
-
-func classifyRoute(method, cleanPath string) routeDecision {
-	rel, ok := strings.CutPrefix(cleanPath, apiV1Prefix)
-	if !ok || rel == "" {
-		return routeDecision{mode: routeModeDeny}
-	}
-
-	parts := strings.Split(rel, "/")
-	if slices.Contains(parts, "") {
-		return routeDecision{mode: routeModeDeny}
-	}
-
-	switch len(parts) {
-	case 1:
-		return classifySingleSegmentRoute(method, parts[0])
-	case 2:
-		return classifyTwoSegmentRoute(method, parts[0], parts[1])
-	case 3:
-		return classifyThreeSegmentRoute(method, parts[0], parts[1], parts[2])
-	case 4:
-		if parts[0] == "plans" {
-			return classifyPlanSubresourceRoute(method, parts[1], parts[2], parts[3])
-		}
-		// /api/v1/connectors/{kind}/{namespace}/{name}
-		return classifyConnectorRoute(method, parts[0], parts[1], parts[2], parts[3])
-	case 5:
-		if parts[0] == "plans" {
-			// /api/v1/plans/{namespace}/{name}/restore/{changes|export}
-			if parts[3] == "restore" {
-				return classifyPlanRestoreRoute(method, parts[1], parts[2], parts[4])
-			}
-			// /api/v1/plans/{namespace}/{name}/actions/{action}
-			return classifyPlanActionRoute(method, parts[1], parts[2], parts[3], parts[4])
-		}
-		// /api/v1/stream/logs/{namespace}/{plan}/{executionId}
-		if method == http.MethodGet && parts[0] == "stream" && parts[1] == "logs" {
-			return routeDecision{
-				mode:     routeModeScoped,
-				resource: ResourceLogs,
-				action:   ActionGet,
-				object:   parts[2] + "/" + parts[3],
-			}
-		}
-	}
-
-	return routeDecision{mode: routeModeDeny}
-}
-
-func classifySingleSegmentRoute(method, seg string) routeDecision {
-	switch seg {
-	case "me":
-		if method == http.MethodGet {
-			return routeDecision{mode: routeModeAuthenticatedOnly}
-		}
-	case "executors":
-		// The executor catalog is static product data, not cluster state.
-		if method == http.MethodGet {
-			return routeDecision{mode: routeModeAuthenticatedOnly}
-		}
-	case "status-board":
-		if method == http.MethodGet {
-			return routeDecision{mode: routeModeCollection, resource: ResourceStatusBoard, action: ActionGet}
-		}
-	case "timeline":
-		if method == http.MethodGet {
-			return routeDecision{mode: routeModeCollection, resource: ResourceTimeline, action: ActionGet}
-		}
-	case "connectors":
-		switch method {
-		case http.MethodGet:
-			return routeDecision{mode: routeModeCollection, resource: ResourceConnectors, action: ActionGet}
-		case http.MethodPost:
-			return routeDecision{mode: routeModeCollection, resource: ResourceConnectors, action: ActionCreate}
-		}
-	case "plans":
-		switch method {
-		case http.MethodGet:
-			return routeDecision{mode: routeModeCollection, resource: ResourcePlans, action: ActionGet}
-		case http.MethodPost:
-			return routeDecision{mode: routeModeCollection, resource: ResourcePlans, action: ActionCreate}
-		}
-	case "exceptions":
-		switch method {
-		case http.MethodGet:
-			return routeDecision{mode: routeModeCollection, resource: ResourceExceptions, action: ActionGet}
-		case http.MethodPost:
-			return routeDecision{mode: routeModeCollection, resource: ResourceExceptions, action: ActionCreate}
-		}
-	}
-	return routeDecision{mode: routeModeDeny}
-}
-
-func classifyTwoSegmentRoute(method, first, second string) routeDecision {
-	switch {
-	case first == "events" && second == "upcoming" && method == http.MethodGet:
-		return routeDecision{mode: routeModeCollection, resource: ResourceTimeline, action: ActionGet}
-	case first == "stream" && second == "events" && method == http.MethodGet:
-		return routeDecision{mode: routeModeCollection, resource: ResourceStatusBoard, action: ActionGet}
-	}
-	return routeDecision{mode: routeModeDeny}
-}
-
-func classifyThreeSegmentRoute(method, resSegment, ns, name string) routeDecision {
-	// /api/v1/executors/{type}/validate checks parameters against the built-in validators and
-	// never reads the cluster.
-	if resSegment == "executors" {
-		if method == http.MethodPost && name == "validate" {
-			return routeDecision{mode: routeModeAuthenticatedOnly}
-		}
-		return routeDecision{mode: routeModeDeny}
-	}
-
-	var resource string
-	switch resSegment {
-	case "plans":
-		resource = ResourcePlans
-	case "exceptions":
-		resource = ResourceExceptions
-	default:
-		return routeDecision{mode: routeModeDeny}
-	}
-
-	var action string
-	switch method {
-	case http.MethodGet:
-		action = ActionGet
-	case http.MethodPut:
-		action = ActionUpdate
-	case http.MethodDelete:
-		action = ActionDelete
-	default:
-		return routeDecision{mode: routeModeDeny}
-	}
-
-	return routeDecision{
-		mode:     routeModeScoped,
-		resource: resource,
-		action:   action,
-		object:   ns + "/" + name,
-	}
-}
-
-// classifyPlanSubresourceRoute scopes /api/v1/plans/{namespace}/{name}/{subresource}.
-// Restore data is read-only and authorized as its own resource, like runner logs.
-func classifyPlanSubresourceRoute(method, ns, name, sub string) routeDecision {
-	if sub == "restore" && method == http.MethodGet {
-		return routeDecision{
-			mode:     routeModeScoped,
-			resource: ResourceRestore,
-			action:   ActionGet,
-			object:   ns + "/" + name,
-		}
-	}
-	return routeDecision{mode: routeModeDeny}
-}
-
-// classifyConnectorRoute scopes a single connector the same way the list does: Casbin objects
-// are namespace/name, whatever the kind, so one policy line covers both kinds.
-func classifyConnectorRoute(method, resSegment, kind, ns, name string) routeDecision {
-	if resSegment != "connectors" || (kind != "CloudProvider" && kind != "K8SCluster") {
-		return routeDecision{mode: routeModeDeny}
-	}
-	var action string
-	switch method {
-	case http.MethodGet:
-		action = ActionGet
-	case http.MethodPut:
-		action = ActionUpdate
-	case http.MethodDelete:
-		action = ActionDelete
-	default:
-		return routeDecision{mode: routeModeDeny}
-	}
-	return routeDecision{
-		mode:     routeModeScoped,
-		resource: ResourceConnectors,
-		action:   action,
-		object:   ns + "/" + name,
-	}
-}
-
-// PlanActions lists the Casbin actions of the plan-action endpoint, in menu order.
-func PlanActions() []string {
-	return []string{ActionSuspend, ActionResume, ActionOverride, ActionRestart, ActionRetry, ActionRevert}
-}
-
-// planActionCasbinAction maps the {action} path segment to its Casbin action. Ending an
-// override is part of the override permission.
-func planActionCasbinAction(seg string) (string, bool) {
-	switch seg {
-	case ActionSuspend, ActionResume, ActionOverride, ActionRestart, ActionRetry, ActionRevert:
-		return seg, true
-	case "cancel-override":
-		return ActionOverride, true
-	}
-	return "", false
-}
-
-// classifyPlanRestoreRoute authorizes the restore data explorer's sub-routes: export is a read
-// of the restore resource, changes is an edit of it.
-func classifyPlanRestoreRoute(method, ns, name, seg string) routeDecision {
-	var action string
-	switch {
-	case seg == "export" && method == http.MethodGet:
-		action = ActionGet
-	case seg == "changes" && method == http.MethodPost:
-		action = ActionUpdate
-	default:
-		return routeDecision{mode: routeModeDeny}
-	}
-	return routeDecision{
-		mode:     routeModeScoped,
-		resource: ResourceRestore,
-		action:   action,
-		object:   ns + "/" + name,
-	}
-}
-
-// classifyPlanActionRoute scopes POST /api/v1/plans/{namespace}/{name}/actions/{action}.
-func classifyPlanActionRoute(method, ns, name, sub, actionSeg string) routeDecision {
-	if method != http.MethodPost || sub != "actions" {
-		return routeDecision{mode: routeModeDeny}
-	}
-	act, ok := planActionCasbinAction(actionSeg)
-	if !ok {
-		return routeDecision{mode: routeModeDeny}
-	}
-	return routeDecision{
-		mode:     routeModeScoped,
-		resource: ResourcePlans,
-		action:   act,
-		object:   ns + "/" + name,
-	}
 }
 
 func extractBearerToken(header string) (string, bool) {

@@ -200,7 +200,15 @@ Browse to `ui.publicUrl` and sign in. A user with no role binding gets the defau
 
 Two separate things happen, and they use different credentials.
 
-**The user's session.** After sign-in, `hibernator-ui` reads the user's identity and group memberships from the provider, discards the provider token, and keeps the identity in the `hibernator_token` cookie, signed with a key that only the UI knows. The cookie is `HttpOnly`. It is never sent to `hibernator-api`, and there is no session store.
+**The user's session.** After sign-in, `hibernator-ui` reads the user's identity and group memberships from the provider, discards the provider token immediately, and issues a short-lived signed `hibernator_token` cookie (`HttpOnly`, `SameSite=Lax`, `Secure` in production) signed with a key that only the UI knows. The cookie is verified locally by `hibernator-ui` and is never sent to `hibernator-api`.
+
+How sessions are renewed and revoked depends on whether a session store (`ui.session.valkey`) is configured:
+
+- **Fixed mode (default, `ui.session.valkey` unset):** One `hibernator_token` cookie valid for **15 minutes** (`900s`). Nothing renews it, there is no server-side session store, and signing out only clears the browser cookie.
+- **Refresh mode (`ui.session.valkey.addr` or `ui.session.valkey.existingSecret` set):** `hibernator_token` shrinks to **5 minutes** (`300s`) and carries a session ID (`sid`). Sign-in also stores the session in Valkey/Redis (`hibernator:ui:sess:<sid>`) and sets two additional cookies: a path-scoped `hibernator_refresh` cookie (`Path=/api/auth/refresh`, `HttpOnly`, never readable by page JavaScript) and a non-secret `hibernator_session_hint` cookie (`Path=/`) so page loads know a refresh is worth trying.
+  - **Single-use rotation & reuse detection:** Every refresh rotates `hibernator_refresh` to a fresh 256-bit secret (only SHA-256 hashes are stored). A **15-second grace window** lets concurrent browser tabs refreshing at the same instant both succeed without overwriting the newer cookie. Replaying an already-rotated token outside the grace window atomically revokes the entire session in Valkey/Redis.
+  - **Sliding idle timeout & hard cap:** By default, a session expires after **1 day** without use (`86400s`) and never lives longer than **7 days** from sign-in (`604800s`, configurable up to 30 days / `2592000s`).
+  - **Best-effort fallback vs. enforced store:** By default (`ui.session.enforceServerSession: false`), if Valkey/Redis is unreachable, active users keep working until their access cookie expires, a returning user whose access cookie expired is sent cleanly to the sign-in card, and sign-in falls back to a fixed-mode cookie (`900s` default, no `sid`). Set `ui.session.enforceServerSession: true` (`BFF_ENFORCE_SERVER_SESSION=true`) to fail closed with `503` on store outages and reject sid-less cookies.
 
 **The UI calling the API.** Every request `hibernator-ui` makes to `hibernator-api` carries the UI's own Kubernetes ServiceAccount token as a bearer token, together with three headers that name the signed-in user: `X-Hibernator-User`, `X-Hibernator-Email` and `X-Hibernator-Groups`. The token is projected into the UI pod for the audience `hibernator-api` and rotated by the kubelet. `hibernator-api` validates it with a Kubernetes [TokenReview](https://kubernetes.io/docs/reference/access-authn-authz/authentication/#service-account-tokens), so Kubernetes does the cryptography and no key is shared between the two components.
 
@@ -208,14 +216,18 @@ Two separate things happen, and they use different credentials.
 
 | Setting | Default | Notes |
 |---------|---------|-------|
-| `ui.session.ttlSeconds` | `900` | Lifetime of the session cookie. A user whose cookie expires is asked to sign in again. |
-| `ui.session.existingSecret` | empty | The cookie signing key. See [The session key](#the-session-key). |
+| `ui.session.ttlSeconds` | empty (`300` in refresh mode, `900` in fixed mode / fallback) | Access cookie lifetime in seconds (max `86400`). Bounds how long a stolen or revoked access cookie stays usable. |
+| `ui.session.idleTimeoutSeconds` | empty (`86400` / 1 day) | Refresh mode only. Sliding idle expiry (`>= ttlSeconds`, `<= maxAgeSeconds`). |
+| `ui.session.maxAgeSeconds` | empty (`604800` / 7 days) | Refresh mode only. Absolute session cap from sign-in (max `2592000` / 30 days). |
+| `ui.session.valkey.addr` / `.existingSecret` | empty (fixed mode) | Valkey/Redis address for server-side refresh sessions. Prefer `existingSecret` so credentials stay out of Helm values and Pod specs. Separate from top-level `valkey.addr`. |
+| `ui.session.enforceServerSession` | `false` | Refresh mode only. `false` falls back to fixed-mode sign-in when the store is down; `true` sets `BFF_ENFORCE_SERVER_SESSION=true` to fail closed with `503` and reject sid-less cookies. |
+| `ui.session.existingSecret` | empty | The cookie signing key (`BFF_SESSION_SECRET`). See [The session key](#the-session-key). |
 | `ui.apiToken.expirationSeconds` | `3600` | Lifetime of the projected token, at least `600`. |
 | `ui.serviceAccount.*` | created | The ServiceAccount the UI pod runs as. |
 | `apiServer.auth.audience` | `hibernator-api` | The audience the token must be issued for. |
 | `apiServer.auth.trustedServiceAccount.name` / `.namespace` | the UI's ServiceAccount, release namespace | Set these to trust an externally deployed UI instead. |
 
-Because the cookie is short-lived, a change to a user's team membership takes effect at their next sign-in at the latest.
+Group memberships are captured at sign-in and re-issued on refresh without re-querying GitHub or GitLab. A team-membership change therefore takes effect at the user's next sign-in — within `ui.session.ttlSeconds` in fixed mode, or within `ui.session.maxAgeSeconds` (default 7 days) in refresh mode.
 
 !!! warning
     The trusted ServiceAccount can name any user, so anyone who can create tokens for it (the `serviceaccounts/token` permission) can act as anyone. Keep that permission tight, and give the UI no other use of that ServiceAccount.
@@ -231,7 +243,7 @@ kubectl -n hibernator-system create secret generic hibernator-ui-session \
   --from-literal=session-secret="$(openssl rand -hex 32)"
 ```
 
-and set `ui.session.existingSecret=hibernator-ui-session`. The key must be at least 32 characters, and all UI replicas must share it. Changing it signs every user out.
+and set `ui.session.existingSecret=hibernator-ui-session`. The key must be at least 32 characters, and all UI replicas must share it. In fixed mode, rotating the key signs every user out; in refresh mode, users with a valid refresh cookie transparently refresh into a new access cookie signed by the new key. Anyone holding this key can mint access cookies for any user and groups, so restrict Secret read access tightly.
 
 ### Calling the API with a ServiceAccount token
 
@@ -252,9 +264,47 @@ g, sa-ns:build, role:readonly
 
 The baseline role (`apiServer.rbacPolicy.defaultRole`, `role:readonly` by default) applies to every authenticated caller, ServiceAccounts included. Set it to an empty string if ServiceAccounts should only get what you bind explicitly.
 
-### Signing out
+### Signing out and revocation
 
-Signing out clears the cookie. `hibernator-api` never sees the cookie, so it cannot revoke it: a copied cookie stays valid until it expires, after at most `ui.session.ttlSeconds`. Lower that value if immediate sign-out matters more than fewer sign-ins. Valkey plays no part in this.
+- **Fixed mode:** Signing out clears `hibernator_token` in the browser. Because there is no server-side store, a copied cookie stays valid until it expires (up to `ui.session.ttlSeconds`).
+- **Refresh mode:** Signing out reads `sid` from `hibernator_token` (even if the 5-minute access cookie already expired, as long as its signature is valid), deletes `hibernator:ui:sess:<sid>` in Valkey/Redis, and clears all three cookies. The refresh token stops working immediately, and any copied access cookie expires within its remaining access TTL (at most 5 minutes by default). Already-open SSE streams stay open until closed.
+- **Revoking a session by hand:** Delete the key directly in Valkey/Redis (`valkey-cli DEL hibernator:ui:sess:<sid>`). The 22-character `<sid>` is the `sid` claim in `hibernator_token` and the prefix before the dot in `hibernator_refresh`.
+
+### Recommended production setup
+
+The defaults are chosen so a quick install works without extra infrastructure (fixed mode) and adding a best-effort Valkey/Redis cache never locks operators out during a cache blip (`enforceServerSession: false`). For production, use the following setup:
+
+| Area | Default | Recommended setup | Why |
+|------|---------|-------------------|-----|
+| **Session store** | Unset (fixed 15-min cookie) | Enable refresh mode via `ui.session.valkey.existingSecret` with TLS (`valkeys://` or `rediss://`) | Shrinks stolen access-cookie exposure from 15 min to 5 min, enables server-side logout/revocation, adds single-use rotation with replay revocation, and keeps credentials out of Helm values and Pod specs. |
+| **Store isolation** | Shared store, no app-enforced ACL | Dedicated Valkey/Redis ACL user limited to `~hibernator:ui:*` + `default off` + NetworkPolicy | The session store is a trust anchor: anyone who can write `hibernator:ui:sess:*` can forge a user identity and groups. |
+| **Outage posture** | `ui.session.enforceServerSession: false` | Keep `false` for best-effort/ephemeral caches; set `true` where strict revocation compliance is mandatory | `false` preserves console access during transient cache outages by falling back to a 15-min fixed cookie; `true` fails closed with `503` so no unrevocable fallback cookie is ever issued. |
+| **Session lifetimes** | `300s` access / `86400s` (1d) idle / `604800s` (7d) cap | Defaults for internal/VPN consoles; tighten idle to `1800`–`14400` and cap to `28800`–`86400` if team membership changes frequently or devices are higher risk | Access TTL bounds stolen-cookie and post-revoke latency; idle timeout bounds how long an unattended stolen refresh token could sit before a refresh conflict revokes it; max cap bounds group staleness. |
+| **Signing key** | Auto-generated Secret | Externally managed Secret via `ui.session.existingSecret` (≥ 32 random bytes, tight RBAC) | Mandatory for `helm template` and Argo CD (which cannot `lookup` cluster Secrets) and protects the key that can mint access cookies. |
+| **Public URL & TLS** | Origin from proxy headers if unset; `Secure=true` in prod | Set explicit `ui.publicUrl=https://...` on its own host, keep `Secure=true`, never expose port `8090` | Prevents spoofed `Host`/`X-Forwarded-*` headers in OAuth callbacks and CSRF `Origin` checks, encrypts cookies in transit, and isolates `hibernator-api`. |
+| **Trusted UI ServiceAccount & API ingress** | Dedicated SA created; no NetworkPolicy shipped | Restrict K8s RBAC for `serviceaccounts/token` and `pods/portforward` in the release namespace; add a NetworkPolicy limiting `hibernator-api:8090` ingress to UI pods | Anyone who can mint an `hibernator-api`-audience token for the trusted UI ServiceAccount can send arbitrary `X-Hibernator-*` headers and impersonate any user or group. |
+| **Baseline RBAC** | `apiServer.rbacPolicy.defaultRole: role:readonly` | Set `defaultRole: ""` with explicit team/org bindings and an org-restricted OAuth app | Prevents every authenticated user from reading all namespaces, plans, and logs by default. |
+
+```yaml
+apiServer:
+  enabled: true
+  rbacPolicy:
+    defaultRole: ""
+
+valkey:
+  addr: valkeys://hibernator:<controller-password>@valkey.hibernator-system.svc:6380
+
+ui:
+  enabled: true
+  publicUrl: https://hibernator.example.com
+  oauth:
+    existingSecret: hibernator-oauth
+  session:
+    existingSecret: hibernator-ui-session
+    # enforceServerSession: true   # uncomment to fail closed (503) instead of fixed-cookie fallback
+    valkey:
+      existingSecret: hibernator-ui-valkey  # holds valkeys://hibernator-ui:<ui-password>@...
+```
 
 ## Access Control
 
@@ -369,15 +419,26 @@ These checks cover writes through the UI and the API. Objects applied with `kube
 
 ## Valkey
 
-Valkey is optional for a single controller replica and recommended otherwise. It carries state that has to be shared between replicas:
+Valkey (or Redis) is optional and configured separately for the controller/API (`valkey.addr`) and for Web UI server-side sessions (`ui.session.valkey`):
 
-| Used for | Without Valkey |
-|----------|----------------|
-| Live updates to browsers | Each replica only sees changes it observed itself. |
-| Caching the status board and timeline | Views are computed on each request. |
-| Live runner logs | Logs reach only the replica that receives them. |
+| Component | Setting | Used for | Without it |
+|-----------|---------|----------|------------|
+| Controller & `hibernator-api` | `valkey.addr` | Live SSE fan-out, view caching (status board, timeline), and live runner logs across replicas | Each replica only sees its own events and computes views per request. |
+| `hibernator-ui` | `ui.session.valkey.existingSecret` (or `.addr`) | Server-side revocable refresh sessions (`hibernator:ui:sess:*`) with single-use token rotation | UI stays in fixed mode (single 15-min cookie, no refresh, no server-side revoke). |
 
-Set it with `valkey.addr` (`host:port` or a URL). If Valkey is unreachable at startup, the API falls back to in-memory state and says so in the controller log.
+Both can point at the same Valkey/Redis instance, **provided you isolate keys with ACLs**. Because `hibernator-ui` trusts the identity stored under `hibernator:ui:sess:*`, give the UI its own ACL user limited to `~hibernator:ui:*` and exclude that pattern from the controller/API user:
+
+```text
+# UI: session keys only, no pub/sub channels, no other commands.
+ACL SETUSER hibernator-ui on >UI-PASSWORD ~hibernator:ui:* -@all +eval +hmget +hget +hset +del +pexpire +time +info
+# Controller and hibernator-api: their own keys and channels, never hibernator:ui:*.
+ACL SETUSER hibernator on >CONTROLLER-PASSWORD ~hibernator:view* ~hibernator:exec:* &hibernator:* +@all -@dangerous
+ACL SETUSER default off
+```
+
+Pair the ACL with a NetworkPolicy and TLS (`valkeys://` or `rediss://`). Never expose Valkey outside the cluster.
+
+If `valkey.addr` is unreachable at controller startup, the API falls back to in-memory state and logs a warning. If `ui.session.valkey` is unreachable, the UI falls back to fixed-mode sign-in by default (`ui.session.enforceServerSession: false`), or answers `503` when `ui.session.enforceServerSession: true`.
 
 !!! note
     Live runner logs show what a running execution is writing now. Finished executions do not keep a log stream in the UI. Read their logs from the runner pod or your cluster logging.
@@ -396,6 +457,9 @@ The session cookie is marked `Secure` when the UI runs in production mode, which
 | Every API call answers `401` after sign-in | The UI's projected token is missing, expired or for another audience, so the TokenReview fails. Check `apiServer.auth.audience` and the `api-token` volume of the UI pod. |
 | Every user appears as `sa:<namespace>/<name>` | The UI's ServiceAccount is not the trusted one, so its headers are ignored. Compare `apiServer.auth.trustedServiceAccount` with `ui.serviceAccount`. |
 | The UI answers `503` with `bff_unavailable` | The UI cannot read its projected token (`BFF_API_TOKEN_FILE`) or has no `BFF_SESSION_SECRET`. Look at the UI pod log. |
+| UI pod stays NotReady (`GET /api/auth/providers` answers `503 misconfigured`) | Invalid `BFF_SESSION_SECRET`, unparseable `BFF_VALKEY_ADDR`, invalid `BFF_ENFORCE_SERVER_SESSION`, or out-of-range TTL/idle/cap values (`ttl <= idle <= cap`, `ttl <= 86400`, `cap <= 2592000`). The response and pod log name the offending variable. |
+| Sign-in, refresh, or logout answers `503 session_store_unavailable` | `ui.session.valkey` is unreachable. With `ui.session.enforceServerSession: true`, sign-in and refresh fail closed until Valkey/Redis recovers; with `false` (default), sign-in falls back to a fixed cookie while background refreshes return `503` until the store returns. |
+| User is signed out unexpectedly in refresh mode | Either the session hit `idleTimeoutSeconds` / `maxAgeSeconds`, Valkey restarted without persistence, or a rotated refresh token was replayed outside the 15-second grace window (check UI pod logs for `refresh token reuse detected sid=...`). |
 | Everyone is signed out after each deploy | The session key is regenerated on every render (`helm template`, Argo CD). Set `ui.session.existingSecret`. |
 | `403` on a page that used to work | The user's team or group no longer maps to a role. Check the `g` lines and sign in again. |
 | An edit answers `409 gitops_managed` | The plan is managed by Argo CD or Flux. Change it in Git, or add a `ScheduleException`. |

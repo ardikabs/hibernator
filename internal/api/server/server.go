@@ -74,6 +74,9 @@ type Server struct {
 	// out its timeout. Ordinary requests keep their own context and finish.
 	draining     chan struct{}
 	drainingOnce sync.Once
+	// handler is built once in New, after the route policy has been checked against the
+	// routes the router registered.
+	handler http.Handler
 }
 
 var (
@@ -123,7 +126,7 @@ func New(cfg Config) (*Server, error) {
 		keepAlive = defaultKeepAliveInterval
 	}
 
-	return &Server{
+	srv := &Server{
 		bindAddr:          bindAddr,
 		client:            cfg.Client,
 		apiReader:         apiReader,
@@ -136,7 +139,13 @@ func New(cfg Config) (*Server, error) {
 		keepAliveInterval: keepAlive,
 		valkeyConfigured:  cfg.ValkeyConfigured,
 		draining:          make(chan struct{}),
-	}, nil
+	}
+	handler, err := srv.buildHandler()
+	if err != nil {
+		return nil, err
+	}
+	srv.handler = handler
+	return srv, nil
 }
 
 // NeedLeaderElection returns false so hibernator-api can scale horizontally across replicas.
@@ -146,12 +155,35 @@ func (s *Server) NeedLeaderElection() bool {
 
 // Handler returns the complete HTTP handler with OpenAPI routing and AuthN/AuthZ middleware.
 func (s *Server) Handler() http.Handler {
+	return s.handler
+}
+
+// recordingMux is the OpenAPI router, noting each pattern the generated code registers.
+type recordingMux struct {
+	*http.ServeMux
+	patterns []string
+}
+
+func (m *recordingMux) HandleFunc(pattern string, handler func(http.ResponseWriter, *http.Request)) {
+	m.patterns = append(m.patterns, pattern)
+	m.ServeMux.HandleFunc(pattern, handler)
+}
+
+// buildHandler wires authentication around the router and authorization around every route,
+// then fails if the router serves a route the auth policy does not know, or the reverse.
+func (s *Server) buildHandler() (http.Handler, error) {
+	mux := &recordingMux{ServeMux: http.NewServeMux()}
 	apiHandler := v1.HandlerWithOptions(s, v1.StdHTTPServerOptions{
+		BaseRouter:  mux,
+		Middlewares: []v1.MiddlewareFunc{s.auth.Authorize},
 		ErrorHandlerFunc: func(w http.ResponseWriter, _ *http.Request, err error) {
 			writeError(w, http.StatusBadRequest, "bad_request", err.Error(), nil)
 		},
 	})
-	return s.auth.Handler(apiHandler)
+	if err := auth.VerifyPolicy(mux.patterns); err != nil {
+		return nil, err
+	}
+	return s.auth.Handler(apiHandler), nil
 }
 
 // ReadyCheck is a controller-runtime readyz checker that passes only while the
@@ -320,6 +352,12 @@ func (s *Server) GetCurrentUser(w http.ResponseWriter, r *http.Request) {
 			Rules: rules,
 		},
 	})
+}
+
+func (s *Server) enforceAndAudit(r *http.Request, principal *auth.Principal, resource, action, object string) bool {
+	allowed := s.enforcer.Enforce(principal, resource, action, object)
+	auth.RecordAuthzDecision(s.log, r, principal, resource, action, object, allowed)
+	return allowed
 }
 
 func writeJSON(w http.ResponseWriter, statusCode int, payload any) {

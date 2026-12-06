@@ -1,8 +1,10 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { buildTokenCookieOptions, isSecureCookie, sanitizeReturnTo, TOKEN_COOKIE_NAME } from "@/lib/auth/cookies";
+import { isSecureCookie, sanitizeReturnTo } from "@/lib/auth/cookies";
 import { findDevLoginUser, loadDevLoginConfig } from "@/lib/auth/dev-login";
-import { issueSession, loadSessionConfig } from "@/lib/auth/session";
+import { loadSessionConfig } from "@/lib/auth/session";
+import { SessionStoreUnavailableError } from "@/lib/auth/session-store";
 import { resolvePublicOrigin } from "@/lib/auth/origin";
+import { createSession, sessionStoreUnavailableResponse, setSessionCookies } from "../../session-flow";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -31,16 +33,18 @@ export async function GET(request: NextRequest): Promise<Response> {
   }
 
   try {
-    const { token, ttlSeconds } = await issueSession(
-      { subject: user.subject, groups: user.groups },
-      loadSessionConfig(),
-    );
+    const sessionConfig = loadSessionConfig();
+    const issued = await createSession({ subject: user.subject, groups: user.groups }, sessionConfig);
 
     const target = sanitizeReturnTo(request.nextUrl.searchParams.get("returnTo"));
     const response = NextResponse.redirect(new URL(target, resolvePublicOrigin(request.url, request.headers)), 302);
-    response.cookies.set(TOKEN_COOKIE_NAME, token, buildTokenCookieOptions(ttlSeconds, isSecureCookie()));
+    setSessionCookies(response, issued, sessionConfig, isSecureCookie());
     return response;
   } catch (err) {
+    if (err instanceof SessionStoreUnavailableError) {
+      console.error("hibernator-ui: session store unavailable during sign-in");
+      return sessionStoreUnavailableResponse();
+    }
     const message = err instanceof Error ? err.message : "Could not sign the session token";
     return NextResponse.json({ code: "dev_login_failed", message }, { status: 500 });
   }

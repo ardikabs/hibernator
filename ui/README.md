@@ -97,7 +97,11 @@ The BFF reads these environment variables. In the Helm chart they come from `ui.
 | `BFF_PUBLIC_URL` | Browser-facing origin, used for the OAuth callback URL. Must have no path; see [Hosting Constraint](#hosting-constraint). | derived from request headers |
 | `BFF_API_TOKEN_FILE` | File holding the ServiceAccount token (audience `hibernator-api`). Re-read as it nears expiry. | `/var/run/secrets/hibernator/api/token` |
 | `BFF_SESSION_SECRET` | Key that signs the session cookie, at least 32 characters. Used by the BFF alone. | none, required |
-| `BFF_SESSION_TTL_SECONDS` | Lifetime of the session cookie | `900` |
+| `BFF_SESSION_TTL_SECONDS` | Lifetime of the access cookie, at most `86400` | `300` in refresh mode, `900` in fixed mode (and best-effort fallback) |
+| `BFF_VALKEY_ADDR` | Valkey address; setting it turns on refresh mode, see [Sessions and security](#sessions-and-security). Format: see [Valkey address](#valkey-address). The address may carry credentials. | unset (fixed mode) |
+| `BFF_ENFORCE_SERVER_SESSION` | Refresh mode only. `true` enforces fail-closed 503 behavior when the session store is down and rejects sid-less cookies. `false` falls back to fixed-mode sign-in when the store is unreachable. | `false` |
+| `BFF_SESSION_IDLE_TIMEOUT_SECONDS` | Refresh mode only. How long a session survives without a refresh. Not shorter than the access cookie lifetime. | `86400` (1 day) |
+| `BFF_SESSION_MAX_AGE_SECONDS` | Refresh mode only. Absolute session lifetime from sign-in, at most `2592000` (30 days). Not shorter than the idle timeout. | `604800` (7 days) |
 | `BFF_COOKIE_SECURE` | `true` or `false` to override the `Secure` cookie flag | `true` in production |
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | GitHub OAuth application | none |
 | `GITHUB_BASE_URL`, `GITHUB_API_URL` | GitHub Enterprise Server endpoints | github.com |
@@ -108,7 +112,22 @@ The BFF reads these environment variables. In the Helm chart they come from `ui.
 
 A provider is offered on the sign-in page only when its client ID and secret are set.
 
-`GET /api/auth/providers` doubles as the liveness and readiness probe. It returns 503 with the reason when `BFF_SESSION_SECRET` is missing or shorter than 32 characters, or `BFF_SESSION_TTL_SECONDS` is invalid, so a misconfigured pod never becomes Ready.
+### Valkey address
+
+`BFF_VALKEY_ADDR` takes the same address forms as the controller's `VALKEY_ADDR`: `valkey://user:password@host:port` (`valkeys://` turns on TLS). It also accepts `redis://` and `rediss://` (TLS) URLs, `user:password@host:port`, `host:port` and a bare host, and IPv6 hosts in brackets. The port defaults to `6379`. A path is the database number (`/2`; a trailing `/` or no path means `0`). Credentials may be percent-encoded. Anything else is rejected.
+
+An address that cannot be parsed makes the pod not Ready: the readiness probe answers 503 `misconfigured` with the message `BFF_VALKEY_ADDR is not a valid Valkey address` (see [Readiness and invalid settings](#readiness-and-invalid-settings)). The message never quotes the address, which may hold a password. A blank or unset `BFF_VALKEY_ADDR` is not an error: it means fixed mode. A well-formed address whose server is unreachable does not affect readiness (see below).
+
+### Readiness and invalid settings
+
+`GET /api/auth/providers` doubles as the liveness and readiness probe. A misconfigured pod answers 503 `misconfigured`, logs the reason once, and never becomes Ready. The reason names the variable and never its value:
+
+- `BFF_SESSION_SECRET is required`, or `BFF_SESSION_SECRET must be at least 32 characters`.
+- `Invalid BFF_SESSION_TTL_SECONDS value` (not a positive integer) or `BFF_SESSION_TTL_SECONDS must be at most 86400`. The 86400-second upper bound on the access cookie lifetime applies in both fixed and refresh mode.
+- `BFF_VALKEY_ADDR is not a valid Valkey address`, when a non-blank address cannot be parsed (see [Valkey address](#valkey-address)).
+- Refresh mode only (`BFF_VALKEY_ADDR` set): `Invalid BFF_ENFORCE_SERVER_SESSION value` (must be `true` or `false`); `Invalid BFF_SESSION_IDLE_TIMEOUT_SECONDS value` or `Invalid BFF_SESSION_MAX_AGE_SECONDS value`; `BFF_SESSION_IDLE_TIMEOUT_SECONDS must not be shorter than BFF_SESSION_TTL_SECONDS`; `BFF_SESSION_MAX_AGE_SECONDS must be at most 2592000`; `BFF_SESSION_MAX_AGE_SECONDS must not be shorter than BFF_SESSION_IDLE_TIMEOUT_SECONDS`. In fixed mode these settings are not read.
+
+A Valkey that is configured but unreachable does not fail readiness, so pods whose users hold a live access cookie keep serving.
 
 ### Hosting Constraint
 
@@ -117,6 +136,90 @@ The UI must be served from the root of its own host, such as `https://hibernator
 The build has no `basePath`, so the HTML refers to `/_next/...` assets from the site root, and the browser code calls `/api/...` and redirects to root paths. A proxy that strips the prefix leaves those requests going to the wrong place. Next.js fixes `basePath` when the app is built, so the published image can't take a prefix at deploy time.
 
 Give the UI a subdomain and set `BFF_PUBLIC_URL` (`ui.publicUrl` in the chart) to its origin. The OAuth callback is `<origin>/api/auth/callback/<provider>`.
+
+## Sessions and security
+
+A signed-in user holds a short-lived signed access cookie, `hibernator_token`. The BFF verifies it locally on every request and never calls Valkey for that. What happens when it expires depends on whether a Valkey address is configured.
+
+### Fixed mode and refresh mode
+
+- **Fixed mode** (`BFF_VALKEY_ADDR` unset). One cookie that lasts 900 seconds by default. Nothing renews it, so every user signs in again when it expires, and logout only clears the cookie in that browser: a copied cookie keeps working until it expires. `POST` and `GET /api/auth/refresh` answer 404 `refresh_disabled`.
+- **Refresh mode** (`BFF_VALKEY_ADDR` set). The access JWT lasts 5 minutes by default (the `hibernator_token` cookie stays in the browser for the idle timeout so logout can still read its `sid` and revoke the session after the JWT expires). Sign-in also creates a server-side session in Valkey and sets two more cookies: `hibernator_refresh` (an `<sid>.<secret>` single-use refresh token, `httpOnly`, sent only to `/api/auth/refresh`) and `hibernator_session_hint` (the value `1`, readable by the page, so the layout knows a refresh is worth trying). Before the access cookie expires, and when a request returns 401, the browser calls `POST /api/auth/refresh`; the BFF checks the refresh token against Valkey, **rotates it to a fresh secret**, and issues a new access cookie. A 15-second grace window lets two open tabs refreshing simultaneously both succeed without overwriting the newly rotated cookie; presenting any already-rotated token outside the grace window triggers reuse detection and **revokes the entire session**. A user who returns inside the idle window (1 day by default), with the tab open or after reopening the browser, is not asked to sign in. A session ends when it sits idle for `BFF_SESSION_IDLE_TIMEOUT_SECONDS`, when it reaches `BFF_SESSION_MAX_AGE_SECONDS` (7 days by default) after sign-in, or when it is revoked.
+
+When Valkey is unreachable:
+
+- **Best-effort (default, `BFF_ENFORCE_SERVER_SESSION=false`):** pods stay Ready, signed-in users keep working until their access cookie expires, a page load whose access cookie expired clears the hint and shows the sign-in card, sign-in falls back to a fixed-mode cookie (900 seconds by default unless `BFF_SESSION_TTL_SECONDS` is set; no refresh or server-side revoke), and logout clears cookies cleanly with 204. Background `POST /api/auth/refresh` returns 503 without clearing cookies so open tabs recover automatically if the store returns quickly.
+- **Enforced (`BFF_ENFORCE_SERVER_SESSION=true`):** the BFF fails closed and never falls back to fixed mode. Sign-in, `POST`/`GET /api/auth/refresh`, and logout's revoke answer 503 `session_store_unavailable`, and sid-less cookies are rejected.
+
+The session record is a Valkey hash at `hibernator:ui:sess:<sid>` holding the identity captured at sign-in (subject, email, groups), a SHA-256 hash of the current refresh secret (`rt`), the previous hash and grace deadline (`prev_rt`, `grace_until`), and a bounded history of rotated token hash prefixes (`used`) for reuse detection. The key expires on its own, and its TTL is never longer than the cap. The groups captured at sign-in are what every refresh re-issues; the identity provider is not asked again, so a change in group membership reaches the console at the next sign-in, within the cap.
+
+### Security considerations
+
+Assumption: the console is an internal service, reachable only from the organisation's network (or a VPN), served over TLS with `Secure` cookies, and used by people who authenticate through the organisation's GitHub or GitLab. The threats below are accepted on that basis. Tighten the lifetimes if the assumption does not hold.
+
+**A copied refresh token triggers reuse revocation once both sides refresh.** Every refresh rotates the token (with a 15-second grace window for concurrent tabs); replaying an already-rotated token deletes the session in Valkey and signs out both attacker and user. While the legitimate user is idle (up to `BFF_SESSION_IDLE_TIMEOUT_SECONDS`), a stolen token is not detected until either side refreshes again. **A leaked `BFF_SESSION_SECRET` can mint sessions**: anyone holding it can sign an access cookie for any user and any groups, and this design does not mitigate that. Keep it in a Secret, restrict who can read it, and rotate it.
+
+| Concern | Effect | Status | Mitigation |
+|---|---|---|---|
+| Copied access cookie (log, proxy, header capture) | Works until it expires | Bounded, 5 min | Short lifetime |
+| **Copied refresh token (whole cookie jar: compromised device or browser)** | Works until the next refresh conflict; replay outside the 15 s grace window **revokes the entire session** | Mitigated by single-use rotation & reuse detection (exposure bounded by idle window if user never returns) | Lower `BFF_SESSION_IDLE_TIMEOUT_SECONDS` and `BFF_SESSION_MAX_AGE_SECONDS`; revoke the session manually |
+| **Leaked `BFF_SESSION_SECRET`** | Anyone can mint an access cookie for any user and groups | Not mitigated by this design | Keep it in a Secret, restrict who reads it, rotate it |
+| **Trusted UI ServiceAccount (`apiServer.auth.trustedServiceAccount`)** | Anyone who holds a token for this SA (via pod compromise or K8s `serviceaccounts/token`) can send `X-Hibernator-*` headers and impersonate any user/group to `hibernator-api` | Trust boundary (authenticating-proxy pattern) | Dedicate the SA exclusively to the UI, tighten `serviceaccounts/token` and `pods/portforward` RBAC, and add a NetworkPolicy restricting `hibernator-api:8090` ingress to UI pods |
+| Valkey is a trust anchor | Whoever can write `hibernator:ui:sess:*` can create sessions | Operator responsibility | ACL, NetworkPolicy, authentication, TLS to Valkey; never expose it |
+| Open SSE streams after revoke or expiry | A stream opened during a valid session keeps running | Not mitigated | Planned follow-up: re-check long streams |
+| Group membership changes at the provider | Reach the console only at the next sign-in, within the cap | Accepted | Lower `BFF_SESSION_MAX_AGE_SECONDS` |
+| Valkey not configured | One 15-minute cookie, logout does not revoke a copied cookie | Today's behavior | Configure Valkey |
+| Session store configured but down | By default (`BFF_ENFORCE_SERVER_SESSION=false`), sign-in falls back to a fixed cookie; with `BFF_ENFORCE_SERVER_SESSION=true`, fails closed with 503 | Configurable (best-effort default, fail-closed opt-in) | Set `BFF_ENFORCE_SERVER_SESSION=true` if strict revocation is mandatory; ensure store availability |
+| Cookies without `Secure` (`BFF_COOKIE_SECURE=false`) | Cookies travel in clear over HTTP | Local development only | Leave the default in production |
+
+### Valkey access control
+
+The session store is a trust anchor, because the BFF trusts the identity it reads from it. On a Valkey shared with the controller and `hibernator-api`, use ACLs: a BFF user limited to `~hibernator:ui:*`, and the other users denied that pattern. This is guidance, not enforcement.
+
+A Valkey ACL key pattern only allows, so "denied" means the other users list the patterns they do use and leave `hibernator:ui:*` out, and the `default` user (all keys, no password) is switched off. The controller and `hibernator-api` use the keys `hibernator:view*` and `hibernator:exec:*` and the pub/sub channels `hibernator:*`. For example:
+
+```
+# BFF: the session keys and nothing else. No pub/sub channels, no other commands.
+ACL SETUSER hibernator-ui on >BFF-PASSWORD ~hibernator:ui:* -@all +eval +hmget +hget +hset +del +pexpire +time +info
+# Controller and hibernator-api: their own keys and channels, not hibernator:ui:*.
+ACL SETUSER hibernator on >CONTROLLER-PASSWORD ~hibernator:view* ~hibernator:exec:* &hibernator:* +@all -@dangerous
+ACL SETUSER default off
+```
+
+The BFF user's command list is the whole set the session store runs, tested against `valkey/valkey:8`: two atomic Lua scripts (`EVAL`) that call `TIME`, `HMGET`, `HSET`, `DEL` and `PEXPIRE`, plus `DEL` on revoke (`+hget` is kept for compatibility). `INFO` is the driver's connection check; without it the driver logs a warning on every connect but works. The scripts run `HSET`, so the user needs `+hset` as well as `+eval`. Adjust the controller user to the keys and commands your deployment uses. Pair the ACL with a NetworkPolicy and TLS to Valkey, and never expose Valkey outside the cluster.
+
+### Recommended production setup
+
+| Setting | Default | Recommended | Why |
+|---|---|---|---|
+| `BFF_VALKEY_ADDR` | unset (fixed 15-min cookie) | Set via Secret with TLS (`valkeys://` or `rediss://`) + ACL limited to `~hibernator:ui:*` | Cuts stolen access-cookie exposure to 5 min, enables logout/operator revocation and reuse-detection rotation, keeps credentials out of manifests, and prevents untrusted writers from forging sessions. |
+| `BFF_ENFORCE_SERVER_SESSION` | `false` (best-effort fallback) | `false` for ephemeral/best-effort caches; `true` where strict revocation is mandatory | `false` keeps the console usable during transient store outages via fixed-cookie fallback; `true` fails closed (`503`) so no unrevocable session is ever issued. |
+| `BFF_SESSION_TTL_SECONDS` / `IDLE_TIMEOUT` / `MAX_AGE` | `300` / `86400` (1d) / `604800` (7d) | Defaults for internal/VPN use; tighten idle (`1800`–`14400`) and cap (`28800`–`86400`) for stricter environments | Access TTL bounds post-revoke latency; idle bounds unattended stolen refresh token window; max cap bounds IdP group staleness. |
+| `BFF_SESSION_SECRET` | required (≥ 32 chars) | External Secret shared across replicas, tight RBAC | Anyone reading the key can mint access cookies directly; external Secret avoids regeneration on Argo CD/`helm template` renders. |
+| `BFF_PUBLIC_URL` & `BFF_COOKIE_SECURE` | `Secure=true` in prod | Explicit `https://...` origin on its own host; keep `Secure=true` | Prevents spoofed proxy headers in OAuth callbacks and CSRF `Origin` checks, and protects cookies in transit. |
+
+### Operations
+
+- **Valkey data loss or failover:** affected users get 401 and sign in once. A single Valkey without persistence is acceptable.
+- **Turning refresh mode on:** with `BFF_ENFORCE_SERVER_SESSION=false` (default), existing sid-less cookies stay valid until they expire (then users sign in into refresh mode). With `BFF_ENFORCE_SERVER_SESSION=true`, sid-less cookies are rejected at once and every user signs in once.
+- **Rotating `BFF_SESSION_SECRET`:** the next request refreshes into a cookie signed with the new key.
+- **Valkey outage, and page loads:** with Valkey configured but unreachable, pods stay Ready and signed-in users keep working until their access cookie expires (5 minutes by default). By default (`BFF_ENFORCE_SERVER_SESSION=false`), a page navigation that hits the refresh bounce (`GET /api/auth/refresh`) clears the hint and redirects back to the sign-in card so the user can sign in with a fixed fallback cookie; background `POST /api/auth/refresh` returns 503 without clearing cookies. With `BFF_ENFORCE_SERVER_SESSION=true`, `GET /api/auth/refresh` answers with a 503 JSON error instead of redirecting and leaves the hint intact so reloading works as soon as Valkey returns.
+- **Revoking a session by hand:** delete the key `hibernator:ui:sess:<sid>`. The refresh token stops working at once and the access cookie within its lifetime. The `sid` is the `sid` claim in the `hibernator_token` JWT and the part before the dot in the `hibernator_refresh` cookie (`<sid>.<secret>`); it is 22 characters. To find sessions, list the keys and read the subject of each (listing needs `SCAN`, which the BFF user above does not have, so use an operator account):
+
+  ```bash
+  valkey-cli -u "$BFF_VALKEY_ADDR" --scan --pattern 'hibernator:ui:sess:*'
+  valkey-cli -u "$BFF_VALKEY_ADDR" HGET hibernator:ui:sess:<sid> sub
+  ```
+
+  To take the `sid` from a copied access cookie instead, decode the middle part of the JWT, then delete:
+
+  ```bash
+  SID=$(printf '%s' "$HIBERNATOR_TOKEN" | cut -d. -f2 | tr '_-' '/+' | base64 -d 2>/dev/null | jq -r .sid)
+  valkey-cli -u "$BFF_VALKEY_ADDR" DEL "hibernator:ui:sess:$SID"
+  ```
+
+  `DEL` returns `1` when the session existed. Any Valkey user with `DEL` on `hibernator:ui:*` can do this, including the BFF user from the ACL above. A stream that is already open keeps running until it ends.
+- **Logs:** session created, refresh denied, refresh token reuse detected, and revoke failed are logged with the `sid` only, never tokens, hashes or cookies.
 
 ## Development Sign-In
 
