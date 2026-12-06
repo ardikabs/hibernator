@@ -424,7 +424,7 @@ crd-ref-docs: ## Download crd-ref-docs locally if necessary.
 ginkgo: ## Download ginkgo CLI locally if necessary.
 	@test -s $(GINKGO) || { \
 		echo "$(CYAN)Installing ginkgo CLI...$(RESET)"; \
-		go install github.com/onsi/ginkgo/v2/ginkgo@v2.27.2; \
+		go install github.com/onsi/ginkgo/v2/ginkgo@v2.34.0; \
 	}
 
 .PHONY: oapi-codegen

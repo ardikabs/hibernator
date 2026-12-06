@@ -9,12 +9,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 
+	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 )
 
 // tokenAuthenticator authenticates fixed bearer tokens, standing in for TokenReview.
@@ -42,7 +46,7 @@ func TestNewMiddlewareValidation(t *testing.T) {
 }
 
 func TestMiddlewareAuthNAndAuthZ(t *testing.T) {
-	policy := `
+	rbacPolicy := `
 p, role:team-a-editor, plans, get, team-a/*, allow
 p, role:team-a-editor, plans, create, team-a/*, allow
 p, role:team-a-editor, plans, update, team-a/*, allow
@@ -58,7 +62,7 @@ p, user:alice, plans, delete, team-a/protected, deny
 
 g, grp:team-a, role:team-a-editor
 `
-	enforcer, err := NewEnforcer(policy, "")
+	enforcer, err := NewEnforcer(rbacPolicy, "")
 	require.NoError(t, err)
 
 	mw, err := NewMiddleware(MiddlewareConfig{
@@ -77,7 +81,13 @@ g, grp:team-a, role:team-a-editor
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
 	})
-	handler := mw.Handler(backend)
+	// The same wiring the server uses: authentication around the router, authorization around
+	// every route the router serves.
+	mux := http.NewServeMux()
+	for key := range policy {
+		mux.Handle(key, mw.Authorize(backend))
+	}
+	handler := mw.Handler(mux)
 
 	aliceToken := "alice-token"
 	noRoleToken := "nobody-token"
@@ -131,7 +141,7 @@ g, grp:team-a, role:team-a-editor
 	})
 
 	t.Run("the revoke endpoint no longer exists", func(t *testing.T) {
-		assertErrorJSON(t, doReq(http.MethodPost, "/api/v1/auth/revoke", "Bearer "+noRoleToken), http.StatusForbidden, "forbidden")
+		assert.Equal(t, http.StatusNotFound, doReq(http.MethodPost, "/api/v1/auth/revoke", "Bearer "+noRoleToken).Code)
 	})
 
 	t.Run("scoped plans, exceptions, and logs endpoints", func(t *testing.T) {
@@ -156,6 +166,10 @@ g, grp:team-a, role:team-a-editor
 
 		// Path traversal blocked even with valid token
 		assertErrorJSON(t, doReq(http.MethodGet, "/api/v1/plans/team-b/../team-a/app", "Bearer "+aliceToken), http.StatusForbidden, "forbidden")
+
+		// An encoded slash cannot smuggle a second path segment into the object being authorized
+		assertErrorJSON(t, doReq(http.MethodGet, "/api/v1/plans/team-a/..%2Fteam-b%2Fapp", "Bearer "+aliceToken), http.StatusForbidden, "forbidden")
+		assertErrorJSON(t, doReq(http.MethodGet, "/api/v1/plans/team-a%2Fx/app", "Bearer "+aliceToken), http.StatusForbidden, "forbidden")
 	})
 
 	t.Run("collection routes with namespace-scoped roles", func(t *testing.T) {
@@ -181,112 +195,249 @@ g, grp:team-a, role:team-a-editor
 		assertErrorJSON(t, doReq(http.MethodPost, "/api/v1/plans", "Bearer "+noRoleToken), http.StatusForbidden, "forbidden")
 	})
 
-	t.Run("unrecognized routes fail closed with 403", func(t *testing.T) {
-		assertErrorJSON(t, doReq(http.MethodGet, "/api/v1/unknown", "Bearer "+aliceToken), http.StatusForbidden, "forbidden")
-		assertErrorJSON(t, doReq(http.MethodPost, "/api/v1/me", "Bearer "+aliceToken), http.StatusForbidden, "forbidden")
+	t.Run("a route the router does not serve never reaches the backend", func(t *testing.T) {
+		// Authenticated callers get the router's answer. It is a non-2xx either way.
+		assert.Equal(t, http.StatusNotFound, doReq(http.MethodGet, "/api/v1/unknown", "Bearer "+aliceToken).Code)
+		assert.Equal(t, http.StatusMethodNotAllowed, doReq(http.MethodPost, "/api/v1/me", "Bearer "+aliceToken).Code)
+		assert.Nil(t, seenPrincipal)
+
+		// Unauthenticated callers learn nothing about which routes exist.
+		assertErrorJSON(t, doReq(http.MethodGet, "/api/v1/unknown", ""), http.StatusUnauthorized, "unauthorized")
+		assertErrorJSON(t, doReq(http.MethodPost, "/api/v1/me", ""), http.StatusUnauthorized, "unauthorized")
+	})
+
+	t.Run("HEAD is not served on GET routes", func(t *testing.T) {
+		assertErrorJSON(t, doReq(http.MethodHead, "/api/v1/plans", "Bearer "+aliceToken), http.StatusForbidden, "forbidden")
+		assertErrorJSON(t, doReq(http.MethodHead, "/api/v1/me", "Bearer "+aliceToken), http.StatusForbidden, "forbidden")
+	})
+
+	t.Run("a route registered without a policy row is denied", func(t *testing.T) {
+		stray := http.NewServeMux()
+		stray.Handle("GET /api/v1/stray", mw.Authorize(backend))
+		strayHandler := mw.Handler(stray)
+
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/stray", nil)
+		req.Header.Set("Authorization", "Bearer "+aliceToken)
+		rec := httptest.NewRecorder()
+		strayHandler.ServeHTTP(rec, req)
+		assertErrorJSON(t, rec, http.StatusForbidden, "forbidden")
 	})
 }
 
-func TestClassifyConnectorRoutes(t *testing.T) {
-	cases := []struct {
-		method, path string
-		want         routeDecision
-	}{
-		{"GET", "/api/v1/connectors", routeDecision{mode: routeModeCollection, resource: ResourceConnectors, action: ActionGet}},
-		{"POST", "/api/v1/connectors", routeDecision{mode: routeModeCollection, resource: ResourceConnectors, action: ActionCreate}},
-		{"GET", "/api/v1/connectors/CloudProvider/team-a/aws", routeDecision{mode: routeModeScoped, resource: ResourceConnectors, action: ActionGet, object: "team-a/aws"}},
-		{"PUT", "/api/v1/connectors/K8SCluster/team-a/eks", routeDecision{mode: routeModeScoped, resource: ResourceConnectors, action: ActionUpdate, object: "team-a/eks"}},
-		{"DELETE", "/api/v1/connectors/K8SCluster/team-a/eks", routeDecision{mode: routeModeScoped, resource: ResourceConnectors, action: ActionDelete, object: "team-a/eks"}},
-		{"GET", "/api/v1/connectors/Database/team-a/x", routeDecision{mode: routeModeDeny}},
-		{"POST", "/api/v1/connectors/CloudProvider/team-a/aws", routeDecision{mode: routeModeDeny}},
-		{"GET", "/api/v1/plans/CloudProvider/team-a/aws", routeDecision{mode: routeModeDeny}},
-		{"DELETE", "/api/v1/connectors", routeDecision{mode: routeModeDeny}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
-			assert.Equal(t, tc.want, classifyRoute(tc.method, tc.path))
-		})
-	}
+type auditLogEntry struct {
+	msg string
+	kv  map[string]any
 }
 
-// The executor catalog and parameter validation expose no cluster data, so any signed-in user
-// may use them, like /me.
-func TestClassifyExecutorRoutes(t *testing.T) {
-	cases := []struct {
-		method, path string
-		want         routeDecision
-	}{
-		{"GET", "/api/v1/executors", routeDecision{mode: routeModeAuthenticatedOnly}},
-		{"POST", "/api/v1/executors/rds/validate", routeDecision{mode: routeModeAuthenticatedOnly}},
-		{"POST", "/api/v1/executors", routeDecision{mode: routeModeDeny}},
-		{"GET", "/api/v1/executors/rds/validate", routeDecision{mode: routeModeDeny}},
-		{"POST", "/api/v1/executors/rds/other", routeDecision{mode: routeModeDeny}},
-		{"DELETE", "/api/v1/executors/rds", routeDecision{mode: routeModeDeny}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
-			assert.Equal(t, tc.want, classifyRoute(tc.method, tc.path))
-		})
-	}
+type captureInfoSink struct {
+	mu      sync.Mutex
+	entries []auditLogEntry
 }
 
-// Restore data is a plan sub-resource with its own Casbin resource, like runner logs, so a
-// policy can show plans without exposing the resource state saved at hibernation.
-func TestClassifyPlanRestoreRoutes(t *testing.T) {
-	cases := []struct {
-		method, path string
-		want         routeDecision
-	}{
-		{"GET", "/api/v1/plans/team-a/app/restore", routeDecision{mode: routeModeScoped, resource: ResourceRestore, action: ActionGet, object: "team-a/app"}},
-		{"PUT", "/api/v1/plans/team-a/app/restore", routeDecision{mode: routeModeDeny}},
-		{"DELETE", "/api/v1/plans/team-a/app/restore", routeDecision{mode: routeModeDeny}},
-		{"GET", "/api/v1/plans/team-a/app/other", routeDecision{mode: routeModeDeny}},
-		{"GET", "/api/v1/exceptions/team-a/app/restore", routeDecision{mode: routeModeDeny}},
-		{"POST", "/api/v1/plans/team-a/app/restore/changes", routeDecision{mode: routeModeScoped, resource: ResourceRestore, action: ActionUpdate, object: "team-a/app"}},
-		{"GET", "/api/v1/plans/team-a/app/restore/changes", routeDecision{mode: routeModeDeny}},
-		{"PUT", "/api/v1/plans/team-a/app/restore/changes", routeDecision{mode: routeModeDeny}},
-		{"GET", "/api/v1/plans/team-a/app/restore/export", routeDecision{mode: routeModeScoped, resource: ResourceRestore, action: ActionGet, object: "team-a/app"}},
-		{"POST", "/api/v1/plans/team-a/app/restore/export", routeDecision{mode: routeModeDeny}},
-		{"GET", "/api/v1/plans/team-a/app/restore/other", routeDecision{mode: routeModeDeny}},
+func (s *captureInfoSink) Init(logr.RuntimeInfo) {}
+func (s *captureInfoSink) Enabled(int) bool      { return true }
+func (s *captureInfoSink) Info(_ int, msg string, keysAndValues ...any) {
+	kv := make(map[string]any, len(keysAndValues)/2)
+	for i := 0; i+1 < len(keysAndValues); i += 2 {
+		kv[fmt.Sprint(keysAndValues[i])] = keysAndValues[i+1]
 	}
-	for _, tc := range cases {
-		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
-			assert.Equal(t, tc.want, classifyRoute(tc.method, tc.path))
-		})
-	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.entries = append(s.entries, auditLogEntry{msg: msg, kv: kv})
+}
+func (s *captureInfoSink) Error(error, string, ...any)        {}
+func (s *captureInfoSink) WithValues(...any) logr.LogSink     { return s }
+func (s *captureInfoSink) WithName(string) logr.LogSink       { return s }
+func (s *captureInfoSink) reset()                             { s.mu.Lock(); s.entries = nil; s.mu.Unlock() }
+func (s *captureInfoSink) snapshot() []auditLogEntry {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]auditLogEntry(nil), s.entries...)
 }
 
-// Each plan action is its own Casbin action on the plans resource, so a policy can grant
-// "suspend and resume" without "update" (spec edits), or the other way round.
-func TestClassifyPlanActionRoutes(t *testing.T) {
-	scoped := func(act string) routeDecision {
-		return routeDecision{mode: routeModeScoped, resource: ResourcePlans, action: act, object: "team-a/app"}
-	}
-	cases := []struct {
-		method, path string
-		want         routeDecision
-	}{
-		{"POST", "/api/v1/plans/team-a/app/actions/suspend", scoped(ActionSuspend)},
-		{"POST", "/api/v1/plans/team-a/app/actions/resume", scoped(ActionResume)},
-		{"POST", "/api/v1/plans/team-a/app/actions/override", scoped(ActionOverride)},
-		{"POST", "/api/v1/plans/team-a/app/actions/cancel-override", scoped(ActionOverride)},
-		{"POST", "/api/v1/plans/team-a/app/actions/restart", scoped(ActionRestart)},
-		{"POST", "/api/v1/plans/team-a/app/actions/retry", scoped(ActionRetry)},
-		{"POST", "/api/v1/plans/team-a/app/actions/revert", scoped(ActionRevert)},
-		{"POST", "/api/v1/plans/team-a/app/actions/delete", routeDecision{mode: routeModeDeny}},
-		{"POST", "/api/v1/plans/team-a/app/actions/update", routeDecision{mode: routeModeDeny}},
-		{"GET", "/api/v1/plans/team-a/app/actions/suspend", routeDecision{mode: routeModeDeny}},
-		{"PUT", "/api/v1/plans/team-a/app/actions/suspend", routeDecision{mode: routeModeDeny}},
-		{"POST", "/api/v1/exceptions/team-a/app/actions/suspend", routeDecision{mode: routeModeDeny}},
-		{"POST", "/api/v1/plans/team-a/app/other/suspend", routeDecision{mode: routeModeDeny}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
-			assert.Equal(t, tc.want, classifyRoute(tc.method, tc.path))
-		})
-	}
-}
+func TestMiddlewareAuditLoggingAndMetrics(t *testing.T) {
+	rbacPolicy := `
+p, role:editor, plans, get, team-a/*, allow
+p, role:editor, plans, create, team-a/*, allow
+p, role:editor, plans, update, team-a/*, allow
+p, role:editor, plans, suspend, team-a/*, allow
+p, user:alice, plans, update, team-a/protected, deny
+g, grp:team-a, role:editor
+`
+	enforcer, err := NewEnforcer(rbacPolicy, "")
+	require.NoError(t, err)
 
-func TestPlanActionsListsEveryCasbinAction(t *testing.T) {
-	assert.Equal(t, []string{ActionSuspend, ActionResume, ActionOverride, ActionRestart, ActionRetry, ActionRevert}, PlanActions())
+	sink := &captureInfoSink{}
+	const secretToken = "super-secret-alice-token"
+	const nobodyToken = "super-secret-nobody-token"
+	mw, err := NewMiddleware(MiddlewareConfig{
+		Authenticator: tokenAuthenticator{
+			secretToken: {Subject: "user:alice", Groups: []string{"grp:team-a"}},
+			nobodyToken: {Subject: "user:nobody"},
+		},
+		Enforcer: enforcer,
+		Logger:   logr.New(sink),
+	})
+	require.NoError(t, err)
+
+	okBackend := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	mux := http.NewServeMux()
+	for key := range policy {
+		mux.Handle(key, mw.Authorize(okBackend))
+	}
+	mux.Handle("GET /api/v1/stray", mw.Authorize(okBackend))
+	handler := mw.Handler(mux)
+
+	doReqWithToken := func(method, target, tok string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, target, nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+	doReq := func(method, target string) *httptest.ResponseRecorder {
+		return doReqWithToken(method, target, secretToken)
+	}
+
+	counterVal := func(res, act, dec string) float64 {
+		t.Helper()
+		families, err := ctrlmetrics.Registry.Gather()
+		require.NoError(t, err)
+		want := map[string]string{"resource": res, "action": act, "decision": dec}
+		for _, fam := range families {
+			if fam.GetName() != "hibernator_api_authz_decisions_total" {
+				continue
+			}
+			for _, m := range fam.GetMetric() {
+				matched := 0
+				for _, lp := range m.GetLabel() {
+					if v, ok := want[lp.GetName()]; ok && v == lp.GetValue() {
+						matched++
+					}
+				}
+				if matched == len(want) && m.GetCounter() != nil {
+					return m.GetCounter().GetValue()
+				}
+			}
+		}
+		return 0
+	}
+
+	t.Run("allowed reads increment allow counter without audit log", func(t *testing.T) {
+		sink.reset()
+		before := counterVal(ResourcePlans, ActionGet, "allow")
+
+		assert.Equal(t, http.StatusOK, doReq(http.MethodGet, "/api/v1/plans/team-a/app").Code)
+		assert.Equal(t, http.StatusOK, doReq(http.MethodGet, "/api/v1/plans?namespace=team-a").Code)
+
+		assert.Equal(t, before+2, counterVal(ResourcePlans, ActionGet, "allow"))
+		assert.Empty(t, sink.snapshot(), "read requests should not emit authz allowed audit logs")
+	})
+
+	t.Run("allowed scoped mutations emit audit log and increment allow counter", func(t *testing.T) {
+		sink.reset()
+		beforeUpdate := counterVal(ResourcePlans, ActionUpdate, "allow")
+
+		assert.Equal(t, http.StatusOK, doReq(http.MethodPut, "/api/v1/plans/team-a/app").Code)
+
+		assert.Equal(t, beforeUpdate+1, counterVal(ResourcePlans, ActionUpdate, "allow"))
+
+		entries := sink.snapshot()
+		require.Len(t, entries, 1)
+
+		assert.Equal(t, "authz allowed", entries[0].msg)
+		assert.Equal(t, "user:alice", entries[0].kv["subject"])
+		assert.Equal(t, http.MethodPut, entries[0].kv["method"])
+		assert.Equal(t, "PUT /api/v1/plans/{namespace}/{name}", entries[0].kv["pattern"])
+		assert.Equal(t, ResourcePlans, entries[0].kv["resource"])
+		assert.Equal(t, ActionUpdate, entries[0].kv["action"])
+		assert.Equal(t, "team-a/app", entries[0].kv["object"])
+	})
+
+	t.Run("mutating collection routes defer allow recording to handler but audit denials", func(t *testing.T) {
+		sink.reset()
+		beforeCreateAllow := counterVal(ResourcePlans, ActionCreate, "allow")
+		beforeCreateDeny := counterVal(ResourcePlans, ActionCreate, "deny")
+
+		// Passing the coarse collection gate on POST must NOT prematurely log or count allow.
+		assert.Equal(t, http.StatusOK, doReq(http.MethodPost, "/api/v1/plans").Code)
+		assert.Equal(t, http.StatusOK, doReq(http.MethodPost, "/api/v1/plans?namespace=team-a").Code)
+		assert.Equal(t, beforeCreateAllow, counterVal(ResourcePlans, ActionCreate, "allow"))
+		assert.Empty(t, sink.snapshot(), "mutating collection allow must be deferred to the handler")
+
+		// Denials at the coarse collection gate MUST still log and count deny.
+		assert.Equal(t, http.StatusForbidden, doReq(http.MethodPost, "/api/v1/plans?namespace=team-b").Code)
+		assert.Equal(t, http.StatusForbidden, doReqWithToken(http.MethodPost, "/api/v1/plans", nobodyToken).Code)
+		assert.Equal(t, beforeCreateAllow, counterVal(ResourcePlans, ActionCreate, "allow"))
+		assert.Equal(t, beforeCreateDeny+2, counterVal(ResourcePlans, ActionCreate, "deny"))
+
+		entries := sink.snapshot()
+		require.Len(t, entries, 2)
+
+		assert.Equal(t, "authz denied", entries[0].msg)
+		assert.Equal(t, "user:alice", entries[0].kv["subject"])
+		assert.Equal(t, http.MethodPost, entries[0].kv["method"])
+		assert.Equal(t, "POST /api/v1/plans", entries[0].kv["pattern"])
+		assert.Equal(t, ResourcePlans, entries[0].kv["resource"])
+		assert.Equal(t, ActionCreate, entries[0].kv["action"])
+		assert.Equal(t, "team-b", entries[0].kv["namespace"])
+
+		assert.Equal(t, "authz denied", entries[1].msg)
+		assert.Equal(t, "user:nobody", entries[1].kv["subject"])
+		assert.Equal(t, http.MethodPost, entries[1].kv["method"])
+		assert.Equal(t, "POST /api/v1/plans", entries[1].kv["pattern"])
+		assert.Equal(t, ResourcePlans, entries[1].kv["resource"])
+		assert.Equal(t, ActionCreate, entries[1].kv["action"])
+		assert.Equal(t, "", entries[1].kv["namespace"])
+	})
+
+	t.Run("denied scoped, collection, and unmatched routes emit audit logs and increment deny counter", func(t *testing.T) {
+		sink.reset()
+		beforeUpdateDeny := counterVal(ResourcePlans, ActionUpdate, "deny")
+		beforeGetDeny := counterVal(ResourcePlans, ActionGet, "deny")
+		beforeUnknownDeny := counterVal("unknown", "unknown", "deny")
+
+		assert.Equal(t, http.StatusForbidden, doReq(http.MethodPut, "/api/v1/plans/team-a/protected").Code)
+		assert.Equal(t, http.StatusForbidden, doReq(http.MethodGet, "/api/v1/plans?namespace=team-b").Code)
+		assert.Equal(t, http.StatusForbidden, doReq(http.MethodGet, "/api/v1/stray").Code)
+
+		assert.Equal(t, beforeUpdateDeny+1, counterVal(ResourcePlans, ActionUpdate, "deny"))
+		assert.Equal(t, beforeGetDeny+1, counterVal(ResourcePlans, ActionGet, "deny"))
+		assert.Equal(t, beforeUnknownDeny+1, counterVal("unknown", "unknown", "deny"))
+
+		entries := sink.snapshot()
+		require.Len(t, entries, 3)
+
+		assert.Equal(t, "authz denied", entries[0].msg)
+		assert.Equal(t, "user:alice", entries[0].kv["subject"])
+		assert.Equal(t, http.MethodPut, entries[0].kv["method"])
+		assert.Equal(t, "PUT /api/v1/plans/{namespace}/{name}", entries[0].kv["pattern"])
+		assert.Equal(t, ResourcePlans, entries[0].kv["resource"])
+		assert.Equal(t, ActionUpdate, entries[0].kv["action"])
+		assert.Equal(t, "team-a/protected", entries[0].kv["object"])
+
+		assert.Equal(t, "authz denied", entries[1].msg)
+		assert.Equal(t, "user:alice", entries[1].kv["subject"])
+		assert.Equal(t, http.MethodGet, entries[1].kv["method"])
+		assert.Equal(t, "GET /api/v1/plans", entries[1].kv["pattern"])
+		assert.Equal(t, ResourcePlans, entries[1].kv["resource"])
+		assert.Equal(t, ActionGet, entries[1].kv["action"])
+		assert.Equal(t, "team-b", entries[1].kv["namespace"])
+
+		assert.Equal(t, "authz denied", entries[2].msg)
+		assert.Equal(t, "user:alice", entries[2].kv["subject"])
+		assert.Equal(t, http.MethodGet, entries[2].kv["method"])
+		assert.Equal(t, "GET /api/v1/stray", entries[2].kv["pattern"])
+		assert.Equal(t, "unknown", entries[2].kv["resource"])
+		assert.Equal(t, "unknown", entries[2].kv["action"])
+
+		// Never leak tokens into audit logs.
+		for _, entry := range entries {
+			for k, v := range entry.kv {
+				assert.NotContains(t, fmt.Sprint(v), secretToken, "audit log key %q must not contain bearer token", k)
+			}
+		}
+	})
 }

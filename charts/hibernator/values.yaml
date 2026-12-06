@@ -383,8 +383,22 @@ ui:
     create: true
     # ui.session.secretKey -- Key within the session Secret holding the signing key.
     secretKey: "session-secret"
-    # ui.session.ttlSeconds -- Lifetime of the session cookie in seconds.
-    ttlSeconds: 900
+    # ui.session.ttlSeconds -- Lifetime of the access cookie in seconds. A positive integer, at most 86400 in both modes; a value outside that makes the UI pod not Ready (the readiness probe names `BFF_SESSION_TTL_SECONDS`). When empty the UI's own default applies: 300 when `valkey` is configured (refresh mode), 900 otherwise (and for best-effort fallback sessions).
+    ttlSeconds: ""
+    # ui.session.idleTimeoutSeconds -- Refresh mode only. How long a session survives without a refresh, so how long a user can be away and return without signing in. Must not be shorter than the access cookie lifetime, or the UI pod is not Ready (the probe names `BFF_SESSION_IDLE_TIMEOUT_SECONDS`). When empty the UI's default of 86400 (1 day) applies.
+    idleTimeoutSeconds: ""
+    # ui.session.maxAgeSeconds -- Refresh mode only. Absolute lifetime of a session from sign-in, at most 2592000 (30 days). Must not be shorter than the idle timeout, or the UI pod is not Ready (the probe names `BFF_SESSION_MAX_AGE_SECONDS`). When empty the UI's default of 604800 (7 days) applies.
+    maxAgeSeconds: ""
+    # ui.session.enforceServerSession -- Refresh mode only. When false (default), an unreachable session store falls back to fixed-mode sign-in and clean logout. When true, sets `BFF_ENFORCE_SERVER_SESSION=true` so sign-in, refresh bounce and logout revoke fail closed with 503 and sid-less cookies are rejected.
+    enforceServerSession: false
+    # ui.session.valkey -- Valkey/Redis store that holds the server-side sessions. When neither `addr` nor `existingSecret` is set the UI stays in fixed mode: one cookie, no refresh, and logout does not revoke a copied cookie. When set, the UI refreshes the short access cookie through a single-use rotating refresh token (15 s multi-tab grace window; replay outside grace revokes the session). By default the store is best-effort: if it is unreachable, sign-in falls back to a fixed cookie; set `ui.session.enforceServerSession: true` to fail closed with 503 instead. This is separate from the top-level `valkey` value. See the Valkey ACL example and the security considerations in the chart README.
+    valkey:
+      # ui.session.valkey.addr -- Valkey/Redis address, in the same forms as the controller's `VALKEY_ADDR`: `valkey://user:password@host:port` (`valkeys://` for TLS). Also accepted: `redis://` and `rediss://` URLs, `user:password@host:port`, `host:port` and a bare host (port 6379 by default); a `/<db>` path selects the database. An address that cannot be parsed makes the UI pod not Ready (the probe reports `BFF_VALKEY_ADDR is not a valid Valkey address`); an unreachable but well-formed address does not. The address may carry credentials, so prefer `existingSecret`, which keeps them out of the pod spec and values. The UI does not read the top-level `valkey.addr`; it can point at the same Valkey, see the ACL example in the chart README.
+      addr: ""
+      # ui.session.valkey.existingSecret -- Name of an existing Secret holding the Valkey address. Takes precedence over `addr`.
+      existingSecret: ""
+      # ui.session.valkey.secretKey -- Key within `existingSecret` holding the Valkey address.
+      secretKey: "valkey-addr"
 
   # ui.oauth -- OAuth2 provider configuration for GitHub and/or GitLab login.
   oauth:

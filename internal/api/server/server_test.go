@@ -387,7 +387,7 @@ func TestHealthzAndMe(t *testing.T) {
 
 	// The deleted revoke endpoint is not routable any more.
 	rec = doReq(t, env.handler, http.MethodPost, "/api/v1/auth/revoke", teamAToken, nil)
-	require.Equal(t, http.StatusForbidden, rec.Code)
+	require.Equal(t, http.StatusNotFound, rec.Code)
 }
 
 func TestHealthzReportsConfiguredValkeyThatFellBack(t *testing.T) {

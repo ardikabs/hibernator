@@ -188,7 +188,7 @@ func (s *Server) CreateConnector(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !s.enforcer.Enforce(principal, auth.ResourceConnectors, auth.ActionCreate, ns+"/"+name) {
+	if !s.enforceAndAudit(r, principal, auth.ResourceConnectors, auth.ActionCreate, ns+"/"+name) {
 		writeError(w, http.StatusForbidden, "forbidden", "insufficient permissions", nil)
 		return
 	}
@@ -201,7 +201,7 @@ func (s *Server) CreateConnector(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "validation_failed", err.Error(), nil)
 		return
 	}
-	if !s.authorizeConnectorRefs(w, principal, ns, k8sClusterConnectorRefs(req.Spec)) {
+	if !s.authorizeConnectorRefs(w, r, principal, ns, k8sClusterConnectorRefs(req.Spec)) {
 		return
 	}
 	if err := validateProtectedMetadata(req.Metadata.Labels, req.Metadata.Annotations, nil, nil); err != nil {
@@ -294,7 +294,7 @@ func (s *Server) UpdateConnector(w http.ResponseWriter, r *http.Request, kind v1
 		writeError(w, http.StatusBadRequest, "validation_failed", err.Error(), nil)
 		return
 	}
-	if !s.authorizeConnectorRefs(w, principal, namespace, k8sClusterConnectorRefs(req.Spec)) {
+	if !s.authorizeConnectorRefs(w, r, principal, namespace, k8sClusterConnectorRefs(req.Spec)) {
 		return
 	}
 

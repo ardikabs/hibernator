@@ -58,7 +58,9 @@ type connectorRef struct {
 // authorizeConnectorRefs writes 403 reference_forbidden and returns false when a reference into
 // another namespace names a connector the caller may not read. References within ownNamespace
 // (or with no namespace) need no extra check: the write permission already covers them.
-func (s *Server) authorizeConnectorRefs(w http.ResponseWriter, principal *auth.Principal, ownNamespace string, refs []connectorRef) bool {
+// Only denials are audited here so allowed references do not double-count the enclosing write's
+// allow decision.
+func (s *Server) authorizeConnectorRefs(w http.ResponseWriter, r *http.Request, principal *auth.Principal, ownNamespace string, refs []connectorRef) bool {
 	for _, ref := range refs {
 		ns := strings.TrimSpace(ref.namespace)
 		if ns == "" || ns == ownNamespace {
@@ -66,6 +68,7 @@ func (s *Server) authorizeConnectorRefs(w http.ResponseWriter, principal *auth.P
 		}
 		object := ns + "/" + strings.TrimSpace(ref.name)
 		if !s.enforcer.Enforce(principal, auth.ResourceConnectors, auth.ActionGet, object) {
+			auth.RecordAuthzDecision(s.log, r, principal, auth.ResourceConnectors, auth.ActionGet, object, false)
 			writeError(w, http.StatusForbidden, "reference_forbidden",
 				fmt.Sprintf("%s names %s %s in another namespace; referencing it requires permission to get connectors %s", ref.field, ref.kind, object, object), nil)
 			return false

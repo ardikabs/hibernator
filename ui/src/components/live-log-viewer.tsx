@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ExecutionStreamEvent } from "@/lib/api/types";
+import { createStreamRecovery } from "@/lib/auth/refresh-client";
 
 type LogLevelFilter = "all" | "info" | "warn" | "error";
 type ConnectionState = "idle" | "connecting" | "connected" | "completed" | "error";
@@ -90,7 +91,7 @@ export function LiveLogViewer({
     const url = `/api/v1/stream/logs/${encodeURIComponent(namespace)}/${encodeURIComponent(planName)}/${encodeURIComponent(executionId)}`;
     setConnectionState("connecting");
 
-    const source = new EventSource(url, { withCredentials: true });
+    let source: EventSource | null = null;
     let completed = false;
 
     const handlePayload = (rawData: string) => {
@@ -148,7 +149,7 @@ export function LiveLogViewer({
             message: event.message ?? prev?.message,
           }));
         }
-        source.close();
+        source?.close();
       }
     };
 
@@ -159,33 +160,72 @@ export function LiveLogViewer({
       }
     };
 
-    source.onopen = () => {
-      if (!completed) {
-        setConnectionState("connected");
-        setStatusMessage("");
-      }
-    };
-
-    source.onerror = () => {
-      if (completed) {
+    const disconnect = () => {
+      if (!source) {
         return;
       }
-      setConnectionState("error");
-      setStatusMessage(describeStreamError(source.readyState));
-    };
-
-    source.addEventListener("log", onEvent);
-    source.addEventListener("progress", onEvent);
-    source.addEventListener("completion", onEvent);
-    source.addEventListener("heartbeat", onEvent);
-    source.onmessage = onEvent;
-
-    return () => {
       source.removeEventListener("log", onEvent);
       source.removeEventListener("progress", onEvent);
       source.removeEventListener("completion", onEvent);
       source.removeEventListener("heartbeat", onEvent);
+      source.onopen = null;
+      source.onerror = null;
+      source.onmessage = null;
       source.close();
+      source = null;
+    };
+
+    const connect = () => {
+      disconnect();
+      const current = new EventSource(url, { withCredentials: true });
+      source = current;
+
+      current.onopen = () => {
+        recovery.opened();
+        if (!completed) {
+          setConnectionState("connected");
+          setStatusMessage("");
+        }
+      };
+
+      current.onerror = () => {
+        if (completed) {
+          return;
+        }
+        if (current.readyState === EVENT_SOURCE_CLOSED) {
+          // The browser never retries a closed stream, and the usual reason is an expired
+          // session. Try one refresh and one reconnect; giving up shows the usual message.
+          setConnectionState("connecting");
+          void recovery.closed();
+          return;
+        }
+        setConnectionState("error");
+        setStatusMessage(describeStreamError(current.readyState));
+      };
+
+      current.addEventListener("log", onEvent);
+      current.addEventListener("progress", onEvent);
+      current.addEventListener("completion", onEvent);
+      current.addEventListener("heartbeat", onEvent);
+      current.onmessage = onEvent;
+    };
+
+    const recovery = createStreamRecovery({
+      reconnect: connect,
+      giveUp: () => {
+        if (completed) {
+          return;
+        }
+        setConnectionState("error");
+        setStatusMessage(describeStreamError(EVENT_SOURCE_CLOSED));
+      },
+    });
+
+    connect();
+
+    return () => {
+      recovery.dispose();
+      disconnect();
     };
   }, [namespace, planName, executionId]);
 

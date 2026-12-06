@@ -261,4 +261,33 @@ var (
 		},
 		[]string{"namespace", "plan", "trigger"},
 	)
+
+	// APIAuthzDecisionsTotal counts Casbin RBAC authorization decisions made by hibernator-api.
+	// Labels: resource, action, decision (allow | deny).
+	APIAuthzDecisionsTotal = factory.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "hibernator_api_authz_decisions_total",
+			Help: "Total number of API authorization decisions by resource, action, and decision",
+		},
+		[]string{"resource", "action", "decision"},
+	)
+
+	// APIRBACPolicyValid reports whether the latest Casbin RBAC ConfigMap load succeeded (1)
+	// or failed while keeping the previous active policy (0).
+	APIRBACPolicyValid = factory.NewGauge(
+		prometheus.GaugeOpts{
+			Name: "hibernator_api_rbac_policy_valid",
+			Help: "Whether the latest Casbin RBAC policy loaded cleanly (1 = valid, 0 = reload failed)",
+		},
+	)
+
+	// APIRBACReloadTotal counts Casbin RBAC policy reload attempts from the RBAC ConfigMap.
+	// Labels: result (success | error).
+	APIRBACReloadTotal = factory.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "hibernator_api_rbac_reload_total",
+			Help: "Total number of Casbin RBAC policy reload attempts by result",
+		},
+		[]string{"result"},
+	)
 )

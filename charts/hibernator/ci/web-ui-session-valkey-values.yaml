@@ -1,0 +1,20 @@
+# Web UI in refresh mode: the UI keeps revocable sessions in Valkey, with the address read from a
+# Secret (it may carry credentials) and the session lifetimes set explicitly. Renders the
+# BFF_SESSION_TTL_SECONDS, BFF_SESSION_IDLE_TIMEOUT_SECONDS, BFF_SESSION_MAX_AGE_SECONDS,
+# BFF_VALKEY_ADDR and BFF_ENFORCE_SERVER_SESSION branches of the UI Deployment. Used by `ct lint`.
+apiServer:
+  enabled: true
+
+ui:
+  enabled: true
+  publicUrl: https://hibernator.example.com
+  session:
+    existingSecret: hibernator-ui-session
+    ttlSeconds: 300
+    idleTimeoutSeconds: 86400
+    maxAgeSeconds: 604800
+    enforceServerSession: true
+    valkey:
+      existingSecret: hibernator-ui-valkey
+  oauth:
+    existingSecret: hibernator-oauth

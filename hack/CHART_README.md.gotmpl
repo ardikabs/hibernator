@@ -88,6 +88,52 @@ ui:
 
 The chart fails to render if `BFF_SESSION_SECRET` is missing from `ui.extraEnv` in that mode.
 
+#### Session lifetime and Valkey
+
+By default the UI issues one session cookie that lasts 15 minutes and nothing renews it, so users sign in again when it expires, and logout does not revoke a copied cookie. Give the UI a Valkey address (`ui.session.valkey`) and it switches to refresh mode: a short access cookie (5 minutes), renewed by the BFF through a **single-use rotating refresh token** that the server can revoke. Every refresh rotates the refresh token (with a 15-second grace window for concurrent browser tabs); replaying an already-used token outside the grace window revokes the entire session. A session expires after 1 day without use (`ui.session.idleTimeoutSeconds`) and never outlives 7 days (`ui.session.maxAgeSeconds`). `ui.session.valkey` is separate from the top-level `valkey` value, which configures the controller and `hibernator-api`; both can point at the same Valkey.
+
+The address may carry credentials, so keep it in a Secret:
+
+```bash
+kubectl -n hibernator-system create secret generic hibernator-ui-valkey \
+  --from-literal=valkey-addr="valkey.hibernator-system.svc:6379"
+```
+
+```yaml
+ui:
+  session:
+    # enforceServerSession: false # set true to fail closed with 503 when the session store is down
+    valkey:
+      existingSecret: hibernator-ui-valkey
+      # secretKey: valkey-addr
+```
+
+The UI takes the same address forms as the controller's `VALKEY_ADDR`: `valkey://user:password@host:port` (`valkeys://` turns on TLS). It also accepts `redis://` and `rediss://` URLs, `user:password@host:port`, `host:port` and a bare host (port `6379` by default), with credentials optionally percent-encoded and a `/<db>` path for the database number. An address that cannot be parsed makes the UI pod not Ready: the readiness probe answers 503 with `BFF_VALKEY_ADDR is not a valid Valkey address` (an unreachable but well-formed address does not affect readiness). For an address without credentials, `ui.session.valkey.addr` is enough. `ui.session.ttlSeconds`, `idleTimeoutSeconds` and `maxAgeSeconds` are empty by default so the UI's own defaults apply (300, 86400 and 604800 seconds in refresh mode; `ttlSeconds` is 900 in fixed mode and for best-effort fallback sessions). The UI pod is not Ready for an invalid value: `ttlSeconds` must be a positive integer of at most 86400 in both modes, and in refresh mode the idle timeout must not be shorter than the access lifetime, the cap at most 2592000 (30 days) and not shorter than the idle timeout. The readiness probe answers 503 and names the variable, for example `BFF_SESSION_TTL_SECONDS must be at most 86400`; it is also in the pod log.
+
+By default (`ui.session.enforceServerSession: false`), the session store is **best-effort**: if it becomes unreachable, pods stay Ready, active users keep working until their access cookie expires, a page load whose access cookie expired clears the hint and shows the sign-in card, and sign-in falls back to a fixed-mode cookie (900 seconds by default, no refresh or server-side revoke) until the store returns. Set `ui.session.enforceServerSession: true` (`BFF_ENFORCE_SERVER_SESSION=true`) to **enforce fail-closed** behavior instead: sign-in, the refresh bounce (`GET /api/auth/refresh`) and logout revoke answer 503 while the store is down, never fall back to fixed mode, and reject sid-less cookies.
+
+**The session store is a trust anchor.** The UI trusts the identity it reads from Valkey, so whoever can write `hibernator:ui:sess:*` can create sessions. On a Valkey shared with the controller and `hibernator-api`, use ACLs: a UI user limited to `~hibernator:ui:*`, and the other users denied that pattern. A Valkey ACL key pattern only allows, so the other users list the patterns they do use, and the `default` user is switched off. The controller and `hibernator-api` use the keys `hibernator:view*` and `hibernator:exec:*` and the channels `hibernator:*`. For example:
+
+```
+# UI: the session keys and nothing else. No pub/sub channels, no other commands.
+ACL SETUSER hibernator-ui on >UI-PASSWORD ~hibernator:ui:* -@all +eval +hmget +hget +hset +del +pexpire +time +info
+# Controller and hibernator-api: their own keys and channels, not hibernator:ui:*.
+ACL SETUSER hibernator on >CONTROLLER-PASSWORD ~hibernator:view* ~hibernator:exec:* &hibernator:* +@all -@dangerous
+ACL SETUSER default off
+```
+
+The UI user's command list is the whole set the session store runs (`EVAL` for two Lua scripts that call `TIME`, `HMGET`, `HSET`, `DEL` and `PEXPIRE`, plus `DEL`); `INFO` is only the driver's connection check. It is tested against `valkey/valkey:8`. This is guidance, not enforcement. Adjust the controller user to the keys and commands your deployment uses, and pair the ACL with a NetworkPolicy and TLS to Valkey. Never expose Valkey.
+
+Key risks to know before you rely on this:
+
+- **A copied refresh token works until the next refresh, then reuse revokes the session.** Single-use rotation detects replay of any previously rotated token (outside the 15-second multi-tab grace window) and deletes `hibernator:ui:sess:<sid>`, signing out both attacker and user. While the user is completely idle (up to `idleTimeoutSeconds`), a stolen token is undetected until either side refreshes again; delete the key manually (`valkey-cli DEL hibernator:ui:sess:<sid>`) to revoke immediately.
+- **A leaked `BFF_SESSION_SECRET` can mint sessions.** Anyone holding the signing key can sign an access cookie for any user and any groups; the design does not mitigate this. Keep it in a Secret and restrict who can read it.
+- **Best-effort session store fallback (default):** If the store is down at sign-in and `ui.session.enforceServerSession` is `false`, the BFF issues a fixed cookie that cannot be revoked server-side. Set `ui.session.enforceServerSession: true` if you prefer failing closed with 503.
+
+**Recommended production setup:** Enable refresh mode via `ui.session.valkey.existingSecret` over TLS (`valkeys://`/`rediss://`) with the ACL above (shortens access cookie exposure to 5 min, adds single-use rotation and real revocation, and isolates session keys); supply `ui.session.existingSecret` (prevents Argo CD/`helm template` from rotating the signing key on every sync); set `ui.publicUrl` to your HTTPS origin (pins OAuth callbacks and CSRF `Origin` checks); set `apiServer.rbacPolicy.defaultRole: ""` (avoids granting cluster-wide read access by default); and set `ui.session.enforceServerSession: true` if strict fail-closed revocation matters more than surviving a best-effort cache outage.
+
+The UI is meant as an internal service, reachable only from your network or a VPN, served over TLS. See [Sessions and security](https://github.com/ardikabs/hibernator/blob/main/ui/README.md#sessions-and-security) in the UI README for the full table of considerations and how to revoke a session.
+
 See the [Web UI guide](https://ardikabs.github.io/hibernator/user-guides/web-ui/) for sign-in, access control and troubleshooting.
 
 Access is governed by the Casbin policy in `apiServer.rbacPolicy.policyCSV`. Bind roles in `g` lines using the subjects `hibernator-ui` puts in the session token:
