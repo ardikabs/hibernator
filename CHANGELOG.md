@@ -1,3 +1,13 @@
+<a name="v1.8.1"></a>
+
+## [v1.8.1](https://github.com/ardikabs/hibernator/compare/v1.8.0...v1.8.1) (2026-12-07)
+
+
+### 🐛 Bug Fixes
+
+* table-driven API authz classification and rotating UI refresh sessions ([#226](https://github.com/ardikabs/hibernator/issues/226))
+
+
 <a name="v1.8.0"></a>
 
 ## [v1.8.0](https://github.com/ardikabs/hibernator/compare/v1.8.0-rc.3...v1.8.0) (2026-12-05)
