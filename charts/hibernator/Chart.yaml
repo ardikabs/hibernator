@@ -3,7 +3,7 @@ name: hibernator
 description: A Helm chart for Hibernator Operator - Kubernetes-native time-based infrastructure hibernation.
 type: application
 version: 1.7.2
-appVersion: "1.8.2"
+appVersion: "1.8.3"
 keywords:
   - kubernetes
   - operator
