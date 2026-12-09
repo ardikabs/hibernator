@@ -11,6 +11,8 @@
    the pre-paint script in layout.tsx and ThemeProvider do from the saved or system preference. */
 :root {
   color-scheme: light;
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%233a4a62' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5'/%3E%3C/svg%3E");
+  --select-chevron-night: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23a9b8cc' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5'/%3E%3C/svg%3E");
 
   --font-ui: var(--font-sans), system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-code: var(--font-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -87,6 +89,7 @@
 
 :root[data-theme="dark"] {
   color-scheme: dark;
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23b2c0d4' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5'/%3E%3C/svg%3E");
   --bg-page: #0c1626;
   --bg-surface: #122036;
   --bg-subtle: #172a44;
@@ -423,9 +426,13 @@ pre,
 .topbar .select,
 .topbar .btn,
 .topbar .tag {
-  background: var(--night-raised);
+  background-color: var(--night-raised);
   border-color: var(--night-line);
   color: var(--night-text);
+}
+
+.topbar .select {
+  --select-chevron: var(--select-chevron-night);
 }
 
 .topbar .btn:hover:not(:disabled) {
@@ -639,6 +646,23 @@ pre,
   font-size: 0.875rem;
 }
 
+.select {
+  /* Native arrows sit hard against the right edge and ignore padding; draw our own so the inset matches the left padding. */
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 2.1rem;
+  background-image: var(--select-chevron);
+  background-repeat: no-repeat;
+  background-position: right 0.75rem center;
+  background-size: 0.75rem 0.75rem;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.select:disabled {
+  cursor: not-allowed;
+}
+
 .textarea {
   min-height: 88px;
   width: 100%;
@@ -772,6 +796,12 @@ pre,
   color: var(--status-warning-fg);
   font-size: var(--text-xs);
   font-weight: 600;
+}
+
+.combobox__empty {
+  padding: 0.5rem 0.6rem;
+  font-size: var(--text-sm);
+  color: var(--text-muted);
 }
 
 .combobox__meta {

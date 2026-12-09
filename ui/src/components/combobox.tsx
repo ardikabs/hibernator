@@ -22,6 +22,12 @@ export interface ComboboxProps {
   error?: string;
   /** Select the text on focus, so typing replaces it. */
   selectOnFocus?: boolean;
+  /**
+   * Pick-one mode, for choosing among options that come from live data. The input shows the
+   * chosen option's label, typing only narrows the list, and `onChange` fires only when an option
+   * is picked, so half-typed text is never a value. Blurring puts the chosen label back.
+   */
+  strict?: boolean;
 }
 
 // WAI-ARIA 1.2 combobox with a list popup. Typing filters the list; opening it with a click,
@@ -39,6 +45,7 @@ export function Combobox({
   hint,
   error,
   selectOnFocus,
+  strict,
 }: ComboboxProps) {
   const baseId = useId();
   const inputId = `${baseId}-input`;
@@ -58,6 +65,7 @@ export function Combobox({
     [getOptions, options, query],
   );
   const selected = options.find((o) => o.value === value.trim());
+  const inputValue = strict ? (query ?? (selected ? (selected.label ?? selected.value) : value)) : value;
 
   useEffect(() => {
     if (!open || active < 0) {
@@ -133,6 +141,7 @@ export function Combobox({
     [hint ? hintId : null, selected?.note ? noteId : null, error ? errorId : null].filter(Boolean).join(" ") ||
     undefined;
   const expanded = open && shown.length > 0 && !disabled;
+  const noMatches = Boolean(strict) && open && !disabled && query !== null && shown.length === 0;
 
   return (
     <div className="field combobox">
@@ -154,17 +163,19 @@ export function Combobox({
           aria-describedby={describedBy}
           autoComplete="off"
           spellCheck={false}
-          value={value}
+          value={inputValue}
           disabled={disabled}
           placeholder={placeholder}
           onChange={(event) => {
-            onChange(event.target.value);
+            if (!strict) {
+              onChange(event.target.value);
+            }
             setQuery(event.target.value);
             setOpen(true);
             setActive(0);
           }}
           onFocus={(event) => {
-            if (selectOnFocus) {
+            if (selectOnFocus || strict) {
               event.target.select();
             }
             openAll();
@@ -206,8 +217,13 @@ export function Combobox({
           role="listbox"
           aria-label={`${label} suggestions`}
           className="combobox__list"
-          hidden={!expanded}
+          hidden={!expanded && !noMatches}
         >
+          {noMatches ? (
+            <li role="presentation" className="combobox__empty">
+              No {label.toLowerCase()} matches &ldquo;{query}&rdquo;
+            </li>
+          ) : null}
           {shown.map((option, index) => (
             <li
               key={option.value}

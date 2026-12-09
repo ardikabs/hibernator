@@ -1220,46 +1220,39 @@ export function PlanForm({ mode, initialPlan, onSuccess, onDeleted }: PlanFormPr
                     </label>
 
                     {matchingConnectors.length > 0 ? (
-                      <label className="field">
-                        <span className="field__label">Select Available Connector</span>
-                        <select
-                          className="select"
-                          value={connectorSelectValue(
-                            matchingConnectors,
-                            target.connectorName,
-                            target.connectorNamespace,
-                            namespace,
-                          )}
-                          onChange={(e) => {
-                            const selected = matchingConnectors.find(
-                              (c) => `${c.namespace}/${c.name}` === e.target.value,
+                      <Combobox
+                        strict
+                        label="Select Available Connector"
+                        placeholder="Choose a connector or type manually below..."
+                        value={connectorSelectValue(
+                          matchingConnectors,
+                          target.connectorName,
+                          target.connectorNamespace,
+                          namespace,
+                        )}
+                        options={matchingConnectors.map((c) => ({
+                          value: `${c.namespace}/${c.name}`,
+                          meta: c.ready ? "Ready" : "Not ready",
+                        }))}
+                        onChange={(value) => {
+                          const selected = matchingConnectors.find(
+                            (c) => `${c.namespace}/${c.name}` === value,
+                          );
+                          if (selected) {
+                            setTargets((prev) =>
+                              prev.map((item, i) =>
+                                i === idx
+                                  ? {
+                                      ...item,
+                                      connectorName: selected.name,
+                                      connectorNamespace: selected.namespace,
+                                    }
+                                  : item,
+                              ),
                             );
-                            if (selected) {
-                              setTargets((prev) =>
-                                prev.map((item, i) =>
-                                  i === idx
-                                    ? {
-                                        ...item,
-                                        connectorName: selected.name,
-                                        connectorNamespace: selected.namespace,
-                                      }
-                                    : item,
-                                ),
-                              );
-                            }
-                          }}
-                        >
-                          <option value="">Choose a connector or type manually below...</option>
-                          {matchingConnectors.map((c) => (
-                            <option
-                              key={`${c.kind}:${c.namespace}/${c.name}`}
-                              value={`${c.namespace}/${c.name}`}
-                            >
-                              {c.namespace}/{c.name} ({c.ready ? "Ready" : "Not Ready"})
-                            </option>
-                          ))}
-                        </select>
-                      </label>
+                          }
+                        }}
+                      />
                     ) : connectorsLoaded && target.type.trim() !== "noop" ? (
                       <div className="field" data-no-connectors="true">
                         <span className="field__label">No {target.connectorKind} connectors yet</span>

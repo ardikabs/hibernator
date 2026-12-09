@@ -60,3 +60,11 @@ export function moveActive(options: readonly ComboboxOption[], current: number, 
   }
   return -1;
 }
+
+/**
+ * Options for a filter over live data: an "all" entry with the empty value, then one per value.
+ * Callers pass values already sorted and de-duplicated.
+ */
+export function facetOptions(values: readonly string[], allLabel: string): ComboboxOption[] {
+  return [{ value: "", label: allLabel }, ...values.map((value) => ({ value }))];
+}

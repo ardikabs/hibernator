@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
+import { Combobox } from "@/components/combobox";
 import { FilterBar, FilterField } from "@/components/filter-bar";
 import { FleetSetupState, type FleetSetupStep } from "@/components/fleet-setup-state";
 import { useFleetEvents } from "@/components/fleet-events-context";
@@ -29,6 +30,7 @@ import {
   type StatusBoardFilters,
   type StatusBoardGroupBy,
 } from "@/lib/views/status-board";
+import { facetOptions } from "@/lib/forms/combobox";
 import { statusBoardSetupStep } from "@/lib/views/connectors";
 import { planActionContextFromBoardItem } from "@/lib/views/plan-actions";
 
@@ -79,6 +81,10 @@ export default function StatusBoardPage() {
 
   const items = useMemo(() => data?.items ?? [], [data]);
   const facets = useMemo(() => extractStatusBoardFacets(items), [items]);
+  const namespaceOptions = useMemo(() => facetOptions(facets.namespaces, "All namespaces"), [facets.namespaces]);
+  const teamOptions = useMemo(() => facetOptions(facets.teams, "All teams"), [facets.teams]);
+  const envOptions = useMemo(() => facetOptions(facets.envs, "All environments"), [facets.envs]);
+  const connectorOptions = useMemo(() => facetOptions(facets.connectors, "All connectors"), [facets.connectors]);
   const filteredItems = useMemo(() => filterStatusBoardItems(items, filters), [items, filters]);
   const groups = useMemo(
     () => groupStatusBoardItems(filteredItems, groupBy),
@@ -210,73 +216,41 @@ export default function StatusBoardPage() {
           />
         </FilterField>
 
-        <FilterField id="sb-namespace" label="Namespace">
-          <select
-            id="sb-namespace"
-            className="select"
-            value={filters.namespace}
-            onChange={(event) => updateFilter("namespace", event.target.value)}
-          >
-            <option value="">All namespaces</option>
-            {facets.namespaces.map((ns) => (
-              <option key={ns} value={ns}>
-                {ns}
-              </option>
-            ))}
-          </select>
-        </FilterField>
+        <Combobox
+          strict
+          label="Namespace"
+          value={filters.namespace}
+          options={namespaceOptions}
+          onChange={(value) => updateFilter("namespace", value)}
+        />
 
         {facets.teams.length > 0 ? (
-          <FilterField id="sb-team" label="Team">
-            <select
-              id="sb-team"
-              className="select"
-              value={filters.team}
-              onChange={(event) => updateFilter("team", event.target.value)}
-            >
-              <option value="">All teams</option>
-              {facets.teams.map((team) => (
-                <option key={team} value={team}>
-                  {team}
-                </option>
-              ))}
-            </select>
-          </FilterField>
+          <Combobox
+            strict
+            label="Team"
+            value={filters.team}
+            options={teamOptions}
+            onChange={(value) => updateFilter("team", value)}
+          />
         ) : null}
 
         {facets.envs.length > 0 ? (
-          <FilterField id="sb-env" label="Environment">
-            <select
-              id="sb-env"
-              className="select"
-              value={filters.env}
-              onChange={(event) => updateFilter("env", event.target.value)}
-            >
-              <option value="">All environments</option>
-              {facets.envs.map((env) => (
-                <option key={env} value={env}>
-                  {env}
-                </option>
-              ))}
-            </select>
-          </FilterField>
+          <Combobox
+            strict
+            label="Environment"
+            value={filters.env}
+            options={envOptions}
+            onChange={(value) => updateFilter("env", value)}
+          />
         ) : null}
 
-        <FilterField id="sb-connector" label="Connector">
-          <select
-            id="sb-connector"
-            className="select"
-            value={filters.connector}
-            onChange={(event) => updateFilter("connector", event.target.value)}
-          >
-            <option value="">All connectors</option>
-            {facets.connectors.map((connector) => (
-              <option key={connector} value={connector}>
-                {connector}
-              </option>
-            ))}
-          </select>
-        </FilterField>
+        <Combobox
+          strict
+          label="Connector"
+          value={filters.connector}
+          options={connectorOptions}
+          onChange={(value) => updateFilter("connector", value)}
+        />
 
         <FilterField id="sb-executor" label="Executor">
           <select

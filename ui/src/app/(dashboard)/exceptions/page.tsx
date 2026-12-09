@@ -4,6 +4,7 @@ import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog";
 import { describeExceptionDeletion } from "@/lib/views/delete-confirmation";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { Combobox } from "@/components/combobox";
 import { FilterBar, FilterField } from "@/components/filter-bar";
 import { useFleetEvents } from "@/components/fleet-events-context";
 import { OwnershipBadge } from "@/components/ownership-badge";
@@ -11,6 +12,7 @@ import { useCurrentUser } from "@/components/plan-actions-menu";
 import { StatusBadge } from "@/components/status-badge";
 import { TimezoneTimestamp } from "@/components/timezone-timestamp";
 import { createBrowserApiClient } from "@/lib/api/client";
+import { facetOptions } from "@/lib/forms/combobox";
 import {
   parseApiError,
   type ExceptionState,
@@ -85,6 +87,7 @@ export default function ExceptionsOverviewPage() {
 
   const insights = useMemo(() => analyzeExceptions(items), [items]);
   const facets = useMemo(() => extractExceptionFacets(items), [items]);
+  const namespaceOptions = useMemo(() => facetOptions(facets.namespaces, "All namespaces"), [facets.namespaces]);
   const filteredItems = useMemo(() => filterExceptions(items, filters), [items, filters]);
   const hasFilters = hasActiveExceptionFilters(filters);
 
@@ -247,21 +250,13 @@ export default function ExceptionsOverviewPage() {
           />
         </FilterField>
 
-        <FilterField id="exc-namespace" label="Namespace">
-          <select
-            id="exc-namespace"
-            className="select"
-            value={filters.namespace}
-            onChange={(event) => updateFilter("namespace", event.target.value)}
-          >
-            <option value="">All namespaces</option>
-            {facets.namespaces.map((ns) => (
-              <option key={ns} value={ns}>
-                {ns}
-              </option>
-            ))}
-          </select>
-        </FilterField>
+        <Combobox
+          strict
+          label="Namespace"
+          value={filters.namespace}
+          options={namespaceOptions}
+          onChange={(value) => updateFilter("namespace", value)}
+        />
 
         <FilterField id="exc-state" label="State">
           <select
