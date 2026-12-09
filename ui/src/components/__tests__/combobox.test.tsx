@@ -51,4 +51,28 @@ describe("Combobox", () => {
     expect(/<input[^>]*>/.exec(html)?.[0]).toContain('aria-invalid="true"');
     expect(html).toContain("Pick an executor.");
   });
+
+  describe("strict", () => {
+    const filterOptions: ComboboxOption[] = [
+      { value: "", label: "All connectors" },
+      { value: "aws-prod" },
+      { value: "gke-staging" },
+    ];
+
+    it("shows the chosen option's label, not its raw value", () => {
+      const html = render("", { strict: true, options: filterOptions });
+      expect(/<input[^>]*>/.exec(html)?.[0]).toContain('value="All connectors"');
+    });
+
+    it("falls back to the raw value when no option matches it", () => {
+      const html = render("retired-connector", { strict: true, options: filterOptions });
+      expect(/<input[^>]*>/.exec(html)?.[0]).toContain('value="retired-connector"');
+    });
+
+    it("keeps the empty-valued option pickable and marks it current", () => {
+      const html = render("", { strict: true, options: filterOptions });
+      expect(html.match(/role="option"/g)).toHaveLength(3);
+      expect(html).toMatch(/data-current="true"[^>]*>.*All connectors/);
+    });
+  });
 });

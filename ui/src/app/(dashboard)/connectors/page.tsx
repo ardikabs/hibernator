@@ -2,12 +2,14 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { Combobox } from "@/components/combobox";
 import { FilterBar, FilterField } from "@/components/filter-bar";
 import { useFleetEvents } from "@/components/fleet-events-context";
 import { OwnershipBadge } from "@/components/ownership-badge";
 import { StatusBadge } from "@/components/status-badge";
 import { TimezoneTimestamp } from "@/components/timezone-timestamp";
 import { createBrowserApiClient } from "@/lib/api/client";
+import { facetOptions } from "@/lib/forms/combobox";
 import {
   parseApiError,
   type ConnectorKind,
@@ -72,6 +74,7 @@ export default function ConnectorsPage() {
   }, [revision, loadConnectors]);
 
   const namespaces = useMemo(() => extractConnectorNamespaces(items), [items]);
+  const namespaceOptions = useMemo(() => facetOptions(namespaces, "All namespaces"), [namespaces]);
   const filtered = useMemo(() => filterConnectors(items, filters), [items, filters]);
   const hasFilters = hasActiveConnectorFilters(filters);
   const readyCount = items.filter((c) => c.ready).length;
@@ -138,21 +141,13 @@ export default function ConnectorsPage() {
             onChange={(event) => updateFilter("search", event.target.value)}
           />
         </FilterField>
-        <FilterField id="conn-namespace" label="Namespace">
-          <select
-            id="conn-namespace"
-            className="select"
-            value={filters.namespace}
-            onChange={(event) => updateFilter("namespace", event.target.value)}
-          >
-            <option value="">All namespaces</option>
-            {namespaces.map((ns) => (
-              <option key={ns} value={ns}>
-                {ns}
-              </option>
-            ))}
-          </select>
-        </FilterField>
+        <Combobox
+          strict
+          label="Namespace"
+          value={filters.namespace}
+          options={namespaceOptions}
+          onChange={(value) => updateFilter("namespace", value)}
+        />
         <FilterField id="conn-kind" label="Kind">
           <select
             id="conn-kind"

@@ -650,43 +650,36 @@ export function ExceptionForm({
             </label>
 
             {availablePlans.length > 0 ? (
-              <label className="field">
-                <span className="field__label">Select Existing HibernatePlan</span>
-                <select
-                  className="select"
-                  value={
-                    availablePlans.some(
-                      (p) =>
-                        p.metadata.name === planName &&
-                        p.metadata.namespace === (planNamespace || namespace),
-                    )
-                      ? `${planNamespace || namespace}/${planName}`
-                      : ""
-                  }
-                  onChange={(e) => {
-                    const selected = availablePlans.find(
-                      (p) => `${p.metadata.namespace}/${p.metadata.name}` === e.target.value,
-                    );
-                    if (selected) {
-                      setPlanName(selected.metadata.name);
-                      setPlanNamespace(selected.metadata.namespace);
-                      if (!isEdit) {
-                        setNamespace(selected.metadata.namespace);
-                      }
+              <Combobox
+                strict
+                label="Select Existing HibernatePlan"
+                placeholder="Choose a plan or enter manually below..."
+                value={
+                  availablePlans.some(
+                    (p) =>
+                      p.metadata.name === planName &&
+                      p.metadata.namespace === (planNamespace || namespace),
+                  )
+                    ? `${planNamespace || namespace}/${planName}`
+                    : ""
+                }
+                options={availablePlans.map((p) => ({
+                  value: `${p.metadata.namespace}/${p.metadata.name}`,
+                  meta: p.spec.schedule.timezone,
+                }))}
+                onChange={(value) => {
+                  const selected = availablePlans.find(
+                    (p) => `${p.metadata.namespace}/${p.metadata.name}` === value,
+                  );
+                  if (selected) {
+                    setPlanName(selected.metadata.name);
+                    setPlanNamespace(selected.metadata.namespace);
+                    if (!isEdit) {
+                      setNamespace(selected.metadata.namespace);
                     }
-                  }}
-                >
-                  <option value="">Choose a plan or enter manually below...</option>
-                  {availablePlans.map((p) => (
-                    <option
-                      key={`${p.metadata.namespace}/${p.metadata.name}`}
-                      value={`${p.metadata.namespace}/${p.metadata.name}`}
-                    >
-                      {p.metadata.namespace}/{p.metadata.name} ({p.spec.schedule.timezone})
-                    </option>
-                  ))}
-                </select>
-              </label>
+                  }
+                }}
+              />
             ) : null}
 
             <label className="field">
