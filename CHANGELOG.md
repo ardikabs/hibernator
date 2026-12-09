@@ -1,3 +1,12 @@
+<a name="v1.8.2"></a>
+
+## [v1.8.2](https://github.com/ardikabs/hibernator/compare/v1.8.1...v1.8.2) (2026-12-09)
+
+### 🐛 Bug Fixes
+
+* report consumed wakeup restore data as Restored instead of Degraded ([#228](https://github.com/ardikabs/hibernator/issues/228))
+
+
 <a name="v1.8.1"></a>
 
 ## [v1.8.1](https://github.com/ardikabs/hibernator/compare/v1.8.0...v1.8.1) (2026-12-07)
