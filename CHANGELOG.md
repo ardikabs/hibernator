@@ -1,3 +1,12 @@
+<a name="v1.8.3"></a>
+
+## [v1.8.3](https://github.com/ardikabs/hibernator/compare/v1.8.2...v1.8.3) (2026-12-09)
+
+### 🐛 Bug Fixes
+
+* **ui:** use searchable comboboxes for selects backed by live data ([#230](https://github.com/ardikabs/hibernator/issues/230))
+
+
 <a name="v1.8.2"></a>
 
 ## [v1.8.2](https://github.com/ardikabs/hibernator/compare/v1.8.1...v1.8.2) (2026-12-09)
