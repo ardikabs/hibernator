@@ -15,6 +15,7 @@ import (
 
 	hibernatorv1alpha1 "github.com/ardikabs/hibernator/api/v1alpha1"
 	"github.com/ardikabs/hibernator/internal/restore"
+	"github.com/ardikabs/hibernator/internal/wellknown"
 )
 
 // Status represents the wakeup readiness state of a target or plan (F5).
@@ -23,11 +24,26 @@ type Status string
 const (
 	// StatusReady indicates restore data is present, live, non-empty, and has no exclusions.
 	StatusReady Status = "Ready"
+	// StatusRestored indicates restore data was already consumed by a wakeup (either in the
+	// current wakeup cycle or in the completed cycle of an active plan).
+	StatusRestored Status = "Restored"
 	// StatusDegraded indicates restore data is partial, stale/non-live, empty, or has excluded resources.
 	StatusDegraded Status = "Degraded"
 	// StatusUnknown indicates restore data is missing or unreadable.
 	StatusUnknown Status = "Unknown"
 )
+
+// IsPlanEffectivelyActive reports whether plan is running (Active, or Suspended while Active).
+func IsPlanEffectivelyActive(plan *hibernatorv1alpha1.HibernatePlan) bool {
+	if plan == nil {
+		return false
+	}
+	if plan.Status.Phase == hibernatorv1alpha1.PhaseActive {
+		return true
+	}
+	return plan.Status.Phase == hibernatorv1alpha1.PhaseSuspended &&
+		plan.Annotations[wellknown.AnnotationSuspendedAtPhase] == string(hibernatorv1alpha1.PhaseActive)
+}
 
 // TargetReadiness describes wakeup readiness for a single HibernatePlan target.
 type TargetReadiness struct {
@@ -61,14 +77,16 @@ func Summarize(plan *hibernatorv1alpha1.HibernatePlan, cm *corev1.ConfigMap) Pla
 	}
 
 	targets := make([]TargetReadiness, 0, len(plan.Spec.Targets))
-	var readyCount, degradedCount, unknownCount int
+	var readyCount, restoredCount, degradedCount, unknownCount int
 
 	for _, target := range plan.Spec.Targets {
-		tr := summarizeTarget(target, cm)
+		tr := summarizeTarget(plan, target, cm)
 		targets = append(targets, tr)
 		switch tr.Status {
 		case StatusReady:
 			readyCount++
+		case StatusRestored:
+			restoredCount++
 		case StatusDegraded:
 			degradedCount++
 		default:
@@ -77,6 +95,7 @@ func Summarize(plan *hibernatorv1alpha1.HibernatePlan, cm *corev1.ConfigMap) Pla
 	}
 
 	total := len(targets)
+	active := IsPlanEffectivelyActive(plan)
 	switch {
 	case readyCount == total:
 		return PlanReadiness{
@@ -84,22 +103,48 @@ func Summarize(plan *hibernatorv1alpha1.HibernatePlan, cm *corev1.ConfigMap) Pla
 			Targets: targets,
 			Summary: fmt.Sprintf("all %d target(s) have live restore data", total),
 		}
+	case restoredCount == total:
+		summary := fmt.Sprintf("all %d target(s) restored", total)
+		if active {
+			summary = fmt.Sprintf("all %d target(s) restored; fresh restore data captured on next hibernation", total)
+		}
+		return PlanReadiness{
+			Status:  StatusRestored,
+			Targets: targets,
+			Summary: summary,
+		}
+	case readyCount+restoredCount == total:
+		return PlanReadiness{
+			Status:  StatusReady,
+			Targets: targets,
+			Summary: fmt.Sprintf("%d/%d target(s) ready (%d restored)", readyCount, total, restoredCount),
+		}
 	case unknownCount == total:
 		return PlanReadiness{
 			Status:  StatusUnknown,
 			Targets: targets,
 			Summary: fmt.Sprintf("no valid restore data available for %d target(s)", total),
 		}
+	case active && degradedCount == 0 && readyCount == 0 && restoredCount > 0:
+		return PlanReadiness{
+			Status:  StatusRestored,
+			Targets: targets,
+			Summary: fmt.Sprintf("%d/%d target(s) restored (%d not yet captured)", restoredCount, total, unknownCount),
+		}
 	default:
+		summary := fmt.Sprintf("%d/%d target(s) ready (%d degraded, %d unknown)", readyCount, total, degradedCount, unknownCount)
+		if restoredCount > 0 {
+			summary = fmt.Sprintf("%d/%d target(s) ready (%d restored, %d degraded, %d unknown)", readyCount, total, restoredCount, degradedCount, unknownCount)
+		}
 		return PlanReadiness{
 			Status:  StatusDegraded,
 			Targets: targets,
-			Summary: fmt.Sprintf("%d/%d target(s) ready (%d degraded, %d unknown)", readyCount, total, degradedCount, unknownCount),
+			Summary: summary,
 		}
 	}
 }
 
-func summarizeTarget(target hibernatorv1alpha1.Target, cm *corev1.ConfigMap) TargetReadiness {
+func summarizeTarget(plan *hibernatorv1alpha1.HibernatePlan, target hibernatorv1alpha1.Target, cm *corev1.ConfigMap) TargetReadiness {
 	tr := TargetReadiness{
 		Target:   target.Name,
 		Executor: target.Type,
@@ -143,7 +188,15 @@ func summarizeTarget(target hibernatorv1alpha1.Target, cm *corev1.ConfigMap) Tar
 	tr.CapturedAt = data.CapturedAt
 	tr.CycleID = data.CycleID
 
+	restoredAnnotated := cm.Annotations[wellknown.AnnotationRestoredPrefix+target.Name] == "true"
+
 	switch {
+	case restoredAnnotated:
+		tr.Status = StatusRestored
+		tr.Message = "target restored in current wakeup; fresh restore data will be captured on next hibernation"
+	case !data.IsLive && IsPlanEffectivelyActive(plan):
+		tr.Status = StatusRestored
+		tr.Message = "restore data consumed by previous wakeup; fresh state will be captured on next hibernation"
 	case !data.IsLive:
 		tr.Status = StatusDegraded
 		tr.Message = "restore data is not live"
