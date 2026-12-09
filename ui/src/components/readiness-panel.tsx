@@ -87,6 +87,8 @@ export function ReadinessPanel({ readiness, planTimezone }: ReadinessPanelProps)
                       {target.hasRestoreData ? (
                         target.isLive ? (
                           <span className="tag">Live capture</span>
+                        ) : target.status === "Restored" ? (
+                          <span className="tag">Consumed (restored)</span>
                         ) : (
                           <span className="tag tag--warn">Stale or static</span>
                         )

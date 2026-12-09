@@ -276,3 +276,43 @@ func TestGetPlanRestoreReadsThroughAPIReader(t *testing.T) {
 	require.Len(t, resp.Targets, 1)
 	assert.EqualValues(t, 2, resp.Targets[0].Version)
 }
+
+func TestGetPlanRestoreMarksConsumedActiveTargetsRestored(t *testing.T) {
+	plan := restoreTestPlan()
+	plan.Status.Phase = hibernatorv1alpha1.PhaseActive
+
+	cm := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "team-a",
+			Name:      restore.GetRestoreConfigMap("app"),
+		},
+		Data: map[string]string{
+			"db.json": restoreEntry(t, restore.Data{
+				Target:   "db",
+				Executor: "rds",
+				IsLive:   false,
+				State:    map[string]any{"instance:prod-db": map[string]any{"wasRunning": true}},
+			}),
+			"removed.json": restoreEntry(t, restore.Data{
+				Target:   "removed",
+				Executor: "ec2",
+				IsLive:   false,
+				State:    map[string]any{"i-1": map[string]any{"wasRunning": true}},
+			}),
+		},
+	}
+
+	env := newTestEnv(t, plan, cm)
+	rec := doReq(t, env.handler, http.MethodGet, "/api/v1/plans/team-a/app/restore", mintToken("github:alice"), nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	out := decodeRestore(t, rec.Body.Bytes())
+	require.Len(t, out.Targets, 2)
+	assert.Equal(t, "db", out.Targets[0].Target)
+	assert.True(t, out.Targets[0].Restored, "consumed snapshot on an active plan should report restored=true")
+	assert.False(t, out.Targets[0].IsLive)
+
+	assert.Equal(t, "removed", out.Targets[1].Target)
+	assert.False(t, out.Targets[1].InPlan)
+	assert.False(t, out.Targets[1].Restored, "leftover targets not in the plan should not be inferred restored")
+}

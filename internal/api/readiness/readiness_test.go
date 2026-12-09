@@ -17,6 +17,7 @@ import (
 
 	hibernatorv1alpha1 "github.com/ardikabs/hibernator/api/v1alpha1"
 	"github.com/ardikabs/hibernator/internal/restore"
+	"github.com/ardikabs/hibernator/internal/wellknown"
 )
 
 func mustMarshalRestoreData(t *testing.T, data restore.Data) string {
@@ -180,5 +181,180 @@ func TestSummarize(t *testing.T) {
 		assert.False(t, got.Targets[1].HasRestoreData)
 		assert.Contains(t, got.Targets[1].Message, "malformed restore data")
 		assert.Equal(t, StatusUnknown, got.Targets[2].Status)
+	})
+
+	t.Run("waking up targets marked restored are not degraded", func(t *testing.T) {
+		plan := &hibernatorv1alpha1.HibernatePlan{
+			Spec: hibernatorv1alpha1.HibernatePlanSpec{
+				Targets: []hibernatorv1alpha1.Target{
+					{Name: "db", Type: "rds"},
+					{Name: "eks", Type: "eks"},
+				},
+			},
+			Status: hibernatorv1alpha1.HibernatePlanStatus{
+				Phase: hibernatorv1alpha1.PhaseWakingUp,
+			},
+		}
+		cm := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{
+				Annotations: map[string]string{
+					wellknown.AnnotationRestoredPrefix + "db": "true",
+				},
+			},
+			Data: map[string]string{
+				"db.json": mustMarshalRestoreData(t, restore.Data{
+					Target:   "db",
+					Executor: "rds",
+					IsLive:   false,
+					CycleID:  "cyc-1",
+					State:    map[string]any{"instance:db-1": map[string]any{"wasRunning": true}},
+				}),
+				"eks.json": mustMarshalRestoreData(t, restore.Data{
+					Target:   "eks",
+					Executor: "eks",
+					IsLive:   true,
+					CycleID:  "cyc-1",
+					State:    map[string]any{"ng-1": map[string]any{"desired": 3}},
+				}),
+			},
+		}
+
+		got := Summarize(plan, cm)
+		assert.Equal(t, StatusReady, got.Status)
+		assert.Equal(t, "1/2 target(s) ready (1 restored)", got.Summary)
+		require.Len(t, got.Targets, 2)
+		assert.Equal(t, StatusRestored, got.Targets[0].Status)
+		assert.Equal(t, StatusReady, got.Targets[1].Status)
+
+		// Once all targets have been marked restored during wakeup, plan status becomes Restored.
+		cm.Annotations[wellknown.AnnotationRestoredPrefix+"eks"] = "true"
+		cm.Data["eks.json"] = mustMarshalRestoreData(t, restore.Data{
+			Target:   "eks",
+			Executor: "eks",
+			IsLive:   false,
+			CycleID:  "cyc-1",
+			State:    map[string]any{"ng-1": map[string]any{"desired": 3}},
+		})
+		gotAll := Summarize(plan, cm)
+		assert.Equal(t, StatusRestored, gotAll.Status)
+		assert.Equal(t, "all 2 target(s) restored", gotAll.Summary)
+		assert.Equal(t, StatusRestored, gotAll.Targets[0].Status)
+		assert.Equal(t, StatusRestored, gotAll.Targets[1].Status)
+	})
+
+	t.Run("waking up with un-restored non-live target stays degraded", func(t *testing.T) {
+		plan := &hibernatorv1alpha1.HibernatePlan{
+			Spec: hibernatorv1alpha1.HibernatePlanSpec{
+				Targets: []hibernatorv1alpha1.Target{
+					{Name: "db", Type: "rds"},
+					{Name: "eks", Type: "eks"},
+				},
+			},
+			Status: hibernatorv1alpha1.HibernatePlanStatus{
+				Phase: hibernatorv1alpha1.PhaseWakingUp,
+			},
+		}
+		cm := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{
+				Annotations: map[string]string{
+					wellknown.AnnotationRestoredPrefix + "db": "true",
+				},
+			},
+			Data: map[string]string{
+				"db.json": mustMarshalRestoreData(t, restore.Data{
+					Target:   "db",
+					Executor: "rds",
+					IsLive:   false,
+					State:    map[string]any{"instance:db-1": map[string]any{}},
+				}),
+				"eks.json": mustMarshalRestoreData(t, restore.Data{
+					Target:   "eks",
+					Executor: "eks",
+					IsLive:   false,
+					State:    map[string]any{"ng-1": map[string]any{}},
+				}),
+			},
+		}
+
+		got := Summarize(plan, cm)
+		assert.Equal(t, StatusDegraded, got.Status)
+		assert.Equal(t, "0/2 target(s) ready (1 restored, 1 degraded, 0 unknown)", got.Summary)
+		assert.Equal(t, StatusRestored, got.Targets[0].Status)
+		assert.Equal(t, StatusDegraded, got.Targets[1].Status)
+	})
+
+	t.Run("active plan with consumed restore data yields restored instead of degraded", func(t *testing.T) {
+		plan := &hibernatorv1alpha1.HibernatePlan{
+			Spec: hibernatorv1alpha1.HibernatePlanSpec{
+				Targets: []hibernatorv1alpha1.Target{
+					{Name: "db", Type: "rds"},
+					{Name: "eks", Type: "eks"},
+				},
+			},
+			Status: hibernatorv1alpha1.HibernatePlanStatus{
+				Phase: hibernatorv1alpha1.PhaseActive,
+			},
+		}
+		cm := &corev1.ConfigMap{
+			Data: map[string]string{
+				"db.json": mustMarshalRestoreData(t, restore.Data{
+					Target:   "db",
+					Executor: "rds",
+					IsLive:   false,
+					State:    map[string]any{"instance:db-1": map[string]any{"wasRunning": true}},
+				}),
+				"eks.json": mustMarshalRestoreData(t, restore.Data{
+					Target:   "eks",
+					Executor: "eks",
+					IsLive:   false,
+					State:    map[string]any{"ng-1": map[string]any{"desired": 3}},
+				}),
+			},
+		}
+
+		got := Summarize(plan, cm)
+		assert.Equal(t, StatusRestored, got.Status)
+		assert.Contains(t, got.Summary, "all 2 target(s) restored")
+		assert.Equal(t, StatusRestored, got.Targets[0].Status)
+		assert.Equal(t, StatusRestored, got.Targets[1].Status)
+
+		// Adding a new uncaptured target to an active plan stays Restored rather than Degraded.
+		plan.Spec.Targets = append(plan.Spec.Targets, hibernatorv1alpha1.Target{Name: "cache", Type: "ec2"})
+		gotWithNew := Summarize(plan, cm)
+		assert.Equal(t, StatusRestored, gotWithNew.Status)
+		assert.Equal(t, "2/3 target(s) restored (1 not yet captured)", gotWithNew.Summary)
+		assert.Equal(t, StatusUnknown, gotWithNew.Targets[2].Status)
+	})
+
+	t.Run("suspended plan follows suspended-at-phase for non-live data", func(t *testing.T) {
+		cm := &corev1.ConfigMap{
+			Data: map[string]string{
+				"db.json": mustMarshalRestoreData(t, restore.Data{
+					Target:   "db",
+					Executor: "rds",
+					IsLive:   false,
+					State:    map[string]any{"instance:db-1": map[string]any{}},
+				}),
+			},
+		}
+
+		suspendedActive := &hibernatorv1alpha1.HibernatePlan{
+			ObjectMeta: metav1.ObjectMeta{
+				Annotations: map[string]string{
+					wellknown.AnnotationSuspendedAtPhase: string(hibernatorv1alpha1.PhaseActive),
+				},
+			},
+			Spec: hibernatorv1alpha1.HibernatePlanSpec{
+				Targets: []hibernatorv1alpha1.Target{{Name: "db", Type: "rds"}},
+			},
+			Status: hibernatorv1alpha1.HibernatePlanStatus{
+				Phase: hibernatorv1alpha1.PhaseSuspended,
+			},
+		}
+		assert.Equal(t, StatusRestored, Summarize(suspendedActive, cm).Status)
+
+		suspendedHibernated := suspendedActive.DeepCopy()
+		suspendedHibernated.Annotations[wellknown.AnnotationSuspendedAtPhase] = string(hibernatorv1alpha1.PhaseHibernated)
+		assert.Equal(t, StatusDegraded, Summarize(suspendedHibernated, cm).Status)
 	})
 }

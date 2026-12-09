@@ -18,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	hibernatorv1alpha1 "github.com/ardikabs/hibernator/api/v1alpha1"
+	"github.com/ardikabs/hibernator/internal/api/readiness"
 	v1 "github.com/ardikabs/hibernator/internal/api/v1"
 	"github.com/ardikabs/hibernator/internal/restore"
 	"github.com/ardikabs/hibernator/internal/wellknown"
@@ -91,6 +92,7 @@ func toV1RestoreTargets(plan *hibernatorv1alpha1.HibernatePlan, cm *corev1.Confi
 		order[t.Name] = i
 	}
 
+	activePlan := readiness.IsPlanEffectivelyActive(plan)
 	targets := make([]v1.RestoreTarget, 0, len(cm.Data))
 	for key, raw := range cm.Data {
 		targetName, ok := strings.CutSuffix(key, restoreEntrySuffix)
@@ -99,7 +101,7 @@ func toV1RestoreTargets(plan *hibernatorv1alpha1.HibernatePlan, cm *corev1.Confi
 		}
 		_, inPlan := order[targetName]
 		restored := cm.Annotations[wellknown.AnnotationRestoredPrefix+targetName] == "true"
-		targets = append(targets, toV1RestoreTarget(targetName, raw, inPlan, restored))
+		targets = append(targets, toV1RestoreTarget(targetName, raw, inPlan, restored, activePlan))
 	}
 
 	sort.SliceStable(targets, func(i, j int) bool {
@@ -117,7 +119,7 @@ func toV1RestoreTargets(plan *hibernatorv1alpha1.HibernatePlan, cm *corev1.Confi
 	return targets
 }
 
-func toV1RestoreTarget(targetName, raw string, inPlan, restored bool) v1.RestoreTarget {
+func toV1RestoreTarget(targetName, raw string, inPlan, restored, activePlan bool) v1.RestoreTarget {
 	out := v1.RestoreTarget{
 		Target:    targetName,
 		InPlan:    inPlan,
@@ -136,6 +138,9 @@ func toV1RestoreTarget(targetName, raw string, inPlan, restored bool) v1.Restore
 	}
 	out.Executor = data.Executor
 	out.IsLive = data.IsLive
+	if !out.Restored && inPlan && activePlan && !data.IsLive && data.CycleID == "" {
+		out.Restored = true
+	}
 	out.Version = data.Version
 	out.CycleId = optString(data.CycleID)
 	if !data.CreatedAt.IsZero() {

@@ -8,6 +8,7 @@ const TONE_MAP: Record<BadgeStatus, BadgeTone> = {
   Active: "active",
   Completed: "active",
   Ready: "active",
+  Restored: "active",
   Hibernated: "hibernated",
   Hibernating: "transition",
   WakingUp: "transition",

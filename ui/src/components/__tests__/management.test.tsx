@@ -224,6 +224,36 @@ describe("F5 ReadinessPanel", () => {
     expect(html).toContain("No restore ConfigMap found.");
     expect(html).toContain(">No<");
   });
+
+  it("renders Restored status with Consumed (restored) capture quality and no degraded warning banner", () => {
+    const readiness: PlanReadiness = {
+      status: "Restored",
+      summary: "all 1 target(s) restored; fresh restore data captured on next hibernation",
+      targets: [
+        {
+          target: "app-rds",
+          executor: "rds",
+          hasRestoreData: true,
+          isLive: false,
+          resourceCount: 2,
+          status: "Restored",
+          message: "restore data consumed by previous wakeup; fresh state will be captured on next hibernation",
+        },
+      ],
+    };
+
+    const html = renderToStaticMarkup(
+      React.createElement(ReadinessPanel, {
+        readiness,
+        planTimezone: "UTC",
+      }),
+    );
+
+    expect(html).toContain("Restored");
+    expect(html).toContain("Consumed (restored)");
+    expect(html).not.toContain("Stale or static");
+    expect(html).not.toContain("banner--warning");
+  });
 });
 
 describe("D10 GitOps ownership gating in PlanForm and ExceptionForm", () => {

@@ -1249,6 +1249,7 @@ components:
       type: string
       enum:
         - Ready
+        - Restored
         - Degraded
         - Unknown
 
@@ -2029,7 +2030,9 @@ components:
             by a wakeup yet.
         restored:
           type: boolean
-          description: True when a wakeup in the current cycle has restored this target.
+          description: >-
+            True when a wakeup has restored this target (either during the current wakeup
+            cycle or in the completed cycle of an active plan).
         version:
           type: integer
           format: int64

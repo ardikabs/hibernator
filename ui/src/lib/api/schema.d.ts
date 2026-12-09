@@ -468,7 +468,7 @@ export interface components {
             reason: string;
         };
         /** @enum {string} */
-        ReadinessStatus: "Ready" | "Degraded" | "Unknown";
+        ReadinessStatus: "Ready" | "Restored" | "Degraded" | "Unknown";
         /** @description Matches `internal/api/readiness.TargetReadiness`. */
         TargetReadiness: {
             target: string;
@@ -838,7 +838,7 @@ export interface components {
              *     by a wakeup yet.
              */
             isLive: boolean;
-            /** @description True when a wakeup in the current cycle has restored this target. */
+            /** @description True when a wakeup has restored this target (either during the current wakeup cycle or in the completed cycle of an active plan). */
             restored: boolean;
             /** Format: int64 */
             version: number;

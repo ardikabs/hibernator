@@ -529,6 +529,7 @@ func (e PlanPhase) Valid() bool {
 const (
 	ReadinessStatusDegraded ReadinessStatus = "Degraded"
 	ReadinessStatusReady    ReadinessStatus = "Ready"
+	ReadinessStatusRestored ReadinessStatus = "Restored"
 	ReadinessStatusUnknown  ReadinessStatus = "Unknown"
 )
 
@@ -538,6 +539,8 @@ func (e ReadinessStatus) Valid() bool {
 	case ReadinessStatusDegraded:
 		return true
 	case ReadinessStatusReady:
+		return true
+	case ReadinessStatusRestored:
 		return true
 	case ReadinessStatusUnknown:
 		return true
@@ -1445,7 +1448,7 @@ type RestoreTarget struct {
 	IsLive    bool              `json:"isLive"`
 	Resources []RestoreResource `json:"resources"`
 
-	// Restored True when a wakeup in the current cycle has restored this target.
+	// Restored True when a wakeup has restored this target (either during the current wakeup cycle or in the completed cycle of an active plan).
 	Restored bool   `json:"restored"`
 	Target   string `json:"target"`
 	Version  int64  `json:"version"`
