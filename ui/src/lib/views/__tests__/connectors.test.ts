@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import type { ApiClient } from "@/lib/api/client";
 import type { Connector, ConnectorSummary } from "@/lib/api/types";
 import {
   DEFAULT_CONNECTOR_FILTERS,
@@ -9,6 +10,7 @@ import {
   connectorUsedByLabel,
   deleteBlockedReason,
   extractConnectorNamespaces,
+  fetchAllConnectors,
   filterConnectors,
   hasActiveConnectorFilters,
   statusBoardSetupStep,
@@ -172,5 +174,60 @@ describe("connectorReadyBadge", () => {
       status: "Error",
       label: "Not ready",
     });
+  });
+});
+
+describe("fetchAllConnectors", () => {
+  it("walks pages at limit 500 while hasMore is true", async () => {
+    const get = vi
+      .fn()
+      .mockResolvedValueOnce({
+        data: {
+          items: [summary({ name: "c1" }), summary({ name: "c2" })],
+          pagination: { total: 3, limit: 500, offset: 0, hasMore: true },
+          summary: { total: 3, ready: 3, notReady: 0 },
+          facets: { namespaces: ["team-a"] },
+        },
+        response: new Response(null, { status: 200 }),
+      })
+      .mockResolvedValueOnce({
+        data: {
+          items: [summary({ name: "c3" })],
+          pagination: { total: 3, limit: 500, offset: 2, hasMore: false },
+          summary: { total: 3, ready: 3, notReady: 0 },
+          facets: { namespaces: ["team-a"] },
+        },
+        response: new Response(null, { status: 200 }),
+      });
+
+    const client = { GET: get } as unknown as ApiClient;
+    const result = await fetchAllConnectors(client, { kind: "CloudProvider" });
+
+    expect(result.error).toBeUndefined();
+    expect(result.status).toBe(200);
+    expect(result.items.map((c) => c.name)).toEqual(["c1", "c2", "c3"]);
+    expect(get).toHaveBeenNthCalledWith(
+      1,
+      "/api/v1/connectors",
+      expect.objectContaining({ params: { query: { kind: "CloudProvider", limit: 500, offset: 0 } } }),
+    );
+    expect(get).toHaveBeenNthCalledWith(
+      2,
+      "/api/v1/connectors",
+      expect.objectContaining({ params: { query: { kind: "CloudProvider", limit: 500, offset: 2 } } }),
+    );
+  });
+
+  it("stops and returns error status on failure", async () => {
+    const get = vi.fn().mockResolvedValueOnce({
+      error: { code: "forbidden", message: "denied" },
+      response: new Response(null, { status: 403 }),
+    });
+    const client = { GET: get } as unknown as ApiClient;
+    const result = await fetchAllConnectors(client);
+
+    expect(result.status).toBe(403);
+    expect(result.error).toBeDefined();
+    expect(result.items).toEqual([]);
   });
 });

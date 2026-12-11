@@ -597,6 +597,33 @@ func (e ScheduleEventOperation) Valid() bool {
 	}
 }
 
+// Defines values for StatusBoardGroupBy.
+const (
+	StatusBoardGroupByEnv       StatusBoardGroupBy = "env"
+	StatusBoardGroupByNamespace StatusBoardGroupBy = "namespace"
+	StatusBoardGroupByNone      StatusBoardGroupBy = "none"
+	StatusBoardGroupByPhase     StatusBoardGroupBy = "phase"
+	StatusBoardGroupByTeam      StatusBoardGroupBy = "team"
+)
+
+// Valid indicates whether the value is a known member of the StatusBoardGroupBy enum.
+func (e StatusBoardGroupBy) Valid() bool {
+	switch e {
+	case StatusBoardGroupByEnv:
+		return true
+	case StatusBoardGroupByNamespace:
+		return true
+	case StatusBoardGroupByNone:
+		return true
+	case StatusBoardGroupByPhase:
+		return true
+	case StatusBoardGroupByTeam:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for TimelineEffectiveState.
 const (
 	TimelineEffectiveStateActive     TimelineEffectiveState = "Active"
@@ -753,12 +780,25 @@ type Connector struct {
 	Yaml *string `json:"yaml,omitempty"`
 }
 
+// ConnectorFacets Distinct filter facet values across all RBAC-authorized connectors.
+type ConnectorFacets struct {
+	Namespaces []string `json:"namespaces"`
+}
+
 // ConnectorKind defines model for ConnectorKind.
 type ConnectorKind string
 
 // ConnectorListResponse defines model for ConnectorListResponse.
 type ConnectorListResponse struct {
-	Items []ConnectorSummary `json:"items"`
+	// Facets Distinct filter facet values across all RBAC-authorized connectors.
+	Facets ConnectorFacets    `json:"facets"`
+	Items  []ConnectorSummary `json:"items"`
+
+	// Pagination Offset-based pagination metadata for a filtered collection.
+	Pagination PageInfo `json:"pagination"`
+
+	// Summary Fleet-wide connector readiness counts computed over all RBAC-authorized connectors (pre-filter, pre-pagination).
+	Summary ConnectorSummaryCounts `json:"summary"`
 }
 
 // ConnectorRef defines model for ConnectorRef.
@@ -827,6 +867,13 @@ type ConnectorSummary struct {
 	// UsedByCount How many HibernatePlans (and, for a CloudProvider, K8SClusters) reference this
 	// connector, across all namespaces, including ones the caller cannot read.
 	UsedByCount *int `json:"usedByCount,omitempty"`
+}
+
+// ConnectorSummaryCounts Fleet-wide connector readiness counts computed over all RBAC-authorized connectors (pre-filter, pre-pagination).
+type ConnectorSummaryCounts struct {
+	NotReady int `json:"notReady"`
+	Ready    int `json:"ready"`
+	Total    int `json:"total"`
 }
 
 // ConnectorUsage Objects that reference a connector. `references` lists the ones the caller may read;
@@ -937,9 +984,22 @@ type ErrorResponse struct {
 	Usage *ConnectorUsage `json:"usage,omitempty"`
 }
 
+// ExceptionFacets Distinct filter facet values across all RBAC-authorized exceptions.
+type ExceptionFacets struct {
+	Namespaces []string `json:"namespaces"`
+}
+
 // ExceptionListResponse defines model for ExceptionListResponse.
 type ExceptionListResponse struct {
-	Items []ScheduleException `json:"items"`
+	// Facets Distinct filter facet values across all RBAC-authorized exceptions.
+	Facets ExceptionFacets     `json:"facets"`
+	Items  []ScheduleException `json:"items"`
+
+	// Pagination Offset-based pagination metadata for a filtered collection.
+	Pagination PageInfo `json:"pagination"`
+
+	// Summary Fleet-wide exception counts computed over all RBAC-authorized exceptions (pre-filter, pre-pagination).
+	Summary ExceptionSummary `json:"summary"`
 }
 
 // ExceptionReference defines model for ExceptionReference.
@@ -954,6 +1014,18 @@ type ExceptionReference struct {
 
 // ExceptionState defines model for ExceptionState.
 type ExceptionState string
+
+// ExceptionSummary Fleet-wide exception counts computed over all RBAC-authorized exceptions (pre-filter, pre-pagination).
+type ExceptionSummary struct {
+	Active         int                  `json:"active"`
+	Detached       int                  `json:"detached"`
+	Expired        int                  `json:"expired"`
+	ExpiringSoon   int                  `json:"expiringSoon"`
+	HighCountPlans []PlanExceptionCount `json:"highCountPlans"`
+	Pending        int                  `json:"pending"`
+	Stale          int                  `json:"stale"`
+	Total          int                  `json:"total"`
+}
 
 // ExceptionType defines model for ExceptionType.
 type ExceptionType string
@@ -1247,6 +1319,21 @@ type OwnershipInfo struct {
 // OwnershipSource defines model for OwnershipSource.
 type OwnershipSource string
 
+// PageInfo Offset-based pagination metadata for a filtered collection.
+type PageInfo struct {
+	// HasMore True when more matching items exist after this page (`offset + len(items) < total`).
+	HasMore bool `json:"hasMore"`
+
+	// Limit Effective page size applied to this response.
+	Limit int `json:"limit"`
+
+	// Offset Effective zero-based offset applied to this response.
+	Offset int `json:"offset"`
+
+	// Total Total number of items matching the current filters (after RBAC scoping).
+	Total int `json:"total"`
+}
+
 // PermissionRule defines model for PermissionRule.
 type PermissionRule struct {
 	Actions  []string `json:"actions"`
@@ -1314,6 +1401,14 @@ type PlanControls struct {
 
 // PlanControlsPendingAction A one-shot action requested but not yet picked up by the controller.
 type PlanControlsPendingAction string
+
+// PlanExceptionCount defines model for PlanExceptionCount.
+type PlanExceptionCount struct {
+	ActiveCount int    `json:"activeCount"`
+	Namespace   string `json:"namespace"`
+	PlanName    string `json:"planName"`
+	Total       int    `json:"total"`
+}
 
 // PlanListResponse defines model for PlanListResponse.
 type PlanListResponse struct {
@@ -1515,6 +1610,19 @@ type Stage struct {
 	Targets        []string `json:"targets"`
 }
 
+// StatusBoardFacets Distinct filter facet values across all RBAC-authorized status board plans.
+type StatusBoardFacets struct {
+	Connectors []string    `json:"connectors"`
+	Envs       []string    `json:"envs"`
+	Executors  []string    `json:"executors"`
+	Namespaces []string    `json:"namespaces"`
+	Phases     []PlanPhase `json:"phases"`
+	Teams      []string    `json:"teams"`
+}
+
+// StatusBoardGroupBy defines model for StatusBoardGroupBy.
+type StatusBoardGroupBy string
+
 // StatusBoardItem defines model for StatusBoardItem.
 type StatusBoardItem struct {
 	ActiveExceptions []ActiveExceptionSummary `json:"activeExceptions,omitempty"`
@@ -1548,9 +1656,14 @@ type StatusBoardItem struct {
 
 // StatusBoardResponse defines model for StatusBoardResponse.
 type StatusBoardResponse struct {
+	// Facets Distinct filter facet values across all RBAC-authorized status board plans.
+	Facets      StatusBoardFacets `json:"facets"`
 	GeneratedAt time.Time         `json:"generatedAt"`
 	Items       []StatusBoardItem `json:"items"`
-	Summary     FleetSummary      `json:"summary"`
+
+	// Pagination Offset-based pagination metadata for a filtered collection.
+	Pagination PageInfo     `json:"pagination"`
+	Summary    FleetSummary `json:"summary"`
 }
 
 // StatusBoardTarget defines model for StatusBoardTarget.
@@ -1776,6 +1889,12 @@ type ValkeyHealth struct {
 // ValkeyHealthStatus defines model for ValkeyHealthStatus.
 type ValkeyHealthStatus string
 
+// PageLimit defines model for PageLimit.
+type PageLimit = int32
+
+// PageOffset defines model for PageOffset.
+type PageOffset = int32
+
 // BadRequest defines model for BadRequest.
 type BadRequest = ErrorResponse
 
@@ -1804,6 +1923,18 @@ type ListConnectorsParams struct {
 
 	// Kind Filter connectors by kind (`CloudProvider` or `K8SCluster`).
 	Kind *ConnectorKind `form:"kind,omitempty" json:"kind,omitempty"`
+
+	// Ready Filter connectors by readiness state (`true` for ready, `false` for not ready).
+	Ready *bool `form:"ready,omitempty" json:"ready,omitempty"`
+
+	// Search Case-insensitive substring filter across connector name, namespace, kind, type label, and probe message.
+	Search *string `form:"search,omitempty" json:"search,omitempty"`
+
+	// Limit Maximum number of items to return in a single page.
+	Limit *PageLimit `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Offset Zero-based index of the first item to return.
+	Offset *PageOffset `form:"offset,omitempty" json:"offset,omitempty"`
 }
 
 // GetUpcomingEventsParams defines parameters for GetUpcomingEvents.
@@ -1828,6 +1959,21 @@ type ListExceptionsParams struct {
 
 	// Type Filter exceptions by exception type.
 	Type *ExceptionType `form:"type,omitempty" json:"type,omitempty"`
+
+	// Search Case-insensitive substring filter across exception name, namespace, target plan, target namespace, type, state, status message, and ownership reference.
+	Search *string `form:"search,omitempty" json:"search,omitempty"`
+
+	// ExpiringSoon When true, return only exceptions expiring within 24 hours. When false, return only exceptions not expiring soon.
+	ExpiringSoon *bool `form:"expiringSoon,omitempty" json:"expiringSoon,omitempty"`
+
+	// Stale When true, return only stale or expired exceptions. When false, return only non-stale exceptions.
+	Stale *bool `form:"stale,omitempty" json:"stale,omitempty"`
+
+	// Limit Maximum number of items to return in a single page.
+	Limit *PageLimit `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Offset Zero-based index of the first item to return.
+	Offset *PageOffset `form:"offset,omitempty" json:"offset,omitempty"`
 }
 
 // ListPlansParams defines parameters for ListPlans.
@@ -1864,6 +2010,18 @@ type GetStatusBoardParams struct {
 
 	// Executor Filter plans containing at least one target using the given executor type.
 	Executor *string `form:"executor,omitempty" json:"executor,omitempty"`
+
+	// Search Case-insensitive substring filter across plan name, namespace, phase, cause, reason, timezone, team, env, ownership reference, targets, and active exceptions.
+	Search *string `form:"search,omitempty" json:"search,omitempty"`
+
+	// GroupBy Optional grouping order applied before pagination so grouped items stay contiguous across pages.
+	GroupBy *StatusBoardGroupBy `form:"groupBy,omitempty" json:"groupBy,omitempty"`
+
+	// Limit Maximum number of items to return in a single page.
+	Limit *PageLimit `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Offset Zero-based index of the first item to return.
+	Offset *PageOffset `form:"offset,omitempty" json:"offset,omitempty"`
 }
 
 // StreamEventsParams defines parameters for StreamEvents.
@@ -2042,6 +2200,58 @@ func (siw *ServerInterfaceWrapper) ListConnectors(w http.ResponseWriter, r *http
 			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "kind"})
 		} else {
 			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "kind", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "ready" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "ready", r.URL.Query(), &params.Ready, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "ready"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "ready", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "search" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "search", r.URL.Query(), &params.Search, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "search"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "search", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: "int32"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "offset" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "offset", r.URL.Query(), &params.Offset, runtime.BindQueryParameterOptions{Type: "integer", Format: "int32"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "offset"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "offset", Err: err})
 		}
 		return
 	}
@@ -2306,6 +2516,71 @@ func (siw *ServerInterfaceWrapper) ListExceptions(w http.ResponseWriter, r *http
 			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "type"})
 		} else {
 			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "type", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "search" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "search", r.URL.Query(), &params.Search, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "search"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "search", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "expiringSoon" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "expiringSoon", r.URL.Query(), &params.ExpiringSoon, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "expiringSoon"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "expiringSoon", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "stale" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "stale", r.URL.Query(), &params.Stale, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "stale"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "stale", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: "int32"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "offset" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "offset", r.URL.Query(), &params.Offset, runtime.BindQueryParameterOptions{Type: "integer", Format: "int32"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "offset"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "offset", Err: err})
 		}
 		return
 	}
@@ -2921,6 +3196,58 @@ func (siw *ServerInterfaceWrapper) GetStatusBoard(w http.ResponseWriter, r *http
 			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "executor"})
 		} else {
 			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "executor", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "search" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "search", r.URL.Query(), &params.Search, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "search"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "search", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "groupBy" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "groupBy", r.URL.Query(), &params.GroupBy, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "groupBy"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "groupBy", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: "int32"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "offset" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "offset", r.URL.Query(), &params.Offset, runtime.BindQueryParameterOptions{Type: "integer", Format: "int32"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "offset"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "offset", Err: err})
 		}
 		return
 	}

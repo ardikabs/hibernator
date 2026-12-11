@@ -2,6 +2,7 @@ import type { components } from "./schema";
 
 export type Schema = components["schemas"];
 
+export type PageInfo = Schema["PageInfo"];
 export type ErrorResponse = Schema["ErrorResponse"];
 export type HealthResponse = Schema["HealthResponse"];
 export type CurrentUserResponse = Schema["CurrentUserResponse"];
@@ -60,6 +61,10 @@ export type ExecutionOverride = Schema["ExecutionOverride"];
 export type ScheduleExceptionSpec = Schema["ScheduleExceptionSpec"];
 export type ScheduleExceptionStatus = Schema["ScheduleExceptionStatus"];
 export type ScheduleException = Schema["ScheduleException"];
+export type PlanExceptionCount = Schema["PlanExceptionCount"];
+export type ExceptionSummary = Schema["ExceptionSummary"];
+export type ExceptionFacets = Schema["ExceptionFacets"];
+export type ExceptionListResponse = Schema["ExceptionListResponse"];
 export type CreateExceptionRequest = Schema["CreateExceptionRequest"];
 export type UpdateExceptionRequest = Schema["UpdateExceptionRequest"];
 
@@ -69,6 +74,8 @@ export type ActiveExceptionSummary = Schema["ActiveExceptionSummary"];
 export type StatusBoardTarget = Schema["StatusBoardTarget"];
 export type StatusBoardItem = Schema["StatusBoardItem"];
 export type FleetSummary = Schema["FleetSummary"];
+export type StatusBoardGroupBy = Schema["StatusBoardGroupBy"];
+export type StatusBoardFacets = Schema["StatusBoardFacets"];
 export type StatusBoardResponse = Schema["StatusBoardResponse"];
 
 export type TimelineEffectiveState = Schema["TimelineEffectiveState"];
@@ -82,6 +89,8 @@ export type UpcomingEvent = Schema["UpcomingEvent"];
 export type UpcomingEventsResponse = Schema["UpcomingEventsResponse"];
 
 export type ConnectorSummary = Schema["ConnectorSummary"];
+export type ConnectorSummaryCounts = Schema["ConnectorSummaryCounts"];
+export type ConnectorFacets = Schema["ConnectorFacets"];
 export type ConnectorListResponse = Schema["ConnectorListResponse"];
 export type CloudProviderType = Schema["CloudProviderType"];
 export type K8SClusterType = Schema["K8SClusterType"];

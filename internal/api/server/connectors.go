@@ -38,44 +38,149 @@ func (s *Server) ListConnectors(w http.ResponseWriter, r *http.Request, params v
 		return
 	}
 
-	var listOpts []client.ListOption
-	if params.Namespace != nil && strings.TrimSpace(*params.Namespace) != "" {
-		listOpts = append(listOpts, client.InNamespace(strings.TrimSpace(*params.Namespace)))
+	var cps hibernatorv1alpha1.CloudProviderList
+	if err := s.client.List(r.Context(), &cps); err != nil {
+		writeError(w, http.StatusInternalServerError, "list_failed", err.Error(), nil)
+		return
+	}
+	cloudProviders := auth.FilterAuthorized(s.enforcer, principal, auth.ResourceConnectors, auth.ActionGet, cps.Items, func(cp hibernatorv1alpha1.CloudProvider) string {
+		return cp.Namespace + "/" + cp.Name
+	})
+
+	var kcs hibernatorv1alpha1.K8SClusterList
+	if err := s.client.List(r.Context(), &kcs); err != nil {
+		writeError(w, http.StatusInternalServerError, "list_failed", err.Error(), nil)
+		return
+	}
+	clusters := auth.FilterAuthorized(s.enforcer, principal, auth.ResourceConnectors, auth.ActionGet, kcs.Items, func(kc hibernatorv1alpha1.K8SCluster) string {
+		return kc.Namespace + "/" + kc.Name
+	})
+
+	nsFilter := ""
+	if params.Namespace != nil {
+		nsFilter = strings.TrimSpace(*params.Namespace)
+	}
+	searchNeedle := ""
+	if params.Search != nil {
+		searchNeedle = strings.ToLower(strings.TrimSpace(*params.Search))
 	}
 
-	var cloudProviders []hibernatorv1alpha1.CloudProvider
-	if params.Kind == nil || *params.Kind == v1.ConnectorKindCloudProvider {
-		var cps hibernatorv1alpha1.CloudProviderList
-		if err := s.client.List(r.Context(), &cps, listOpts...); err != nil {
-			writeError(w, http.StatusInternalServerError, "list_failed", err.Error(), nil)
-			return
+	var summary v1.ConnectorSummaryCounts
+	nsSet := make(map[string]struct{})
+
+	type connectorCandidate struct {
+		kind      v1.ConnectorKind
+		namespace string
+		name      string
+		cp        *hibernatorv1alpha1.CloudProvider
+		kc        *hibernatorv1alpha1.K8SCluster
+	}
+
+	filtered := make([]connectorCandidate, 0, len(cloudProviders)+len(clusters))
+
+	for i := range cloudProviders {
+		cp := &cloudProviders[i]
+		summary.Total++
+		if cp.Status.Ready {
+			summary.Ready++
+		} else {
+			summary.NotReady++
 		}
-		cloudProviders = auth.FilterAuthorized(s.enforcer, principal, auth.ResourceConnectors, auth.ActionGet, cps.Items, func(cp hibernatorv1alpha1.CloudProvider) string {
-			return cp.Namespace + "/" + cp.Name
+		if cp.Namespace != "" {
+			nsSet[cp.Namespace] = struct{}{}
+		}
+
+		if !matchesConnectorFilter(
+			v1.ConnectorKindCloudProvider,
+			cp.Namespace,
+			cp.Name,
+			cp.Status.Ready,
+			string(cp.Spec.Type),
+			cp.Status.Message,
+			nsFilter,
+			params.Kind,
+			params.Ready,
+			searchNeedle,
+		) {
+			continue
+		}
+		filtered = append(filtered, connectorCandidate{
+			kind:      v1.ConnectorKindCloudProvider,
+			namespace: cp.Namespace,
+			name:      cp.Name,
+			cp:        cp,
 		})
 	}
 
-	var clusters []hibernatorv1alpha1.K8SCluster
-	if params.Kind == nil || *params.Kind == v1.ConnectorKindK8SCluster {
-		var kcs hibernatorv1alpha1.K8SClusterList
-		if err := s.client.List(r.Context(), &kcs, listOpts...); err != nil {
-			writeError(w, http.StatusInternalServerError, "list_failed", err.Error(), nil)
-			return
+	for i := range clusters {
+		kc := &clusters[i]
+		summary.Total++
+		if kc.Status.Ready {
+			summary.Ready++
+		} else {
+			summary.NotReady++
 		}
-		clusters = auth.FilterAuthorized(s.enforcer, principal, auth.ResourceConnectors, auth.ActionGet, kcs.Items, func(kc hibernatorv1alpha1.K8SCluster) string {
-			return kc.Namespace + "/" + kc.Name
+		if kc.Namespace != "" {
+			nsSet[kc.Namespace] = struct{}{}
+		}
+
+		rawType := ""
+		if ct := k8sClusterTypeOf(kc); ct != nil {
+			rawType = string(*ct)
+		}
+		if !matchesConnectorFilter(
+			v1.ConnectorKindK8SCluster,
+			kc.Namespace,
+			kc.Name,
+			kc.Status.Ready,
+			rawType,
+			kc.Status.Message,
+			nsFilter,
+			params.Kind,
+			params.Ready,
+			searchNeedle,
+		) {
+			continue
+		}
+		filtered = append(filtered, connectorCandidate{
+			kind:      v1.ConnectorKindK8SCluster,
+			namespace: kc.Namespace,
+			name:      kc.Name,
+			kc:        kc,
 		})
 	}
 
-	items := make([]v1.ConnectorSummary, 0, len(cloudProviders)+len(clusters))
-	if len(cloudProviders)+len(clusters) == 0 {
-		writeJSON(w, http.StatusOK, v1.ConnectorListResponse{Items: items})
+	sort.Slice(filtered, func(i, j int) bool {
+		if filtered[i].kind != filtered[j].kind {
+			return filtered[i].kind < filtered[j].kind
+		}
+		if filtered[i].namespace != filtered[j].namespace {
+			return filtered[i].namespace < filtered[j].namespace
+		}
+		return filtered[i].name < filtered[j].name
+	})
+
+	start, end, pageInfo := resolvePageBounds(params.Limit, params.Offset, len(filtered))
+	page := filtered[start:end]
+
+	facets := v1.ConnectorFacets{
+		Namespaces: sortedKeys(nsSet),
+	}
+
+	items := make([]v1.ConnectorSummary, 0, len(page))
+	if len(page) == 0 {
+		writeJSON(w, http.StatusOK, v1.ConnectorListResponse{
+			Items:      items,
+			Summary:    summary,
+			Pagination: pageInfo,
+			Facets:     facets,
+		})
 		return
 	}
 
 	// Usage counts are optional: if the cluster-wide reference scan fails, list the connectors
 	// without usedByCount rather than failing the whole list. The scan lists every plan and
-	// cluster, so it only runs once the caller can see at least one connector.
+	// cluster, so it only runs once the returned page has at least one connector.
 	refs, err := s.collectConnectorReferences(r.Context())
 	if err != nil {
 		s.log.Error(err, "listing connectors without usage counts")
@@ -88,32 +193,35 @@ func (s *Server) ListConnectors(w http.ResponseWriter, r *http.Request, params v
 		return &n
 	}
 
-	for _, cp := range cloudProviders {
-		var providerType *v1.CloudProviderType
-		if cp.Spec.Type != "" {
-			pt := v1.CloudProviderType(cp.Spec.Type)
-			providerType = &pt
+	for _, cand := range page {
+		if cand.cp != nil {
+			cp := cand.cp
+			var providerType *v1.CloudProviderType
+			if cp.Spec.Type != "" {
+				pt := v1.CloudProviderType(cp.Spec.Type)
+				providerType = &pt
+			}
+			items = append(items, v1.ConnectorSummary{
+				Kind:             v1.ConnectorKindCloudProvider,
+				Namespace:        cp.Namespace,
+				Name:             cp.Name,
+				Ready:            cp.Status.Ready,
+				Message:          optString(cp.Status.Message),
+				LastValidated:    toTimePtr(cp.Status.LastValidated),
+				LastProbeTime:    toTimePtr(cp.Status.LastProbeTime),
+				ProviderType:     providerType,
+				AllowedExecutors: append([]string(nil), cp.Status.AllowedExecutors...),
+				ExecutorAccess:   toV1ExecutorAccess(cp.Status.ExecutorAccess),
+				Labels:           maps.Clone(cp.Labels),
+				Ownership:        toV1OwnershipPtr(ownership.Classify(cp)),
+				ReadyReason:      readyReason(cp.Status.Conditions),
+				UsedByCount:      usedByCount(connectorKey{v1.ConnectorKindCloudProvider, cp.Namespace, cp.Name}),
+			})
+			continue
 		}
-		items = append(items, v1.ConnectorSummary{
-			Kind:             v1.ConnectorKindCloudProvider,
-			Namespace:        cp.Namespace,
-			Name:             cp.Name,
-			Ready:            cp.Status.Ready,
-			Message:          optString(cp.Status.Message),
-			LastValidated:    toTimePtr(cp.Status.LastValidated),
-			LastProbeTime:    toTimePtr(cp.Status.LastProbeTime),
-			ProviderType:     providerType,
-			AllowedExecutors: append([]string(nil), cp.Status.AllowedExecutors...),
-			ExecutorAccess:   toV1ExecutorAccess(cp.Status.ExecutorAccess),
-			Labels:           maps.Clone(cp.Labels),
-			Ownership:        toV1OwnershipPtr(ownership.Classify(&cp)),
-			ReadyReason:      readyReason(cp.Status.Conditions),
-			UsedByCount:      usedByCount(connectorKey{v1.ConnectorKindCloudProvider, cp.Namespace, cp.Name}),
-		})
-	}
 
-	for _, kc := range clusters {
-		clusterType := k8sClusterTypeOf(&kc)
+		kc := cand.kc
+		clusterType := k8sClusterTypeOf(kc)
 		items = append(items, v1.ConnectorSummary{
 			Kind:             v1.ConnectorKindK8SCluster,
 			Namespace:        kc.Namespace,
@@ -126,23 +234,69 @@ func (s *Server) ListConnectors(w http.ResponseWriter, r *http.Request, params v
 			AllowedExecutors: append([]string(nil), kc.Status.AllowedExecutors...),
 			ExecutorAccess:   toV1ExecutorAccess(kc.Status.ExecutorAccess),
 			Labels:           maps.Clone(kc.Labels),
-			Ownership:        toV1OwnershipPtr(ownership.Classify(&kc)),
+			Ownership:        toV1OwnershipPtr(ownership.Classify(kc)),
 			ReadyReason:      readyReason(kc.Status.Conditions),
 			UsedByCount:      usedByCount(connectorKey{v1.ConnectorKindK8SCluster, kc.Namespace, kc.Name}),
 		})
 	}
 
-	sort.Slice(items, func(i, j int) bool {
-		if items[i].Kind != items[j].Kind {
-			return items[i].Kind < items[j].Kind
-		}
-		if items[i].Namespace != items[j].Namespace {
-			return items[i].Namespace < items[j].Namespace
-		}
-		return items[i].Name < items[j].Name
+	writeJSON(w, http.StatusOK, v1.ConnectorListResponse{
+		Items:      items,
+		Summary:    summary,
+		Pagination: pageInfo,
+		Facets:     facets,
 	})
+}
 
-	writeJSON(w, http.StatusOK, v1.ConnectorListResponse{Items: items})
+func connectorTypeHumanLabel(rawType string) string {
+	switch strings.ToLower(rawType) {
+	case "aws":
+		return "AWS"
+	case "eks":
+		return "EKS"
+	case "gke":
+		return "GKE"
+	case "k8s":
+		return "Kubernetes"
+	case "":
+		return "Unknown"
+	default:
+		return rawType
+	}
+}
+
+func matchesConnectorFilter(
+	kind v1.ConnectorKind,
+	namespace string,
+	name string,
+	ready bool,
+	rawType string,
+	message string,
+	nsFilter string,
+	kindFilter *v1.ConnectorKind,
+	readyFilter *bool,
+	searchNeedle string,
+) bool {
+	if nsFilter != "" && namespace != nsFilter {
+		return false
+	}
+	if kindFilter != nil && *kindFilter != "" && kind != *kindFilter {
+		return false
+	}
+	if readyFilter != nil && ready != *readyFilter {
+		return false
+	}
+	if searchNeedle != "" {
+		if !containsFold(name, searchNeedle) &&
+			!containsFold(namespace, searchNeedle) &&
+			!containsFold(string(kind), searchNeedle) &&
+			!containsFold(rawType, searchNeedle) &&
+			!containsFold(connectorTypeHumanLabel(rawType), searchNeedle) &&
+			!containsFold(message, searchNeedle) {
+			return false
+		}
+	}
+	return true
 }
 
 // GetConnector returns one connector's spec, probe status, ownership and usage.

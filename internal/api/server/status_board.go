@@ -57,41 +57,132 @@ func (s *Server) GetStatusBoard(w http.ResponseWriter, r *http.Request, params v
 		return p.Namespace + "/" + p.Name
 	})
 
-	sort.Slice(authorizedPlans, func(i, j int) bool {
-		if authorizedPlans[i].Namespace == authorizedPlans[j].Namespace {
-			return authorizedPlans[i].Name < authorizedPlans[j].Name
-		}
-		return authorizedPlans[i].Namespace < authorizedPlans[j].Namespace
-	})
-
 	excByPlan := indexExceptionsByPlan(snap.Exceptions)
 	now := s.clock.Now().UTC()
 
-	items := make([]v1.StatusBoardItem, 0, len(authorizedPlans))
 	var summary v1.FleetSummary
+	nsSet := make(map[string]struct{})
+	teamSet := make(map[string]struct{})
+	envSet := make(map[string]struct{})
+	connSet := make(map[string]struct{})
+	execSet := make(map[string]struct{})
+	phaseSet := make(map[v1.PlanPhase]struct{})
 
+	searchNeedle := ""
+	if params.Search != nil {
+		searchNeedle = strings.ToLower(strings.TrimSpace(*params.Search))
+	}
+
+	type statusBoardCandidate struct {
+		plan     *hibernatorv1alpha1.HibernatePlan
+		planExcs []hibernatorv1alpha1.ScheduleException
+		phase    v1.PlanPhase
+		team     string
+		env      string
+	}
+
+	filtered := make([]statusBoardCandidate, 0, len(authorizedPlans))
 	for i := range authorizedPlans {
 		plan := &authorizedPlans[i]
-		planExcs := excByPlan[plan.Namespace+"/"+plan.Name]
-		var cm *corev1.ConfigMap
-		if existing, found := snap.ConfigMaps[plan.Namespace+"/"+restore.GetRestoreConfigMap(plan.Name)]; found {
-			cmCopy := existing
-			cm = &cmCopy
+		phase := effectivePlanPhase(plan)
+		availableNow := phase == v1.PlanPhaseActive
+		team := planTeam(plan.Labels)
+		env := planEnv(plan.Labels)
+
+		// Pre-filter summary and facets reflect all RBAC-authorized plans.
+		accumulatePlanSummary(&summary, phase, availableNow)
+		if plan.Namespace != "" {
+			nsSet[plan.Namespace] = struct{}{}
+		}
+		if team != "" {
+			teamSet[team] = struct{}{}
+		}
+		if env != "" {
+			envSet[env] = struct{}{}
+		}
+		phaseSet[phase] = struct{}{}
+		for _, t := range plan.Spec.Targets {
+			if t.Type != "" {
+				execSet[t.Type] = struct{}{}
+			}
+			if t.ConnectorRef.Name != "" {
+				connSet[t.ConnectorRef.Name] = struct{}{}
+			}
 		}
 
-		item := s.buildStatusBoardItem(plan, planExcs, cm, now)
-		if !matchesStatusBoardFilter(plan, item, params) {
+		if !matchesStatusBoardPlanFilter(plan, phase, availableNow, team, env, params) {
 			continue
 		}
 
-		items = append(items, item)
-		accumulateSummary(&summary, item)
+		planExcs := excByPlan[plan.Namespace+"/"+plan.Name]
+		if searchNeedle != "" {
+			own := ownership.Classify(plan)
+			controls := toV1PlanControls(plan, now)
+			activeExcSummaries, _ := summarizeActivePlanExceptions(plan, planExcs, now)
+			cause, reason := derivePlanCauseAndReason(plan, controls.Suspended, activeExcSummaries)
+			if !matchesStatusBoardSearch(plan, phase, team, env, cause, reason, own.Reference, activeExcSummaries, searchNeedle) {
+				continue
+			}
+		}
+
+		filtered = append(filtered, statusBoardCandidate{
+			plan:     plan,
+			planExcs: planExcs,
+			phase:    phase,
+			team:     team,
+			env:      env,
+		})
 	}
+
+	groupBy := v1.StatusBoardGroupByNone
+	if params.GroupBy != nil {
+		groupBy = *params.GroupBy
+	}
+	sort.Slice(filtered, func(i, j int) bool {
+		a, b := filtered[i], filtered[j]
+		if cmp := compareStatusBoardGroupKeys(groupBy, a.team, b.team, a.env, b.env, a.phase, b.phase); cmp != 0 {
+			return cmp < 0
+		}
+		if a.plan.Namespace != b.plan.Namespace {
+			return a.plan.Namespace < b.plan.Namespace
+		}
+		return a.plan.Name < b.plan.Name
+	})
+
+	start, end, pageInfo := resolvePageBounds(params.Limit, params.Offset, len(filtered))
+	page := filtered[start:end]
+
+	items := make([]v1.StatusBoardItem, 0, len(page))
+	for _, cand := range page {
+		var cm *corev1.ConfigMap
+		if existing, found := snap.ConfigMaps[cand.plan.Namespace+"/"+restore.GetRestoreConfigMap(cand.plan.Name)]; found {
+			cmCopy := existing
+			cm = &cmCopy
+		}
+		items = append(items, s.buildStatusBoardItem(cand.plan, cand.planExcs, cm, now))
+	}
+
+	phases := make([]v1.PlanPhase, 0, len(phaseSet))
+	for p := range phaseSet {
+		phases = append(phases, p)
+	}
+	sort.Slice(phases, func(i, j int) bool {
+		return string(phases[i]) < string(phases[j])
+	})
 
 	writeJSON(w, http.StatusOK, v1.StatusBoardResponse{
 		GeneratedAt: now,
 		Items:       items,
 		Summary:     summary,
+		Pagination:  pageInfo,
+		Facets: v1.StatusBoardFacets{
+			Namespaces: sortedKeys(nsSet),
+			Teams:      sortedKeys(teamSet),
+			Envs:       sortedKeys(envSet),
+			Connectors: sortedKeys(connSet),
+			Executors:  sortedKeys(execSet),
+			Phases:     phases,
+		},
 	})
 }
 
@@ -291,23 +382,36 @@ func planEnv(labels map[string]string) string {
 	return ""
 }
 
-func matchesStatusBoardFilter(plan *hibernatorv1alpha1.HibernatePlan, item v1.StatusBoardItem, params v1.GetStatusBoardParams) bool {
-	if params.Namespace != nil && *params.Namespace != "" && item.Namespace != *params.Namespace {
+func effectivePlanPhase(plan *hibernatorv1alpha1.HibernatePlan) v1.PlanPhase {
+	phase := v1.PlanPhase(plan.Status.Phase)
+	if phase == "" {
+		return v1.PlanPhasePending
+	}
+	return phase
+}
+
+func matchesStatusBoardPlanFilter(
+	plan *hibernatorv1alpha1.HibernatePlan,
+	phase v1.PlanPhase,
+	availableNow bool,
+	team string,
+	env string,
+	params v1.GetStatusBoardParams,
+) bool {
+	if params.Namespace != nil && *params.Namespace != "" && plan.Namespace != *params.Namespace {
 		return false
 	}
-	if params.Phase != nil && *params.Phase != "" && item.Phase != *params.Phase {
+	if params.Phase != nil && *params.Phase != "" && phase != *params.Phase {
 		return false
 	}
-	if params.AvailableNow != nil && *params.AvailableNow && !item.AvailableNow {
+	if params.AvailableNow != nil && *params.AvailableNow && !availableNow {
 		return false
 	}
-	if params.Team != nil && *params.Team != "" && planTeam(plan.Labels) != *params.Team {
+	if params.Team != nil && *params.Team != "" && team != *params.Team {
 		return false
 	}
-	if params.Env != nil && *params.Env != "" {
-		if planEnv(plan.Labels) != *params.Env {
-			return false
-		}
+	if params.Env != nil && *params.Env != "" && env != *params.Env {
+		return false
 	}
 	if params.Connector != nil && *params.Connector != "" {
 		matched := false
@@ -336,12 +440,83 @@ func matchesStatusBoardFilter(plan *hibernatorv1alpha1.HibernatePlan, item v1.St
 	return true
 }
 
-func accumulateSummary(summary *v1.FleetSummary, item v1.StatusBoardItem) {
+func matchesStatusBoardFilter(plan *hibernatorv1alpha1.HibernatePlan, item v1.StatusBoardItem, params v1.GetStatusBoardParams) bool {
+	return matchesStatusBoardPlanFilter(plan, item.Phase, item.AvailableNow, planTeam(plan.Labels), planEnv(plan.Labels), params)
+}
+
+func matchesStatusBoardSearch(
+	plan *hibernatorv1alpha1.HibernatePlan,
+	phase v1.PlanPhase,
+	team string,
+	env string,
+	cause string,
+	reason string,
+	ownershipRef string,
+	activeExceptions []v1.ActiveExceptionSummary,
+	needle string,
+) bool {
+	if containsFold(plan.Name, needle) ||
+		containsFold(plan.Namespace, needle) ||
+		containsFold(string(phase), needle) ||
+		containsFold(cause, needle) ||
+		containsFold(reason, needle) ||
+		containsFold(plan.Spec.Schedule.Timezone, needle) ||
+		containsFold(team, needle) ||
+		containsFold(env, needle) ||
+		containsFold(ownershipRef, needle) {
+		return true
+	}
+	for _, t := range plan.Spec.Targets {
+		if containsFold(t.Name, needle) ||
+			containsFold(t.Type, needle) ||
+			containsFold(t.ConnectorRef.Name, needle) {
+			return true
+		}
+	}
+	for _, exc := range activeExceptions {
+		if containsFold(exc.Name, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+// compareGroupLabel orders non-empty labels alphabetically and places empty or
+// "Unassigned" values last, matching groupStatusBoardItems in the UI.
+func compareGroupLabel(a, b string) int {
+	aUnassigned := a == "" || a == "Unassigned"
+	bUnassigned := b == "" || b == "Unassigned"
+	if aUnassigned && bUnassigned {
+		return 0
+	}
+	if aUnassigned {
+		return 1
+	}
+	if bUnassigned {
+		return -1
+	}
+	return strings.Compare(a, b)
+}
+
+func compareStatusBoardGroupKeys(groupBy v1.StatusBoardGroupBy, teamA, teamB, envA, envB string, phaseA, phaseB v1.PlanPhase) int {
+	switch groupBy {
+	case v1.StatusBoardGroupByTeam:
+		return compareGroupLabel(teamA, teamB)
+	case v1.StatusBoardGroupByEnv:
+		return compareGroupLabel(envA, envB)
+	case v1.StatusBoardGroupByPhase:
+		return strings.Compare(string(phaseA), string(phaseB))
+	default:
+		return 0
+	}
+}
+
+func accumulatePlanSummary(summary *v1.FleetSummary, phase v1.PlanPhase, availableNow bool) {
 	summary.Total++
-	if item.AvailableNow {
+	if availableNow {
 		summary.AvailableNow++
 	}
-	switch item.Phase {
+	switch phase {
 	case v1.PlanPhaseActive:
 		summary.Active++
 	case v1.PlanPhaseHibernating:

@@ -7,6 +7,7 @@ import { FilterBar, FilterField } from "@/components/filter-bar";
 import { FleetSetupState, type FleetSetupStep } from "@/components/fleet-setup-state";
 import { useFleetEvents } from "@/components/fleet-events-context";
 import { OwnershipBadge } from "@/components/ownership-badge";
+import { PaginationBar } from "@/components/pagination-bar";
 import { PlanActionsMenu } from "@/components/plan-actions-menu";
 import { SignInAgainButton } from "@/components/sign-out-button";
 import { StatusBadge } from "@/components/status-badge";
@@ -14,15 +15,19 @@ import { TimezoneTimestamp, formatRelativeCountdown } from "@/components/timezon
 import { createBrowserApiClient } from "@/lib/api/client";
 import {
   parseApiError,
-  type ParsedApiError,
+  type FleetSummary,
   type PlanPhase,
+  type StatusBoardFacets,
   type StatusBoardItem,
-  type StatusBoardResponse,
 } from "@/lib/api/types";
+import { useDebouncedValue } from "@/lib/hooks/latest-request";
+import {
+  useChunkedPagination,
+  useFilteredFleetRevision,
+  type ChunkFetcher,
+} from "@/lib/hooks/use-chunked-pagination";
 import {
   DEFAULT_STATUS_BOARD_FILTERS,
-  extractStatusBoardFacets,
-  filterStatusBoardItems,
   getEnvLabel,
   getTeamLabel,
   groupStatusBoardItems,
@@ -34,62 +39,185 @@ import { facetOptions } from "@/lib/forms/combobox";
 import { statusBoardSetupStep } from "@/lib/views/connectors";
 import { planActionContextFromBoardItem } from "@/lib/views/plan-actions";
 
+interface StatusBoardMeta {
+  summary: FleetSummary;
+  facets: StatusBoardFacets;
+}
+
+const EMPTY_STATUS_BOARD_FACETS: StatusBoardFacets = {
+  namespaces: [],
+  teams: [],
+  envs: [],
+  connectors: [],
+  executors: [],
+  phases: [],
+};
+
+const BOARD_EVENT_PREFIXES = ["plan.", "exception."] as const;
+const EMPTY_BOARD_EVENT_PREFIXES = ["plan.", "exception.", "connector."] as const;
+
 export default function StatusBoardPage() {
-  const { revision } = useFleetEvents();
-  const [data, setData] = useState<StatusBoardResponse | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState<ParsedApiError | null>(null);
+  const { revision, lastEvent } = useFleetEvents();
   const [filters, setFilters] = useState<StatusBoardFilters>(DEFAULT_STATUS_BOARD_FILTERS);
   const [groupBy, setGroupBy] = useState<StatusBoardGroupBy>("none");
   const [expandedRows, setExpandedRows] = useState<Record<string, boolean>>({});
   // The last plan action's outcome; the row itself refreshes when the fleet event arrives.
   const [actionNotice, setActionNotice] = useState<string>("");
 
-  const loadBoard = useCallback(async (isBackground = false) => {
-    if (isBackground) {
-      setRefreshing(true);
-    } else {
-      setLoading(true);
-    }
+  const debouncedSearch = useDebouncedValue(filters.search.trim(), 300);
 
-    try {
-      const client = createBrowserApiClient();
-      const result = await client.GET("/api/v1/status-board");
-      if (result.error || !result.data) {
-        setError(parseApiError(result.error, result.response.status));
-        return;
-      }
-      setData(result.data);
-      setError(null);
-    } catch {
-      setError({
-        status: 0,
-        code: "network_error",
-        message: "Unable to reach the Hibernator API. Check your network connection and retry.",
-      });
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    void loadBoard(data !== null);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [revision, loadBoard]);
-
-  const items = useMemo(() => data?.items ?? [], [data]);
-  const facets = useMemo(() => extractStatusBoardFacets(items), [items]);
-  const namespaceOptions = useMemo(() => facetOptions(facets.namespaces, "All namespaces"), [facets.namespaces]);
-  const teamOptions = useMemo(() => facetOptions(facets.teams, "All teams"), [facets.teams]);
-  const envOptions = useMemo(() => facetOptions(facets.envs, "All environments"), [facets.envs]);
-  const connectorOptions = useMemo(() => facetOptions(facets.connectors, "All connectors"), [facets.connectors]);
-  const filteredItems = useMemo(() => filterStatusBoardItems(items, filters), [items, filters]);
-  const groups = useMemo(
-    () => groupStatusBoardItems(filteredItems, groupBy),
-    [filteredItems, groupBy],
+  const filterKey = useMemo(
+    () =>
+      JSON.stringify({
+        search: debouncedSearch,
+        namespace: filters.namespace,
+        team: filters.team,
+        env: filters.env,
+        connector: filters.connector,
+        executor: filters.executor,
+        phase: filters.phase,
+        availableNowOnly: filters.availableNowOnly,
+        groupBy,
+      }),
+    [
+      debouncedSearch,
+      filters.namespace,
+      filters.team,
+      filters.env,
+      filters.connector,
+      filters.executor,
+      filters.phase,
+      filters.availableNowOnly,
+      groupBy,
+    ],
   );
+
+  const fetchChunk = useCallback<ChunkFetcher<StatusBoardItem, StatusBoardMeta>>(
+    async ({ limit, offset, signal }) => {
+      const client = createBrowserApiClient();
+      const query: {
+        namespace?: string;
+        phase?: PlanPhase;
+        availableNow?: boolean;
+        team?: string;
+        env?: string;
+        connector?: string;
+        executor?: string;
+        search?: string;
+        groupBy?: StatusBoardGroupBy;
+        limit: number;
+        offset: number;
+      } = { limit, offset };
+
+      if (filters.namespace) {
+        query.namespace = filters.namespace;
+      }
+      if (filters.phase) {
+        query.phase = filters.phase;
+      }
+      if (filters.availableNowOnly) {
+        query.availableNow = true;
+      }
+      if (filters.team) {
+        query.team = filters.team;
+      }
+      if (filters.env) {
+        query.env = filters.env;
+      }
+      if (filters.connector) {
+        query.connector = filters.connector;
+      }
+      if (filters.executor) {
+        query.executor = filters.executor;
+      }
+      if (debouncedSearch) {
+        query.search = debouncedSearch;
+      }
+      if (groupBy !== "none") {
+        query.groupBy = groupBy;
+      }
+
+      const result = await client.GET("/api/v1/status-board", {
+        params: { query },
+        signal,
+      });
+      if (result.error || !result.data) {
+        return {
+          ok: false,
+          error: parseApiError(result.error, result.response.status),
+        };
+      }
+      return {
+        ok: true,
+        items: result.data.items,
+        pagination: result.data.pagination,
+        meta: {
+          summary: result.data.summary,
+          facets: result.data.facets,
+        },
+      };
+    },
+    [
+      debouncedSearch,
+      filters.namespace,
+      filters.phase,
+      filters.availableNowOnly,
+      filters.team,
+      filters.env,
+      filters.connector,
+      filters.executor,
+      groupBy,
+    ],
+  );
+
+  const [boardEmpty, setBoardEmpty] = useState(false);
+  const ssePrefixes = boardEmpty ? EMPTY_BOARD_EVENT_PREFIXES : BOARD_EVENT_PREFIXES;
+  const refreshRevision = useFilteredFleetRevision(revision, lastEvent, ssePrefixes);
+
+  const {
+    items,
+    meta,
+    pagination,
+    page,
+    pageSize,
+    loaded,
+    loading,
+    loadingChunk,
+    refreshing,
+    error,
+    setPage,
+    setPageSize,
+    refresh,
+  } = useChunkedPagination<StatusBoardItem, StatusBoardMeta>({
+    filterKey,
+    fetchChunk,
+    refreshRevision,
+    networkErrorMessage:
+      "Unable to reach the Hibernator API. Check your network connection and retry.",
+  });
+
+  const summary = meta?.summary;
+  const facets = meta?.facets ?? EMPTY_STATUS_BOARD_FACETS;
+
+  const isBoardEmpty = loaded && summary !== undefined && summary.total === 0;
+  useEffect(() => {
+    setBoardEmpty(isBoardEmpty);
+  }, [isBoardEmpty]);
+
+  const namespaceOptions = useMemo(
+    () => facetOptions(facets.namespaces, "All namespaces"),
+    [facets.namespaces],
+  );
+  const teamOptions = useMemo(() => facetOptions(facets.teams, "All teams"), [facets.teams]);
+  const envOptions = useMemo(
+    () => facetOptions(facets.envs, "All environments"),
+    [facets.envs],
+  );
+  const connectorOptions = useMemo(
+    () => facetOptions(facets.connectors, "All connectors"),
+    [facets.connectors],
+  );
+  const groups = useMemo(() => groupStatusBoardItems(items, groupBy), [items, groupBy]);
   const activeFilterCount = hasActiveStatusBoardFilters(filters);
 
   function toggleRow(key: string) {
@@ -101,19 +229,28 @@ export default function StatusBoardPage() {
   }
 
   // With no plans to show, the empty state says what to set up next, which depends on
-  // whether a ready connector exists. Connector events re-run this through revision.
-  const boardEmpty = data !== null && items.length === 0;
+  // whether a ready connector exists. Connector events re-run this through refreshRevision.
   const [setupStep, setSetupStep] = useState<FleetSetupStep>("unknown");
   useEffect(() => {
-    if (!boardEmpty) {
+    if (!isBoardEmpty) {
       return;
     }
     let cancelled = false;
     void (async () => {
       try {
-        const result = await createBrowserApiClient().GET("/api/v1/connectors");
+        const result = await createBrowserApiClient().GET("/api/v1/connectors", {
+          params: { query: { limit: 500 } },
+        });
         if (!cancelled) {
-          setSetupStep(result.data ? statusBoardSetupStep(result.data.items) : "unknown");
+          if (!result.data) {
+            setSetupStep("unknown");
+          } else if (result.data.summary.ready > 0) {
+            setSetupStep("plan");
+          } else if (result.data.summary.total === 0) {
+            setSetupStep("connector");
+          } else {
+            setSetupStep(statusBoardSetupStep(result.data.items));
+          }
         }
       } catch {
         if (!cancelled) {
@@ -124,9 +261,8 @@ export default function StatusBoardPage() {
     return () => {
       cancelled = true;
     };
-  }, [boardEmpty, revision]);
+  }, [isBoardEmpty, refreshRevision]);
 
-  const summary = data?.summary;
   const transitioningCount = summary ? summary.hibernating + summary.wakingUp : 0;
 
   return (
@@ -151,7 +287,7 @@ export default function StatusBoardPage() {
           <button
             type="button"
             className="btn"
-            onClick={() => void loadBoard(true)}
+            onClick={refresh}
             disabled={loading || refreshing}
           >
             {refreshing ? "Refreshing..." : "Refresh"}
@@ -197,8 +333,8 @@ export default function StatusBoardPage() {
 
       <FilterBar
         label="Filter status board"
-        resultCount={filteredItems.length}
-        totalCount={items.length}
+        resultCount={loaded ? pagination.total : undefined}
+        totalCount={loaded && summary ? summary.total : undefined}
         hasActiveFilters={activeFilterCount || groupBy !== "none"}
         onReset={() => {
           setFilters(DEFAULT_STATUS_BOARD_FILTERS);
@@ -316,7 +452,7 @@ export default function StatusBoardPage() {
             {error.status === 401 ? (
               <SignInAgainButton />
             ) : (
-              <button type="button" className="btn btn--sm" onClick={() => void loadBoard(false)}>
+              <button type="button" className="btn btn--sm" onClick={refresh}>
                 Retry
               </button>
             )}
@@ -335,7 +471,7 @@ export default function StatusBoardPage() {
         </div>
       ) : null}
 
-      {loading && !data ? (
+      {loading && !loaded ? (
         <div className="state-box" role="status" aria-live="polite">
           <p className="state-box__title">Loading fleet status board</p>
           <p className="state-box__message">
@@ -344,19 +480,22 @@ export default function StatusBoardPage() {
         </div>
       ) : null}
 
-      {!loading && !error && data && items.length === 0 ? <FleetSetupState step={setupStep} /> : null}
+      {!loading && !error && isBoardEmpty ? <FleetSetupState step={setupStep} /> : null}
 
-      {!loading && items.length > 0 && filteredItems.length === 0 ? (
+      {!loading && !loadingChunk && !error && loaded && !isBoardEmpty && pagination.total === 0 ? (
         <div className="state-box">
           <p className="state-box__title">No plans match the current filters</p>
           <p className="state-box__message">
-            Adjust or clear your active filter criteria to view all {items.length} plans.
+            Adjust or clear your active filter criteria to view all {summary?.total ?? 0} plans.
           </p>
           <div className="actions" style={{ justifyContent: "center" }}>
             <button
               type="button"
               className="btn"
-              onClick={() => setFilters(DEFAULT_STATUS_BOARD_FILTERS)}
+              onClick={() => {
+                setFilters(DEFAULT_STATUS_BOARD_FILTERS);
+                setGroupBy("none");
+              }}
             >
               Clear filters
             </button>
@@ -364,7 +503,7 @@ export default function StatusBoardPage() {
         </div>
       ) : null}
 
-      {filteredItems.length > 0 ? (
+      {items.length > 0 ? (
         <div className="stack">
           {groups.map((group) => (
             <section key={group.key} aria-label={group.label}>
@@ -404,6 +543,16 @@ export default function StatusBoardPage() {
               </div>
             </section>
           ))}
+
+          <PaginationBar
+            page={page}
+            pageSize={pageSize}
+            total={pagination.total}
+            unfilteredTotal={summary?.total}
+            loading={loadingChunk}
+            onPageChange={setPage}
+            onPageSizeChange={setPageSize}
+          />
         </div>
       ) : null}
     </div>

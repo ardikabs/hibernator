@@ -3,11 +3,12 @@
 import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog";
 import { describeExceptionDeletion } from "@/lib/views/delete-confirmation";
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { Combobox } from "@/components/combobox";
 import { FilterBar, FilterField } from "@/components/filter-bar";
 import { useFleetEvents } from "@/components/fleet-events-context";
 import { OwnershipBadge } from "@/components/ownership-badge";
+import { PaginationBar } from "@/components/pagination-bar";
 import { useCurrentUser } from "@/components/plan-actions-menu";
 import { StatusBadge } from "@/components/status-badge";
 import { TimezoneTimestamp } from "@/components/timezone-timestamp";
@@ -15,17 +16,22 @@ import { createBrowserApiClient } from "@/lib/api/client";
 import { facetOptions } from "@/lib/forms/combobox";
 import {
   parseApiError,
+  type ExceptionFacets,
   type ExceptionState,
+  type ExceptionSummary,
   type ExceptionType,
   type ParsedApiError,
   type ScheduleException,
 } from "@/lib/api/types";
+import { useDebouncedValue } from "@/lib/hooks/latest-request";
+import {
+  useChunkedPagination,
+  useFilteredFleetRevision,
+  type ChunkFetcher,
+} from "@/lib/hooks/use-chunked-pagination";
 import {
   DEFAULT_EXCEPTION_FILTERS,
   HIGH_EXCEPTION_COUNT_THRESHOLD,
-  analyzeExceptions,
-  extractExceptionFacets,
-  filterExceptions,
   getExceptionState,
   getExceptionTargetNamespace,
   hasActiveExceptionFilters,
@@ -36,14 +42,19 @@ import {
 
 const EXCEPTION_STATES: readonly ExceptionState[] = ["Active", "Pending", "Expired", "Detached"];
 const EXCEPTION_TYPES: readonly ExceptionType[] = ["extend", "suspend", "replace"];
+const EXCEPTION_EVENT_PREFIXES = ["exception."] as const;
+
+interface ExceptionListMeta {
+  summary: ExceptionSummary;
+  facets: ExceptionFacets;
+}
+
+const EMPTY_EXCEPTION_FACETS: ExceptionFacets = {
+  namespaces: [],
+};
 
 export default function ExceptionsOverviewPage() {
-  const { revision } = useFleetEvents();
-  const [items, setItems] = useState<ScheduleException[]>([]);
-  const [loaded, setLoaded] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState<ParsedApiError | null>(null);
+  const { revision, lastEvent } = useFleetEvents();
   const [filters, setFilters] = useState<ExceptionFilters>(DEFAULT_EXCEPTION_FILTERS);
   const [notice, setNotice] = useState<{ kind: "success" | "error"; message: string } | null>(null);
   const me = useCurrentUser();
@@ -51,44 +62,103 @@ export default function ExceptionsOverviewPage() {
     me?.permissions.rules.some((r) => r.resource === "exceptions" && r.actions.includes("delete")),
   );
 
-  const loadExceptions = useCallback(async (isBackground = false) => {
-    if (isBackground) {
-      setRefreshing(true);
-    } else {
-      setLoading(true);
-    }
+  const debouncedSearch = useDebouncedValue(filters.search.trim(), 300);
+  const refreshRevision = useFilteredFleetRevision(revision, lastEvent, EXCEPTION_EVENT_PREFIXES);
 
-    try {
-      const client = createBrowserApiClient();
-      const result = await client.GET("/api/v1/exceptions");
-      if (result.error || !result.data) {
-        setError(parseApiError(result.error, result.response.status));
-        return;
+  const filterKey = useMemo(
+    () =>
+      JSON.stringify({
+        search: debouncedSearch,
+        namespace: filters.namespace,
+        state: filters.state,
+        type: filters.type,
+        highlight: filters.highlight,
+      }),
+    [debouncedSearch, filters.namespace, filters.state, filters.type, filters.highlight],
+  );
+
+  const fetchChunk = useCallback<ChunkFetcher<ScheduleException, ExceptionListMeta>>(
+    async ({ limit, offset, signal }) => {
+      const query: {
+        namespace?: string;
+        state?: ExceptionState;
+        type?: ExceptionType;
+        expiringSoon?: boolean;
+        stale?: boolean;
+        search?: string;
+        limit: number;
+        offset: number;
+      } = { limit, offset };
+
+      if (filters.namespace) {
+        query.namespace = filters.namespace;
       }
-      setItems(result.data.items);
-      setLoaded(true);
-      setError(null);
-    } catch {
-      setError({
-        status: 0,
-        code: "network_error",
-        message: "Unable to load schedule exceptions. Check connectivity and retry.",
+      if (filters.state) {
+        query.state = filters.state;
+      }
+      if (filters.type) {
+        query.type = filters.type;
+      }
+      if (filters.highlight === "expiringSoon") {
+        query.expiringSoon = true;
+      } else if (filters.highlight === "stale") {
+        query.stale = true;
+      }
+      if (debouncedSearch) {
+        query.search = debouncedSearch;
+      }
+
+      const client = createBrowserApiClient();
+      const result = await client.GET("/api/v1/exceptions", {
+        params: { query },
+        signal,
       });
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  }, []);
+      if (result.error || !result.data) {
+        return {
+          ok: false,
+          error: parseApiError(result.error, result.response.status),
+        };
+      }
+      return {
+        ok: true,
+        items: result.data.items,
+        pagination: result.data.pagination,
+        meta: {
+          summary: result.data.summary,
+          facets: result.data.facets,
+        },
+      };
+    },
+    [debouncedSearch, filters.namespace, filters.state, filters.type, filters.highlight],
+  );
 
-  useEffect(() => {
-    void loadExceptions(loaded);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [revision, loadExceptions]);
+  const {
+    items,
+    meta,
+    pagination,
+    page,
+    pageSize,
+    loaded,
+    loading,
+    loadingChunk,
+    refreshing,
+    error,
+    setPage,
+    setPageSize,
+    refresh,
+  } = useChunkedPagination<ScheduleException, ExceptionListMeta>({
+    filterKey,
+    fetchChunk,
+    refreshRevision,
+    networkErrorMessage: "Unable to load schedule exceptions. Check connectivity and retry.",
+  });
 
-  const insights = useMemo(() => analyzeExceptions(items), [items]);
-  const facets = useMemo(() => extractExceptionFacets(items), [items]);
-  const namespaceOptions = useMemo(() => facetOptions(facets.namespaces, "All namespaces"), [facets.namespaces]);
-  const filteredItems = useMemo(() => filterExceptions(items, filters), [items, filters]);
+  const summary = meta?.summary;
+  const facets = meta?.facets ?? EMPTY_EXCEPTION_FACETS;
+  const namespaceOptions = useMemo(
+    () => facetOptions(facets.namespaces, "All namespaces"),
+    [facets.namespaces],
+  );
   const hasFilters = hasActiveExceptionFilters(filters);
 
   function updateFilter<K extends keyof ExceptionFilters>(key: K, value: ExceptionFilters[K]) {
@@ -109,7 +179,7 @@ export default function ExceptionsOverviewPage() {
           <button
             type="button"
             className="btn"
-            onClick={() => void loadExceptions(true)}
+            onClick={refresh}
             disabled={loading || refreshing}
           >
             {refreshing ? "Refreshing..." : "Refresh"}
@@ -120,48 +190,47 @@ export default function ExceptionsOverviewPage() {
         </div>
       </div>
 
-      {loaded ? (
+      {loaded && summary ? (
         <section className="summary-strip" aria-label="Exception summary">
           <div className="summary-metric">
             <div className="summary-metric__label">Total</div>
-            <div className="summary-metric__value">{insights.total}</div>
+            <div className="summary-metric__value">{summary.total}</div>
           </div>
           <div className="summary-metric">
             <div className="summary-metric__label">Active</div>
-            <div className="summary-metric__value">{insights.active}</div>
+            <div className="summary-metric__value">{summary.active}</div>
           </div>
           <div className="summary-metric">
             <div className="summary-metric__label">Pending</div>
-            <div className="summary-metric__value">{insights.pending}</div>
+            <div className="summary-metric__value">{summary.pending}</div>
           </div>
           <div className="summary-metric">
             <div className="summary-metric__label">Expiring soon</div>
-            <div className="summary-metric__value">{insights.expiringSoon.length}</div>
+            <div className="summary-metric__value">{summary.expiringSoon}</div>
           </div>
           <div className="summary-metric">
             <div className="summary-metric__label">Stale / expired</div>
-            <div className="summary-metric__value">{insights.stale.length}</div>
+            <div className="summary-metric__value">{summary.stale}</div>
           </div>
           <div className="summary-metric">
             <div className="summary-metric__label">
               Plans with {HIGH_EXCEPTION_COUNT_THRESHOLD}+ exceptions
             </div>
-            <div className="summary-metric__value">{insights.highCountPlans.length}</div>
+            <div className="summary-metric__value">{summary.highCountPlans.length}</div>
           </div>
         </section>
       ) : null}
 
-      {insights.expiringSoon.length > 0 ||
-      insights.stale.length > 0 ||
-      insights.highCountPlans.length > 0 ? (
+      {summary &&
+      (summary.expiringSoon > 0 || summary.stale > 0 || summary.highCountPlans.length > 0) ? (
         <section className="stack" aria-label="Exception highlights">
-          {insights.expiringSoon.length > 0 ? (
+          {summary.expiringSoon > 0 ? (
             <div className="banner banner--warning">
               <div className="row" style={{ justifyContent: "space-between" }}>
                 <div>
                   <strong>
-                    {insights.expiringSoon.length} exception
-                    {insights.expiringSoon.length === 1 ? "" : "s"} expiring soon
+                    {summary.expiringSoon} exception
+                    {summary.expiringSoon === 1 ? "" : "s"} expiring soon
                   </strong>
                   <span style={{ marginLeft: "0.5rem" }}>
                     Review validity windows if an override needs to be extended.
@@ -183,13 +252,13 @@ export default function ExceptionsOverviewPage() {
             </div>
           ) : null}
 
-          {insights.stale.length > 0 ? (
+          {summary.stale > 0 ? (
             <div className="banner banner--warning">
               <div className="row" style={{ justifyContent: "space-between" }}>
                 <div>
                   <strong>
-                    {insights.stale.length} stale or expired exception
-                    {insights.stale.length === 1 ? "" : "s"} still present
+                    {summary.stale} stale or expired exception
+                    {summary.stale === 1 ? "" : "s"} still present
                   </strong>
                   <span style={{ marginLeft: "0.5rem" }}>
                     Clean up expired exceptions to keep cluster schedules tidy.
@@ -208,7 +277,7 @@ export default function ExceptionsOverviewPage() {
             </div>
           ) : null}
 
-          {insights.highCountPlans.length > 0 ? (
+          {summary.highCountPlans.length > 0 ? (
             <div className="banner banner--info">
               <strong>
                 Plans with high exception counts ({HIGH_EXCEPTION_COUNT_THRESHOLD} or more)
@@ -217,15 +286,18 @@ export default function ExceptionsOverviewPage() {
                 Frequent exceptions can indicate a base plan schedule that should be updated directly.
               </p>
               <div className="row">
-                {insights.highCountPlans.map((entry) => (
-                  <Link
-                    key={entry.planKey}
-                    href={`/plans/${encodeURIComponent(entry.namespace)}/${encodeURIComponent(entry.planName)}`}
-                    className="tag tag--warn"
-                  >
-                    {entry.planKey}: {entry.total} exceptions ({entry.activeCount} active)
-                  </Link>
-                ))}
+                {summary.highCountPlans.map((entry) => {
+                  const planKey = `${entry.namespace}/${entry.planName}`;
+                  return (
+                    <Link
+                      key={planKey}
+                      href={`/plans/${encodeURIComponent(entry.namespace)}/${encodeURIComponent(entry.planName)}`}
+                      className="tag tag--warn"
+                    >
+                      {planKey}: {entry.total} exceptions ({entry.activeCount} active)
+                    </Link>
+                  );
+                })}
               </div>
             </div>
           ) : null}
@@ -234,8 +306,8 @@ export default function ExceptionsOverviewPage() {
 
       <FilterBar
         label="Filter schedule exceptions"
-        resultCount={filteredItems.length}
-        totalCount={items.length}
+        resultCount={loaded ? pagination.total : undefined}
+        totalCount={loaded && summary ? summary.total : undefined}
         hasActiveFilters={hasFilters}
         onReset={() => setFilters(DEFAULT_EXCEPTION_FILTERS)}
       >
@@ -318,7 +390,7 @@ export default function ExceptionsOverviewPage() {
             <button
               type="button"
               className="btn btn--sm"
-              onClick={() => void loadExceptions(false)}
+              onClick={refresh}
             >
               Retry
             </button>
@@ -349,7 +421,7 @@ export default function ExceptionsOverviewPage() {
         </div>
       ) : null}
 
-      {!loading && !error && loaded && items.length === 0 ? (
+      {!loading && !error && loaded && (summary?.total ?? 0) === 0 ? (
         <div className="state-box">
           <p className="state-box__title">No ScheduleExceptions found</p>
           <p className="state-box__message">
@@ -364,11 +436,11 @@ export default function ExceptionsOverviewPage() {
         </div>
       ) : null}
 
-      {!loading && items.length > 0 && filteredItems.length === 0 ? (
+      {!loading && !loadingChunk && !error && loaded && (summary?.total ?? 0) > 0 && pagination.total === 0 ? (
         <div className="state-box">
           <p className="state-box__title">No exceptions match the current filters</p>
           <p className="state-box__message">
-            Clear your filters to inspect all {items.length} exceptions.
+            Clear your filters to inspect all {summary?.total ?? 0} exceptions.
           </p>
           <div className="actions" style={{ justifyContent: "center" }}>
             <button
@@ -382,22 +454,23 @@ export default function ExceptionsOverviewPage() {
         </div>
       ) : null}
 
-      {filteredItems.length > 0 ? (
-        <div className="table-wrap">
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th>Exception</th>
-                <th>Target Plan</th>
-                <th>Type &amp; Windows</th>
-                <th>State</th>
-                <th>Validity Window</th>
-                <th>Ownership</th>
-                <th>Action</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filteredItems.map((exc) => {
+      {items.length > 0 ? (
+        <div className="stack">
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Exception</th>
+                  <th>Target Plan</th>
+                  <th>Type &amp; Windows</th>
+                  <th>State</th>
+                  <th>Validity Window</th>
+                  <th>Ownership</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {items.map((exc) => {
                 const state = getExceptionState(exc);
                 const stale = isStaleException(exc);
                 const planNs = getExceptionTargetNamespace(exc);
@@ -477,7 +550,7 @@ export default function ExceptionsOverviewPage() {
                           onDone={(result) => {
                             setNotice(result);
                             if (result.kind === "success") {
-                              void loadExceptions(true);
+                              refresh();
                             }
                           }}
                         />
@@ -487,9 +560,20 @@ export default function ExceptionsOverviewPage() {
                     </td>
                   </tr>
                 );
-              })}
-            </tbody>
-          </table>
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          <PaginationBar
+            page={page}
+            pageSize={pageSize}
+            total={pagination.total}
+            unfilteredTotal={summary?.total}
+            loading={loadingChunk}
+            onPageChange={setPage}
+            onPageSizeChange={setPageSize}
+          />
         </div>
       ) : null}
     </div>
