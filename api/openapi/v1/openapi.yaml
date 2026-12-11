@@ -128,6 +128,20 @@ paths:
           description: Filter plans containing at least one target using the given executor type.
           schema:
             type: string
+        - name: search
+          in: query
+          required: false
+          description: Case-insensitive substring filter across plan name, namespace, phase, cause, reason, timezone, team, env, ownership reference, targets, and active exceptions.
+          schema:
+            type: string
+        - name: groupBy
+          in: query
+          required: false
+          description: Optional grouping order applied before pagination so grouped items stay contiguous across pages.
+          schema:
+            $ref: "#/components/schemas/StatusBoardGroupBy"
+        - $ref: "#/components/parameters/PageLimit"
+        - $ref: "#/components/parameters/PageOffset"
       responses:
         "200":
           description: Fleet status board items and summary counts
@@ -633,6 +647,26 @@ paths:
           description: Filter exceptions by exception type.
           schema:
             $ref: "#/components/schemas/ExceptionType"
+        - name: search
+          in: query
+          required: false
+          description: Case-insensitive substring filter across exception name, namespace, target plan, target namespace, type, state, status message, and ownership reference.
+          schema:
+            type: string
+        - name: expiringSoon
+          in: query
+          required: false
+          description: When true, return only exceptions expiring within 24 hours. When false, return only exceptions not expiring soon.
+          schema:
+            type: boolean
+        - name: stale
+          in: query
+          required: false
+          description: When true, return only stale or expired exceptions. When false, return only non-stale exceptions.
+          schema:
+            type: boolean
+        - $ref: "#/components/parameters/PageLimit"
+        - $ref: "#/components/parameters/PageOffset"
       responses:
         "200":
           description: List of ScheduleExceptions visible to the caller
@@ -798,6 +832,20 @@ paths:
           description: Filter connectors by kind (`CloudProvider` or `K8SCluster`).
           schema:
             $ref: "#/components/schemas/ConnectorKind"
+        - name: ready
+          in: query
+          required: false
+          description: Filter connectors by readiness state (`true` for ready, `false` for not ready).
+          schema:
+            type: boolean
+        - name: search
+          in: query
+          required: false
+          description: Case-insensitive substring filter across connector name, namespace, kind, type label, and probe message.
+          schema:
+            type: string
+        - $ref: "#/components/parameters/PageLimit"
+        - $ref: "#/components/parameters/PageOffset"
       responses:
         "200":
           description: List of connectors visible to the caller
@@ -1075,6 +1123,29 @@ components:
         A Kubernetes ServiceAccount token issued for the audience `hibernator-api`
         (for example `kubectl create token <sa> --audience hibernator-api`).
 
+  parameters:
+    PageLimit:
+      name: limit
+      in: query
+      required: false
+      description: Maximum number of items to return in a single page.
+      schema:
+        type: integer
+        format: int32
+        minimum: 1
+        maximum: 500
+        default: 100
+    PageOffset:
+      name: offset
+      in: query
+      required: false
+      description: Zero-based index of the first item to return.
+      schema:
+        type: integer
+        format: int32
+        minimum: 0
+        default: 0
+
   responses:
     BadRequest:
       description: Invalid request parameters or payload
@@ -1120,6 +1191,28 @@ components:
             $ref: "#/components/schemas/ErrorResponse"
 
   schemas:
+    PageInfo:
+      type: object
+      description: Offset-based pagination metadata for a filtered collection.
+      required:
+        - total
+        - limit
+        - offset
+        - hasMore
+      properties:
+        total:
+          type: integer
+          description: Total number of items matching the current filters (after RBAC scoping).
+        limit:
+          type: integer
+          description: Effective page size applied to this response.
+        offset:
+          type: integer
+          description: Effective zero-based offset applied to this response.
+        hasMore:
+          type: boolean
+          description: True when more matching items exist after this page (`offset + len(items) < total`).
+
     ErrorResponse:
       type: object
       required:
@@ -2244,15 +2337,84 @@ components:
           type: string
           description: Optional GitOps-ready YAML export representation of the ScheduleException manifest.
 
+    PlanExceptionCount:
+      type: object
+      required:
+        - namespace
+        - planName
+        - total
+        - activeCount
+      properties:
+        namespace:
+          type: string
+        planName:
+          type: string
+        total:
+          type: integer
+        activeCount:
+          type: integer
+
+    ExceptionSummary:
+      type: object
+      description: Fleet-wide exception counts computed over all RBAC-authorized exceptions (pre-filter, pre-pagination).
+      required:
+        - total
+        - active
+        - pending
+        - expired
+        - detached
+        - expiringSoon
+        - stale
+        - highCountPlans
+      properties:
+        total:
+          type: integer
+        active:
+          type: integer
+        pending:
+          type: integer
+        expired:
+          type: integer
+        detached:
+          type: integer
+        expiringSoon:
+          type: integer
+        stale:
+          type: integer
+        highCountPlans:
+          type: array
+          items:
+            $ref: "#/components/schemas/PlanExceptionCount"
+
+    ExceptionFacets:
+      type: object
+      description: Distinct filter facet values across all RBAC-authorized exceptions.
+      required:
+        - namespaces
+      properties:
+        namespaces:
+          type: array
+          items:
+            type: string
+
     ExceptionListResponse:
       type: object
       required:
         - items
+        - summary
+        - pagination
+        - facets
       properties:
         items:
           type: array
           items:
             $ref: "#/components/schemas/ScheduleException"
+        summary:
+          $ref: "#/components/schemas/ExceptionSummary"
+        pagination:
+          $ref: "#/components/schemas/PageInfo"
+        facets:
+          $ref: "#/components/schemas/ExceptionFacets"
 
     CreateExceptionRequest:
       type: object
@@ -2448,11 +2610,58 @@ components:
         pending:
           type: integer
 
+    StatusBoardGroupBy:
+      type: string
+      enum:
+        - none
+        - namespace
+        - team
+        - env
+        - phase
+
+    StatusBoardFacets:
+      type: object
+      description: Distinct filter facet values across all RBAC-authorized status board plans.
+      required:
+        - namespaces
+        - teams
+        - envs
+        - connectors
+        - executors
+        - phases
+      properties:
+        namespaces:
+          type: array
+          items:
+            type: string
+        teams:
+          type: array
+          items:
+            type: string
+        envs:
+          type: array
+          items:
+            type: string
+        connectors:
+          type: array
+          items:
+            type: string
+        executors:
+          type: array
+          items:
+            type: string
+        phases:
+          type: array
+          items:
+            $ref: "#/components/schemas/PlanPhase"
+
     StatusBoardResponse:
       type: object
       required:
         - items
         - summary
+        - pagination
+        - facets
         - generatedAt
       properties:
         items:
@@ -2461,6 +2670,10 @@ components:
             $ref: "#/components/schemas/StatusBoardItem"
         summary:
           $ref: "#/components/schemas/FleetSummary"
+        pagination:
+          $ref: "#/components/schemas/PageInfo"
+        facets:
+          $ref: "#/components/schemas/StatusBoardFacets"
         generatedAt:
           type: string
           format: date-time
@@ -2760,15 +2973,50 @@ components:
           items:
             type: string
 
+    ConnectorSummaryCounts:
+      type: object
+      description: Fleet-wide connector readiness counts computed over all RBAC-authorized connectors (pre-filter, pre-pagination).
+      required:
+        - total
+        - ready
+        - notReady
+      properties:
+        total:
+          type: integer
+        ready:
+          type: integer
+        notReady:
+          type: integer
+
+    ConnectorFacets:
+      type: object
+      description: Distinct filter facet values across all RBAC-authorized connectors.
+      required:
+        - namespaces
+      properties:
+        namespaces:
+          type: array
+          items:
+            type: string
+
     ConnectorListResponse:
       type: object
       required:
         - items
+        - summary
+        - pagination
+        - facets
       properties:
         items:
           type: array
           items:
             $ref: "#/components/schemas/ConnectorSummary"
+        summary:
+          $ref: "#/components/schemas/ConnectorSummaryCounts"
+        pagination:
+          $ref: "#/components/schemas/PageInfo"
+        facets:
+          $ref: "#/components/schemas/ConnectorFacets"
 
     SecretReference:
       type: object

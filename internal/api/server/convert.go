@@ -394,12 +394,7 @@ func toV1Exception(exc *hibernatorv1alpha1.ScheduleException, now time.Time) v1.
 		execOverride = eo
 	}
 
-	stale := exc.Status.State == hibernatorv1alpha1.ExceptionStateExpired ||
-		(!exc.Spec.ValidUntil.IsZero() && now.After(exc.Spec.ValidUntil.Time))
-	expiringSoon := !stale &&
-		(exc.Status.State == "" || exc.Status.State == hibernatorv1alpha1.ExceptionStateActive || exc.Status.State == hibernatorv1alpha1.ExceptionStatePending) &&
-		!exc.Spec.ValidUntil.IsZero() &&
-		exc.Spec.ValidUntil.Sub(now) <= 24*time.Hour
+	expiringSoon, stale := exceptionTimingFlags(exc, now)
 
 	return v1.ScheduleException{
 		Metadata: toV1ObjectMetadata(exc.ObjectMeta),

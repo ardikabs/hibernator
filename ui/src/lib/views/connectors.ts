@@ -1,3 +1,4 @@
+import type { ApiClient } from "@/lib/api/client";
 import type {
   Connector,
   ConnectorStatus,
@@ -169,4 +170,51 @@ export function connectorReadyBadge(
 // readyConditionReason finds the Ready condition's reason on a detail response.
 export function readyConditionReason(status: ConnectorStatus): string | undefined {
   return status.conditions?.find((c) => c.type === "Ready")?.reason;
+}
+
+export interface FetchAllConnectorsQuery {
+  namespace?: string;
+  kind?: ConnectorKind;
+  ready?: boolean;
+  search?: string;
+}
+
+export interface FetchAllConnectorsResult {
+  items: ConnectorSummary[];
+  error?: unknown;
+  status: number;
+}
+
+const MAX_CONNECTOR_PAGE_LIMIT = 500;
+
+// fetchAllConnectors loads every connector matching query by walking 500-item pages,
+// so form dropdowns and pickers continue to list all connectors past the default page size.
+export async function fetchAllConnectors(
+  client: ApiClient,
+  query: FetchAllConnectorsQuery = {},
+  signal?: AbortSignal,
+): Promise<FetchAllConnectorsResult> {
+  const all: ConnectorSummary[] = [];
+  let offset = 0;
+
+  while (true) {
+    const { data, error, response } = await client.GET("/api/v1/connectors", {
+      params: {
+        query: {
+          ...query,
+          limit: MAX_CONNECTOR_PAGE_LIMIT,
+          offset,
+        },
+      },
+      signal,
+    });
+    if (error || !data) {
+      return { items: all, error, status: response.status };
+    }
+    all.push(...data.items);
+    if (!data.pagination?.hasMore || data.items.length === 0) {
+      return { items: all, status: response.status };
+    }
+    offset += data.items.length;
+  }
 }

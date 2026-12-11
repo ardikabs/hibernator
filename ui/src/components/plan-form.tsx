@@ -22,6 +22,7 @@ import {
   type Target,
 } from "@/lib/api/types";
 import { connectorSelectValue } from "@/lib/forms/connector-select";
+import { fetchAllConnectors } from "@/lib/views/connectors";
 import {
   MAX_RETRIES,
   MIN_RETRIES,
@@ -209,30 +210,29 @@ export function PlanForm({ mode, initialPlan, onSuccess, onDeleted }: PlanFormPr
   const [copyFeedback, setCopyFeedback] = useState<string>("");
 
   useEffect(() => {
-    let active = true;
+    const controller = new AbortController();
     const client = createBrowserApiClient();
-    client
-      .GET("/api/v1/connectors")
-      .then(({ data, error, response }) => {
-        if (!active) {
+    fetchAllConnectors(client, {}, controller.signal)
+      .then(({ items, error, status }) => {
+        if (controller.signal.aborted) {
           return;
         }
-        if (error || !data) {
-          if (response.status === 403) {
+        if (error) {
+          if (status === 403) {
             setConnectorNotice(
               "Connector list is restricted for your role. Enter connector names manually below.",
             );
           }
           return;
         }
-        setConnectors(data.items ?? []);
+        setConnectors(items);
         setConnectorsLoaded(true);
       })
       .catch(() => {
         // Manual connector input fallback remains available.
       });
     return () => {
-      active = false;
+      controller.abort();
     };
   }, []);
 

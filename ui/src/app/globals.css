@@ -1431,6 +1431,73 @@ pre,
   margin-bottom: 1rem;
 }
 
+/* Pagination bar */
+.pagination-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem 1rem;
+  padding: 0.65rem 1rem;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  font-size: var(--text-sm);
+}
+
+.pagination-bar__summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+.pagination-bar__loading {
+  font-size: var(--text-xs);
+}
+
+.pagination-bar__controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 1rem;
+  margin-left: auto;
+}
+
+.pagination-bar__size {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: var(--text-sm);
+}
+
+.select--sm {
+  min-height: 30px;
+  padding: 0.2rem 1.85rem 0.2rem 0.55rem;
+  font-size: 0.8rem;
+  background-position: right 0.6rem center;
+}
+
+.pagination-bar__nav {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.pagination-bar__page {
+  min-width: 30px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pagination-bar__ellipsis {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  user-select: none;
+}
+
 /* Gantt Timeline */
 .gantt {
   border: 1px solid var(--border-subtle);

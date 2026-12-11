@@ -421,6 +421,17 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** @description Offset-based pagination metadata for a filtered collection. */
+        PageInfo: {
+            /** @description Total number of items matching the current filters (after RBAC scoping). */
+            total: number;
+            /** @description Effective page size applied to this response. */
+            limit: number;
+            /** @description Effective zero-based offset applied to this response. */
+            offset: number;
+            /** @description True when more matching items exist after this page (`offset + len(items) < total`). */
+            hasMore: boolean;
+        };
         ErrorResponse: {
             /** @description Machine-readable error code (e.g. `gitops_managed`, `connector_in_use`, `forbidden`, `not_found`). */
             code: string;
@@ -948,8 +959,32 @@ export interface components {
             /** @description Optional GitOps-ready YAML export representation of the ScheduleException manifest. */
             yaml?: string;
         };
+        PlanExceptionCount: {
+            namespace: string;
+            planName: string;
+            total: number;
+            activeCount: number;
+        };
+        /** @description Fleet-wide exception counts computed over all RBAC-authorized exceptions (pre-filter, pre-pagination). */
+        ExceptionSummary: {
+            total: number;
+            active: number;
+            pending: number;
+            expired: number;
+            detached: number;
+            expiringSoon: number;
+            stale: number;
+            highCountPlans: components["schemas"]["PlanExceptionCount"][];
+        };
+        /** @description Distinct filter facet values across all RBAC-authorized exceptions. */
+        ExceptionFacets: {
+            namespaces: string[];
+        };
         ExceptionListResponse: {
             items: components["schemas"]["ScheduleException"][];
+            summary: components["schemas"]["ExceptionSummary"];
+            pagination: components["schemas"]["PageInfo"];
+            facets: components["schemas"]["ExceptionFacets"];
         };
         CreateExceptionRequest: {
             metadata: components["schemas"]["CreateObjectMetadata"];
@@ -1030,9 +1065,22 @@ export interface components {
             error: number;
             pending: number;
         };
+        /** @enum {string} */
+        StatusBoardGroupBy: "none" | "namespace" | "team" | "env" | "phase";
+        /** @description Distinct filter facet values across all RBAC-authorized status board plans. */
+        StatusBoardFacets: {
+            namespaces: string[];
+            teams: string[];
+            envs: string[];
+            connectors: string[];
+            executors: string[];
+            phases: components["schemas"]["PlanPhase"][];
+        };
         StatusBoardResponse: {
             items: components["schemas"]["StatusBoardItem"][];
             summary: components["schemas"]["FleetSummary"];
+            pagination: components["schemas"]["PageInfo"];
+            facets: components["schemas"]["StatusBoardFacets"];
             /** Format: date-time */
             generatedAt: string;
         };
@@ -1157,8 +1205,21 @@ export interface components {
             /** @description Problems the webhook reports but admits, such as unknown fields. */
             warnings: string[];
         };
+        /** @description Fleet-wide connector readiness counts computed over all RBAC-authorized connectors (pre-filter, pre-pagination). */
+        ConnectorSummaryCounts: {
+            total: number;
+            ready: number;
+            notReady: number;
+        };
+        /** @description Distinct filter facet values across all RBAC-authorized connectors. */
+        ConnectorFacets: {
+            namespaces: string[];
+        };
         ConnectorListResponse: {
             items: components["schemas"]["ConnectorSummary"][];
+            summary: components["schemas"]["ConnectorSummaryCounts"];
+            pagination: components["schemas"]["PageInfo"];
+            facets: components["schemas"]["ConnectorFacets"];
         };
         /** @description A Secret referenced by name. The API never reads or returns its contents. */
         SecretReference: {
@@ -1387,7 +1448,12 @@ export interface components {
             };
         };
     };
-    parameters: never;
+    parameters: {
+        /** @description Maximum number of items to return in a single page. */
+        PageLimit: number;
+        /** @description Zero-based index of the first item to return. */
+        PageOffset: number;
+    };
     requestBodies: never;
     headers: never;
     pathItems: never;
@@ -1454,6 +1520,14 @@ export interface operations {
                 connector?: string;
                 /** @description Filter plans containing at least one target using the given executor type. */
                 executor?: string;
+                /** @description Case-insensitive substring filter across plan name, namespace, phase, cause, reason, timezone, team, env, ownership reference, targets, and active exceptions. */
+                search?: string;
+                /** @description Optional grouping order applied before pagination so grouped items stay contiguous across pages. */
+                groupBy?: components["schemas"]["StatusBoardGroupBy"];
+                /** @description Maximum number of items to return in a single page. */
+                limit?: components["parameters"]["PageLimit"];
+                /** @description Zero-based index of the first item to return. */
+                offset?: components["parameters"]["PageOffset"];
             };
             header?: never;
             path?: never;
@@ -1822,6 +1896,16 @@ export interface operations {
                 state?: components["schemas"]["ExceptionState"];
                 /** @description Filter exceptions by exception type. */
                 type?: components["schemas"]["ExceptionType"];
+                /** @description Case-insensitive substring filter across exception name, namespace, target plan, target namespace, type, state, status message, and ownership reference. */
+                search?: string;
+                /** @description When true, return only exceptions expiring within 24 hours. When false, return only exceptions not expiring soon. */
+                expiringSoon?: boolean;
+                /** @description When true, return only stale or expired exceptions. When false, return only non-stale exceptions. */
+                stale?: boolean;
+                /** @description Maximum number of items to return in a single page. */
+                limit?: components["parameters"]["PageLimit"];
+                /** @description Zero-based index of the first item to return. */
+                offset?: components["parameters"]["PageOffset"];
             };
             header?: never;
             path?: never;
@@ -1968,6 +2052,14 @@ export interface operations {
                 namespace?: string;
                 /** @description Filter connectors by kind (`CloudProvider` or `K8SCluster`). */
                 kind?: components["schemas"]["ConnectorKind"];
+                /** @description Filter connectors by readiness state (`true` for ready, `false` for not ready). */
+                ready?: boolean;
+                /** @description Case-insensitive substring filter across connector name, namespace, kind, type label, and probe message. */
+                search?: string;
+                /** @description Maximum number of items to return in a single page. */
+                limit?: components["parameters"]["PageLimit"];
+                /** @description Zero-based index of the first item to return. */
+                offset?: components["parameters"]["PageOffset"];
             };
             header?: never;
             path?: never;

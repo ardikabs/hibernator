@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -24,6 +25,18 @@ import (
 	"github.com/ardikabs/hibernator/internal/wellknown"
 )
 
+const highExceptionCountThreshold = 3
+
+func exceptionTimingFlags(exc *hibernatorv1alpha1.ScheduleException, now time.Time) (expiringSoon, stale bool) {
+	stale = exc.Status.State == hibernatorv1alpha1.ExceptionStateExpired ||
+		(!exc.Spec.ValidUntil.IsZero() && now.After(exc.Spec.ValidUntil.Time))
+	expiringSoon = !stale &&
+		(exc.Status.State == "" || exc.Status.State == hibernatorv1alpha1.ExceptionStateActive || exc.Status.State == hibernatorv1alpha1.ExceptionStatePending) &&
+		!exc.Spec.ValidUntil.IsZero() &&
+		exc.Spec.ValidUntil.Sub(now) <= 24*time.Hour
+	return expiringSoon, stale
+}
+
 // ListExceptions lists ScheduleExceptions visible to the authenticated user (F6).
 func (s *Server) ListExceptions(w http.ResponseWriter, r *http.Request, params v1.ListExceptionsParams) {
 	principal, ok := auth.PrincipalFromContext(r.Context())
@@ -32,13 +45,8 @@ func (s *Server) ListExceptions(w http.ResponseWriter, r *http.Request, params v
 		return
 	}
 
-	var listOpts []client.ListOption
-	if params.Namespace != nil && strings.TrimSpace(*params.Namespace) != "" {
-		listOpts = append(listOpts, client.InNamespace(strings.TrimSpace(*params.Namespace)))
-	}
-
 	var excList hibernatorv1alpha1.ScheduleExceptionList
-	if err := s.client.List(r.Context(), &excList, listOpts...); err != nil {
+	if err := s.client.List(r.Context(), &excList); err != nil {
 		writeError(w, http.StatusInternalServerError, "list_failed", err.Error(), nil)
 		return
 	}
@@ -47,30 +55,157 @@ func (s *Server) ListExceptions(w http.ResponseWriter, r *http.Request, params v
 		return e.Namespace + "/" + e.Name
 	})
 
-	sort.Slice(authorized, func(i, j int) bool {
-		if authorized[i].Namespace == authorized[j].Namespace {
-			return authorized[i].Name < authorized[j].Name
-		}
-		return authorized[i].Namespace < authorized[j].Namespace
-	})
-
 	now := s.clock.Now().UTC()
-	items := make([]v1.ScheduleException, 0, len(authorized))
+	nsFilter := ""
+	if params.Namespace != nil {
+		nsFilter = strings.TrimSpace(*params.Namespace)
+	}
+	searchNeedle := ""
+	if params.Search != nil {
+		searchNeedle = strings.ToLower(strings.TrimSpace(*params.Search))
+	}
+
+	summary := v1.ExceptionSummary{
+		HighCountPlans: make([]v1.PlanExceptionCount, 0),
+	}
+	nsSet := make(map[string]struct{})
+	byPlan := make(map[string]*v1.PlanExceptionCount)
+
+	filtered := make([]*hibernatorv1alpha1.ScheduleException, 0, len(authorized))
 	for i := range authorized {
 		exc := &authorized[i]
-		if params.Plan != nil && *params.Plan != "" && exc.Spec.PlanRef.Name != *params.Plan {
+		state := defaultExceptionState(exc.Status.State)
+		expiringSoon, stale := exceptionTimingFlags(exc, now)
+		targetNs := exc.Spec.PlanRef.Namespace
+		if targetNs == "" {
+			targetNs = exc.Namespace
+		}
+
+		// Pre-filter summary and facets cover all RBAC-authorized exceptions.
+		summary.Total++
+		switch state {
+		case hibernatorv1alpha1.ExceptionStateActive:
+			summary.Active++
+		case hibernatorv1alpha1.ExceptionStatePending:
+			summary.Pending++
+		case hibernatorv1alpha1.ExceptionStateExpired:
+			summary.Expired++
+		case hibernatorv1alpha1.ExceptionStateDetached:
+			summary.Detached++
+		}
+		if expiringSoon {
+			summary.ExpiringSoon++
+		}
+		if stale {
+			summary.Stale++
+		}
+		if exc.Namespace != "" {
+			nsSet[exc.Namespace] = struct{}{}
+		}
+
+		planKey := targetNs + "/" + exc.Spec.PlanRef.Name
+		entry, ok := byPlan[planKey]
+		if !ok {
+			entry = &v1.PlanExceptionCount{
+				Namespace: targetNs,
+				PlanName:  exc.Spec.PlanRef.Name,
+			}
+			byPlan[planKey] = entry
+		}
+		entry.Total++
+		if state == hibernatorv1alpha1.ExceptionStateActive {
+			entry.ActiveCount++
+		}
+
+		if !matchesExceptionFilter(exc, state, targetNs, expiringSoon, stale, nsFilter, params, searchNeedle) {
 			continue
 		}
-		if params.State != nil && string(defaultExceptionState(exc.Status.State)) != string(*params.State) {
-			continue
+		filtered = append(filtered, exc)
+	}
+
+	for _, entry := range byPlan {
+		if entry.Total >= highExceptionCountThreshold {
+			summary.HighCountPlans = append(summary.HighCountPlans, *entry)
 		}
-		if params.Type != nil && string(exc.Spec.Type) != string(*params.Type) {
-			continue
+	}
+	sort.Slice(summary.HighCountPlans, func(i, j int) bool {
+		a, b := summary.HighCountPlans[i], summary.HighCountPlans[j]
+		if a.Total != b.Total {
+			return a.Total > b.Total
 		}
+		if a.Namespace != b.Namespace {
+			return a.Namespace < b.Namespace
+		}
+		return a.PlanName < b.PlanName
+	})
+
+	sort.Slice(filtered, func(i, j int) bool {
+		if filtered[i].Namespace != filtered[j].Namespace {
+			return filtered[i].Namespace < filtered[j].Namespace
+		}
+		return filtered[i].Name < filtered[j].Name
+	})
+
+	start, end, pageInfo := resolvePageBounds(params.Limit, params.Offset, len(filtered))
+	page := filtered[start:end]
+
+	items := make([]v1.ScheduleException, 0, len(page))
+	for _, exc := range page {
 		items = append(items, toV1Exception(exc, now))
 	}
 
-	writeJSON(w, http.StatusOK, v1.ExceptionListResponse{Items: items})
+	writeJSON(w, http.StatusOK, v1.ExceptionListResponse{
+		Items:      items,
+		Summary:    summary,
+		Pagination: pageInfo,
+		Facets: v1.ExceptionFacets{
+			Namespaces: sortedKeys(nsSet),
+		},
+	})
+}
+
+func matchesExceptionFilter(
+	exc *hibernatorv1alpha1.ScheduleException,
+	state hibernatorv1alpha1.ExceptionState,
+	targetNs string,
+	expiringSoon bool,
+	stale bool,
+	nsFilter string,
+	params v1.ListExceptionsParams,
+	searchNeedle string,
+) bool {
+	if nsFilter != "" && exc.Namespace != nsFilter {
+		return false
+	}
+	if params.Plan != nil && *params.Plan != "" && exc.Spec.PlanRef.Name != *params.Plan {
+		return false
+	}
+	if params.State != nil && *params.State != "" && string(state) != string(*params.State) {
+		return false
+	}
+	if params.Type != nil && *params.Type != "" && string(exc.Spec.Type) != string(*params.Type) {
+		return false
+	}
+	if params.ExpiringSoon != nil && expiringSoon != *params.ExpiringSoon {
+		return false
+	}
+	if params.Stale != nil && stale != *params.Stale {
+		return false
+	}
+	if searchNeedle != "" {
+		own := ownership.Classify(exc)
+		if !containsFold(exc.Name, searchNeedle) &&
+			!containsFold(exc.Namespace, searchNeedle) &&
+			!containsFold(exc.Spec.PlanRef.Name, searchNeedle) &&
+			!containsFold(targetNs, searchNeedle) &&
+			!containsFold(string(exc.Spec.Type), searchNeedle) &&
+			!containsFold(string(state), searchNeedle) &&
+			!containsFold(exc.Status.Message, searchNeedle) &&
+			!containsFold(own.Reference, searchNeedle) {
+			return false
+		}
+	}
+	return true
 }
 
 // GetException returns ScheduleException details and D10 ownership info.

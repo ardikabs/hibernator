@@ -1,83 +1,149 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { Combobox } from "@/components/combobox";
 import { FilterBar, FilterField } from "@/components/filter-bar";
 import { useFleetEvents } from "@/components/fleet-events-context";
 import { OwnershipBadge } from "@/components/ownership-badge";
+import { PaginationBar } from "@/components/pagination-bar";
 import { StatusBadge } from "@/components/status-badge";
 import { TimezoneTimestamp } from "@/components/timezone-timestamp";
 import { createBrowserApiClient } from "@/lib/api/client";
 import { facetOptions } from "@/lib/forms/combobox";
 import {
   parseApiError,
+  type ConnectorFacets,
   type ConnectorKind,
   type ConnectorSummary,
-  type ParsedApiError,
+  type ConnectorSummaryCounts,
 } from "@/lib/api/types";
+import { useDebouncedValue } from "@/lib/hooks/latest-request";
+import {
+  useChunkedPagination,
+  useFilteredFleetRevision,
+  type ChunkFetcher,
+} from "@/lib/hooks/use-chunked-pagination";
 import {
   DEFAULT_CONNECTOR_FILTERS,
   connectorHref,
   connectorReadyBadge,
   connectorTypeLabel,
   connectorUsedByLabel,
-  extractConnectorNamespaces,
-  filterConnectors,
   hasActiveConnectorFilters,
   summarizeExecutorAccess,
   type ConnectorFilters,
   type ConnectorReadyFilter,
 } from "@/lib/views/connectors";
 
+interface ConnectorListMeta {
+  summary: ConnectorSummaryCounts;
+  facets: ConnectorFacets;
+}
+
+const EMPTY_CONNECTOR_FACETS: ConnectorFacets = {
+  namespaces: [],
+};
+
+const CONNECTOR_EVENT_PREFIXES = ["connector.", "plan."] as const;
+
 export default function ConnectorsPage() {
-  const { revision } = useFleetEvents();
-  const [items, setItems] = useState<ConnectorSummary[]>([]);
-  const [loaded, setLoaded] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState<ParsedApiError | null>(null);
+  const { revision, lastEvent } = useFleetEvents();
   const [filters, setFilters] = useState<ConnectorFilters>(DEFAULT_CONNECTOR_FILTERS);
+  const debouncedSearch = useDebouncedValue(filters.search.trim(), 300);
 
-  const loadConnectors = useCallback(async (isBackground = false) => {
-    if (isBackground) {
-      setRefreshing(true);
-    } else {
-      setLoading(true);
-    }
-    try {
-      const result = await createBrowserApiClient().GET("/api/v1/connectors");
-      if (result.error || !result.data) {
-        setError(parseApiError(result.error, result.response.status));
-        return;
+  // Connector probe results and plan changes both arrive on the fleet stream; either can
+  // change readiness or the "used by" counts.
+  const refreshRevision = useFilteredFleetRevision(revision, lastEvent, CONNECTOR_EVENT_PREFIXES);
+
+  const filterKey = useMemo(
+    () =>
+      JSON.stringify({
+        search: debouncedSearch,
+        namespace: filters.namespace,
+        kind: filters.kind,
+        ready: filters.ready,
+      }),
+    [debouncedSearch, filters.namespace, filters.kind, filters.ready],
+  );
+
+  const fetchChunk = useCallback<ChunkFetcher<ConnectorSummary, ConnectorListMeta>>(
+    async ({ limit, offset, signal }) => {
+      const query: {
+        namespace?: string;
+        kind?: ConnectorKind;
+        ready?: boolean;
+        search?: string;
+        limit: number;
+        offset: number;
+      } = { limit, offset };
+
+      if (filters.namespace) {
+        query.namespace = filters.namespace;
       }
-      setItems(result.data.items);
-      setLoaded(true);
-      setError(null);
-    } catch {
-      setError({
-        status: 0,
-        code: "network_error",
-        message: "Unable to load connectors. Check connectivity and retry.",
+      if (filters.kind) {
+        query.kind = filters.kind;
+      }
+      if (filters.ready === "ready") {
+        query.ready = true;
+      } else if (filters.ready === "notReady") {
+        query.ready = false;
+      }
+      if (debouncedSearch) {
+        query.search = debouncedSearch;
+      }
+
+      const result = await createBrowserApiClient().GET("/api/v1/connectors", {
+        params: { query },
+        signal,
       });
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  }, []);
+      if (result.error || !result.data) {
+        return {
+          ok: false,
+          error: parseApiError(result.error, result.response.status),
+        };
+      }
+      return {
+        ok: true,
+        items: result.data.items,
+        pagination: result.data.pagination,
+        meta: {
+          summary: result.data.summary,
+          facets: result.data.facets,
+        },
+      };
+    },
+    [debouncedSearch, filters.namespace, filters.kind, filters.ready],
+  );
 
-  // Connector probe results and plan changes both arrive on the fleet stream; any event can
-  // change readiness or the "used by" counts, so each one refreshes the list.
-  useEffect(() => {
-    void loadConnectors(loaded);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [revision, loadConnectors]);
+  const {
+    items,
+    meta,
+    pagination,
+    page,
+    pageSize,
+    loaded,
+    loading,
+    loadingChunk,
+    refreshing,
+    error,
+    setPage,
+    setPageSize,
+    refresh,
+  } = useChunkedPagination<ConnectorSummary, ConnectorListMeta>({
+    filterKey,
+    fetchChunk,
+    refreshRevision,
+    networkErrorMessage: "Unable to load connectors. Check connectivity and retry.",
+  });
 
-  const namespaces = useMemo(() => extractConnectorNamespaces(items), [items]);
-  const namespaceOptions = useMemo(() => facetOptions(namespaces, "All namespaces"), [namespaces]);
-  const filtered = useMemo(() => filterConnectors(items, filters), [items, filters]);
+  const summary = meta?.summary;
+  const facets = meta?.facets ?? EMPTY_CONNECTOR_FACETS;
+  const namespaceOptions = useMemo(
+    () => facetOptions(facets.namespaces, "All namespaces"),
+    [facets.namespaces],
+  );
   const hasFilters = hasActiveConnectorFilters(filters);
-  const readyCount = items.filter((c) => c.ready).length;
 
   function updateFilter<K extends keyof ConnectorFilters>(key: K, value: ConnectorFilters[K]) {
     setFilters((prev) => ({ ...prev, [key]: value }));
@@ -96,7 +162,7 @@ export default function ConnectorsPage() {
           <button
             type="button"
             className="btn"
-            onClick={() => void loadConnectors(true)}
+            onClick={refresh}
             disabled={loading || refreshing}
           >
             {refreshing ? "Refreshing..." : "Refresh"}
@@ -107,27 +173,27 @@ export default function ConnectorsPage() {
         </div>
       </div>
 
-      {loaded && items.length > 0 ? (
+      {loaded && summary && summary.total > 0 ? (
         <section className="summary-strip" aria-label="Connector summary">
           <div className="summary-metric">
             <div className="summary-metric__label">Total</div>
-            <div className="summary-metric__value">{items.length}</div>
+            <div className="summary-metric__value">{summary.total}</div>
           </div>
           <div className="summary-metric">
             <div className="summary-metric__label">Ready</div>
-            <div className="summary-metric__value">{readyCount}</div>
+            <div className="summary-metric__value">{summary.ready}</div>
           </div>
           <div className="summary-metric">
             <div className="summary-metric__label">Not ready</div>
-            <div className="summary-metric__value">{items.length - readyCount}</div>
+            <div className="summary-metric__value">{summary.notReady}</div>
           </div>
         </section>
       ) : null}
 
       <FilterBar
         label="Filter connectors"
-        resultCount={filtered.length}
-        totalCount={items.length}
+        resultCount={loaded ? pagination.total : undefined}
+        totalCount={loaded && summary ? summary.total : undefined}
         hasActiveFilters={hasFilters}
         onReset={() => setFilters(DEFAULT_CONNECTOR_FILTERS)}
       >
@@ -181,7 +247,7 @@ export default function ConnectorsPage() {
               <strong>{error.status === 403 ? "Access denied" : "Failed to load connectors"}</strong>
               <p style={{ margin: "0.25rem 0 0" }}>{error.message}</p>
             </div>
-            <button type="button" className="btn btn--sm" onClick={() => void loadConnectors(false)}>
+            <button type="button" className="btn btn--sm" onClick={refresh}>
               Retry
             </button>
           </div>
@@ -195,7 +261,7 @@ export default function ConnectorsPage() {
         </div>
       ) : null}
 
-      {!loading && !error && loaded && items.length === 0 ? (
+      {!loading && !error && loaded && (summary?.total ?? 0) === 0 ? (
         <div className="state-box">
           <p className="state-box__title">No connectors yet</p>
           <p className="state-box__message">
@@ -210,10 +276,12 @@ export default function ConnectorsPage() {
         </div>
       ) : null}
 
-      {!loading && items.length > 0 && filtered.length === 0 ? (
+      {!loading && !loadingChunk && !error && loaded && (summary?.total ?? 0) > 0 && pagination.total === 0 ? (
         <div className="state-box">
           <p className="state-box__title">No connectors match the current filters</p>
-          <p className="state-box__message">Clear your filters to see all {items.length} connectors.</p>
+          <p className="state-box__message">
+            Clear your filters to see all {summary?.total ?? 0} connectors.
+          </p>
           <div className="actions" style={{ justifyContent: "center" }}>
             <button type="button" className="btn" onClick={() => setFilters(DEFAULT_CONNECTOR_FILTERS)}>
               Clear filters
@@ -222,22 +290,23 @@ export default function ConnectorsPage() {
         </div>
       ) : null}
 
-      {filtered.length > 0 ? (
-        <div className="table-wrap">
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th>Connector</th>
-                <th>Kind &amp; type</th>
-                <th>Probe</th>
-                <th>Last probe</th>
-                <th>Executor access</th>
-                <th>Used by</th>
-                <th>Ownership</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filtered.map((c) => {
+      {items.length > 0 ? (
+        <div className="stack">
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Connector</th>
+                  <th>Kind &amp; type</th>
+                  <th>Probe</th>
+                  <th>Last probe</th>
+                  <th>Executor access</th>
+                  <th>Used by</th>
+                  <th>Ownership</th>
+                </tr>
+              </thead>
+              <tbody>
+                {items.map((c) => {
                 const badge = connectorReadyBadge(c);
                 const access = summarizeExecutorAccess(c.executorAccess);
                 const usedBy = c.usedByCount;
@@ -296,9 +365,20 @@ export default function ConnectorsPage() {
                     <td>{c.ownership ? <OwnershipBadge ownership={c.ownership} /> : null}</td>
                   </tr>
                 );
-              })}
-            </tbody>
-          </table>
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          <PaginationBar
+            page={page}
+            pageSize={pageSize}
+            total={pagination.total}
+            unfilteredTotal={summary?.total}
+            loading={loadingChunk}
+            onPageChange={setPage}
+            onPageSizeChange={setPageSize}
+          />
         </div>
       ) : null}
     </div>

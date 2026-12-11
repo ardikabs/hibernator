@@ -24,7 +24,7 @@ import {
   type K8sAccessChoice,
 } from "@/lib/forms/connector-form";
 import { DEFAULT_NAMESPACE } from "@/lib/forms/defaults";
-import { connectorHref } from "@/lib/views/connectors";
+import { connectorHref, fetchAllConnectors } from "@/lib/views/connectors";
 import { exportConnectorYaml } from "@/lib/yaml/export";
 import { formatGitOpsTool, OwnershipBadge } from "@/components/ownership-badge";
 import { Combobox, type ComboboxOption } from "@/components/combobox";
@@ -118,21 +118,23 @@ export function ConnectorForm({ mode, initialConnector, defaultNamespace, onSucc
   // CloudProviders the caller can see, offered as providerRef suggestions. A failure only
   // loses the suggestions; the field still takes any name.
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
     void (async () => {
       try {
-        const { data } = await createBrowserApiClient().GET("/api/v1/connectors", {
-          params: { query: { kind: "CloudProvider" } },
-        });
-        if (!cancelled && data) {
-          setCloudProviders(data.items);
+        const { items, error } = await fetchAllConnectors(
+          createBrowserApiClient(),
+          { kind: "CloudProvider" },
+          controller.signal,
+        );
+        if (!controller.signal.aborted && !error) {
+          setCloudProviders(items);
         }
       } catch {
         // Suggestions are optional.
       }
     })();
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, []);
 

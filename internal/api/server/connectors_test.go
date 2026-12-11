@@ -614,3 +614,104 @@ func TestCreateConnectorReportsExistingReferences(t *testing.T) {
 	require.Len(t, created.Usage.References, 1, "a plan that already names the new connector is reported")
 	assert.Equal(t, "nightly", created.Usage.References[0].Name)
 }
+
+func TestListConnectorsPaginationFiltersSummaryFacetsAndRBAC(t *testing.T) {
+	cp1 := testCloudProvider("team-a", "aws-alpha", nil)
+	cp1.Status.Ready = true
+	cp1.Status.Message = "STS verified"
+
+	cp2 := testCloudProvider("team-b", "aws-beta", nil)
+	cp2.Status.Ready = false
+	cp2.Status.Message = "IAM role denied"
+
+	kc1 := &hibernatorv1alpha1.K8SCluster{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "cluster-k8s"},
+		Spec: hibernatorv1alpha1.K8SClusterSpec{
+			K8S: &hibernatorv1alpha1.K8SAccessConfig{InCluster: true},
+		},
+		Status: hibernatorv1alpha1.K8SClusterStatus{
+			Ready:       true,
+			ClusterType: hibernatorv1alpha1.ClusterTypeK8S,
+			Message:     "api-server reachable",
+		},
+	}
+
+	var planListCalls int
+	funcs := interceptor.Funcs{
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if _, ok := list.(*hibernatorv1alpha1.HibernatePlanList); ok {
+				planListCalls++
+			}
+			return c.List(ctx, list, opts...)
+		},
+	}
+
+	env := newTestEnvWithInterceptor(t, funcs, cp1, cp2, kc1)
+	admin := mintToken("github:alice")
+	bob := mintToken("github:bob", "group:team-a")
+
+	t.Run("paginates and computes pre-filter summary and facets", func(t *testing.T) {
+		planListCalls = 0
+		rec := doReq(t, env.handler, http.MethodGet, "/api/v1/connectors?limit=2&offset=0", admin, nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		var page1 v1.ConnectorListResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &page1))
+		require.Len(t, page1.Items, 2)
+		assert.Equal(t, []string{"aws-alpha", "aws-beta"}, []string{page1.Items[0].Name, page1.Items[1].Name})
+		assert.Equal(t, v1.PageInfo{Total: 3, Limit: 2, Offset: 0, HasMore: true}, page1.Pagination)
+		assert.Equal(t, v1.ConnectorSummaryCounts{Total: 3, Ready: 2, NotReady: 1}, page1.Summary)
+		assert.Equal(t, []string{"team-a", "team-b"}, page1.Facets.Namespaces)
+		assert.Equal(t, 1, planListCalls, "non-empty page scans connector references")
+
+		rec2 := doReq(t, env.handler, http.MethodGet, "/api/v1/connectors?limit=2&offset=2", admin, nil)
+		require.Equal(t, http.StatusOK, rec2.Code)
+		var page2 v1.ConnectorListResponse
+		require.NoError(t, json.Unmarshal(rec2.Body.Bytes(), &page2))
+		require.Len(t, page2.Items, 1)
+		assert.Equal(t, "cluster-k8s", page2.Items[0].Name)
+		assert.Equal(t, v1.PageInfo{Total: 3, Limit: 2, Offset: 2, HasMore: false}, page2.Pagination)
+	})
+
+	t.Run("filters by ready and search including human type label while keeping summary fleet-wide", func(t *testing.T) {
+		rec := doReq(t, env.handler, http.MethodGet, "/api/v1/connectors?ready=false", admin, nil)
+		require.Equal(t, http.StatusOK, rec.Code)
+		var notReady v1.ConnectorListResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &notReady))
+		require.Len(t, notReady.Items, 1)
+		assert.Equal(t, "aws-beta", notReady.Items[0].Name)
+		assert.Equal(t, v1.ConnectorSummaryCounts{Total: 3, Ready: 2, NotReady: 1}, notReady.Summary)
+		assert.Equal(t, []string{"team-a", "team-b"}, notReady.Facets.Namespaces)
+		assert.Equal(t, 1, notReady.Pagination.Total)
+
+		// Search matches human label "Kubernetes" for ClusterTypeK8S ("k8s").
+		recK8s := doReq(t, env.handler, http.MethodGet, "/api/v1/connectors?search=Kubernetes", admin, nil)
+		require.Equal(t, http.StatusOK, recK8s.Code)
+		var k8sResp v1.ConnectorListResponse
+		require.NoError(t, json.Unmarshal(recK8s.Body.Bytes(), &k8sResp))
+		require.Len(t, k8sResp.Items, 1)
+		assert.Equal(t, "cluster-k8s", k8sResp.Items[0].Name)
+	})
+
+	t.Run("skips reference scan when sliced page is empty", func(t *testing.T) {
+		planListCalls = 0
+		rec := doReq(t, env.handler, http.MethodGet, "/api/v1/connectors?offset=100", admin, nil)
+		require.Equal(t, http.StatusOK, rec.Code)
+		var empty v1.ConnectorListResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &empty))
+		assert.Empty(t, empty.Items)
+		assert.Equal(t, 3, empty.Pagination.Total)
+		assert.False(t, empty.Pagination.HasMore)
+		assert.Equal(t, 0, planListCalls, "empty page must skip collectConnectorReferences")
+	})
+
+	t.Run("enforces Casbin tenant isolation", func(t *testing.T) {
+		rec := doReq(t, env.handler, http.MethodGet, "/api/v1/connectors", bob, nil)
+		require.Equal(t, http.StatusOK, rec.Code)
+		var resp v1.ConnectorListResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		assert.Equal(t, v1.ConnectorSummaryCounts{Total: 2, Ready: 2, NotReady: 0}, resp.Summary)
+		assert.Equal(t, []string{"team-a"}, resp.Facets.Namespaces)
+		assert.Equal(t, 2, resp.Pagination.Total)
+	})
+}
