@@ -253,6 +253,9 @@ apiServer:
   # apiServer.port -- Controller container port that hibernator-api binds to (named http-api).
   port: 8090
 
+  # apiServer.costDefaultRegion -- Default AWS region used for best-effort cost projections when a target's connector does not specify one.
+  costDefaultRegion: "us-east-1"
+
   # apiServer.service -- Kubernetes Service configuration for hibernator-api.
   service:
     # apiServer.service.type -- Kubernetes Service type for hibernator-api.

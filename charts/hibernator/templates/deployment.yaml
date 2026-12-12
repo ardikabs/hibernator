@@ -70,6 +70,9 @@ spec:
             - --api-auth-audience={{ .Values.apiServer.auth.audience }}
             - --api-trusted-sa-namespace={{ include "hibernator.apiServer.trustedSANamespace" . }}
             - --api-trusted-sa-name={{ include "hibernator.apiServer.trustedSAName" . }}
+            {{- if .Values.apiServer.costDefaultRegion }}
+            - --cost-default-region={{ .Values.apiServer.costDefaultRegion }}
+            {{- end }}
             {{- end }}
 
           ports:

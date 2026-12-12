@@ -26,6 +26,7 @@ import {
   useFilteredFleetRevision,
   type ChunkFetcher,
 } from "@/lib/hooks/use-chunked-pagination";
+import { formatHourlyUSD, formatMonthlyUSD } from "@/lib/views/cost";
 import {
   DEFAULT_STATUS_BOARD_FILTERS,
   getEnvLabel,
@@ -328,6 +329,24 @@ export default function StatusBoardPage() {
             <div className="summary-metric__label">Error</div>
             <div className="summary-metric__value">{summary.error}</div>
           </div>
+          {summary.costProjection ? (
+            <div
+              className="summary-metric"
+              title="Best-effort AWS On-Demand compute estimate based on captured restore snapshots and base schedules"
+            >
+              <div className="summary-metric__label">Est. monthly savings</div>
+              <div className="summary-metric__value tabular-nums">
+                {summary.costProjection.estimatedPlans > 0
+                  ? formatMonthlyUSD(summary.costProjection.projectedMonthlyUSD)
+                  : "—"}
+              </div>
+              <div className="field__hint" style={{ marginTop: "0.15rem" }}>
+                {summary.costProjection.estimatedPlans > 0
+                  ? `${summary.costProjection.estimatedPlans}/${summary.costProjection.totalPlans} plans estimable`
+                  : "Awaiting snapshots"}
+              </div>
+            </div>
+          ) : null}
         </section>
       ) : null}
 
@@ -590,6 +609,16 @@ function StatusBoardRow({ item, expanded, onToggle, onActionApplied }: StatusBoa
               <span className="muted mono" style={{ fontSize: "0.75rem" }}>
                 {item.timezone}
               </span>
+              {item.costSummary &&
+              item.costSummary.estimatedTargets > 0 &&
+              item.costSummary.hourlySavingsUSD > 0 ? (
+                <span
+                  className="tag tag--ok tabular-nums"
+                  title={`Best-effort AWS On-Demand compute estimate: ${formatHourlyUSD(item.costSummary.hourlySavingsUSD)}${item.costSummary.region ? ` (${item.costSummary.region})` : ""}`}
+                >
+                  {formatMonthlyUSD(item.costSummary.projectedMonthlyUSD)}
+                </span>
+              ) : null}
             </div>
           </div>
         </td>

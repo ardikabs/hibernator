@@ -126,6 +126,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/plans/{namespace}/{name}/cost-projection": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get best-effort cost savings projection for a HibernatePlan
+         * @description Computes a stateless, best-effort AWS On-Demand compute cost savings projection from
+         *     the plan's RestoreData and schedule. Works in both Active (using the last captured
+         *     restore snapshot) and Hibernated (live snapshot + current-cycle progress) phases.
+         *     Executors that do not expose billable compute parameters (e.g. karpenter,
+         *     workloadscaler, eks, noop) are reported as `unsupported`.
+         *     Authorized as Casbin resource `plans`, action `get`, object `<namespace>/<name>`.
+         */
+        get: operations["GetPlanCostProjection"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/plans/{namespace}/{name}/restore": {
         parameters: {
             query?: never;
@@ -1053,6 +1078,7 @@ export interface components {
             activeExceptions?: components["schemas"]["ActiveExceptionSummary"][];
             nextEvent?: components["schemas"]["NextScheduleEvent"];
             controls?: components["schemas"]["PlanControls"];
+            costSummary?: components["schemas"]["PlanCostSummary"];
         };
         FleetSummary: {
             total: number;
@@ -1064,6 +1090,99 @@ export interface components {
             suspended: number;
             error: number;
             pending: number;
+            costProjection?: components["schemas"]["FleetCostSummary"];
+        };
+        /** @enum {string} */
+        CostPriceSource: "exact-region" | "region-multiplier" | "default-region-fallback" | "unknown";
+        /** @enum {string} */
+        CostTargetStatus: "estimated" | "partial" | "no_data" | "unsupported";
+        /** @enum {string} */
+        CostDataFreshness: "live" | "last_captured" | "none";
+        CostUnitEstimate: {
+            resourceKey: string;
+            service: string;
+            sku: string;
+            quantity: number;
+            /** Format: double */
+            unitHourlyUSD: number;
+            /** Format: double */
+            totalHourlyUSD: number;
+            priceSource: components["schemas"]["CostPriceSource"];
+            matched: boolean;
+            attributes?: {
+                [key: string]: string;
+            };
+        };
+        TargetCostProjection: {
+            target: string;
+            executor: string;
+            status: components["schemas"]["CostTargetStatus"];
+            region?: string;
+            fallbackRegion?: string;
+            /** Format: double */
+            hourlySavingsUSD: number;
+            /** Format: double */
+            projectedWeeklyUSD: number;
+            /** Format: double */
+            projectedMonthlyUSD: number;
+            units?: components["schemas"]["CostUnitEstimate"][];
+            note?: string;
+        };
+        CostCycleProgress: {
+            /** Format: date-time */
+            hibernatedSince: string;
+            /** Format: date-time */
+            nextWakeUpAt?: string;
+            /** Format: double */
+            elapsedHours: number;
+            /** Format: double */
+            savedSoFarUSD: number;
+            /** Format: double */
+            projectedCycleHours?: number;
+            /** Format: double */
+            projectedCycleUSD?: number;
+        };
+        PlanCostProjection: {
+            currency: string;
+            rateCardVersion: string;
+            defaultRegion: string;
+            appliedRegionOverride?: string;
+            supportedRegions: string[];
+            /** Format: double */
+            hourlySavingsUSD: number;
+            /** Format: double */
+            projectedWeeklyUSD: number;
+            /** Format: double */
+            projectedMonthlyUSD: number;
+            /** Format: double */
+            scheduledOffHoursPerWeek: number;
+            currentCycle?: components["schemas"]["CostCycleProgress"];
+            estimatedTargets: number;
+            totalTargets: number;
+            dataFreshness: components["schemas"]["CostDataFreshness"];
+            /** Format: date-time */
+            capturedAt?: string;
+            targets: components["schemas"]["TargetCostProjection"][];
+        };
+        PlanCostSummary: {
+            /** Format: double */
+            hourlySavingsUSD: number;
+            /** Format: double */
+            projectedMonthlyUSD: number;
+            region?: string;
+            estimatedTargets: number;
+            totalTargets: number;
+            dataFreshness: components["schemas"]["CostDataFreshness"];
+        };
+        FleetCostSummary: {
+            currency: string;
+            /** Format: double */
+            hourlySavingsUSD: number;
+            /** Format: double */
+            projectedMonthlyUSD: number;
+            estimatedPlans: number;
+            totalPlans: number;
+            defaultRegion: string;
         };
         /** @enum {string} */
         StatusBoardGroupBy: "none" | "namespace" | "team" | "env" | "phase";
@@ -1753,6 +1872,36 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    GetPlanCostProjection: {
+        parameters: {
+            query?: {
+                /** @description Optional cloud region override for on-demand pricing projection (e.g. `ap-southeast-1`, `us-east-1`). Defaults to each target's CloudProvider region, then the server default (`us-east-1`). */
+                region?: string;
+            };
+            header?: never;
+            path: {
+                namespace: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Best-effort cost projection for the plan */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanCostProjection"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
             500: components["responses"]["InternalError"];
         };
     };

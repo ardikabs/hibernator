@@ -14,6 +14,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -43,10 +45,14 @@ type NodeGroup = executorparams.EKSNodeGroup
 
 // NodeGroupState holds state for a managed node group.
 type NodeGroupState struct {
-	DesiredSize int32 `json:"desired"`
-	MinSize     int32 `json:"min"`
-	MaxSize     int32 `json:"max"`
-	WasScaled   bool  `json:"wasScaled"` // true if scaled down by hibernator, false if already at 0
+	DesiredSize    int32          `json:"desired"`
+	MinSize        int32          `json:"min"`
+	MaxSize        int32          `json:"max"`
+	WasScaled      bool           `json:"wasScaled"`                // true if scaled down by hibernator, false if already at 0
+	InstanceTypes  []string       `json:"instanceTypes,omitempty"`  // from DescribeNodegroup
+	InstanceCounts map[string]int `json:"instanceCounts,omitempty"` // exact SKU -> node count when observed via K8s nodes
+	CapacityType   string         `json:"capacityType,omitempty"`   // "on-demand" | "spot"
+	OS             string         `json:"os,omitempty"`             // "linux" | "windows"
 }
 
 type operationOutcome string
@@ -136,7 +142,133 @@ func NewWithClients(eksFactory EKSClientFactory, stsFactory STSClientFactory, aw
 	}
 }
 
-var _ executor.ConnectorRequirer = (*Executor)(nil)
+var (
+	_ executor.ConnectorRequirer = (*Executor)(nil)
+	_ executor.CostFootprinter   = (*Executor)(nil)
+)
+
+// ExtractCostUnits translates saved EKS Managed Node Group restore data into
+// billable EC2 compute units for best-effort hibernation cost projection.
+// Node groups that were already at zero (WasScaled=false or DesiredSize<=0) or
+// excluded via Skipped do not contribute to projected savings.
+func (e *Executor) ExtractCostUnits(restore executor.RestoreData) []executor.CostUnit {
+	if len(restore.Data) == 0 {
+		return nil
+	}
+
+	keys := make([]string, 0, len(restore.Data))
+	for k := range restore.Data {
+		if _, skipped := restore.Skipped[k]; skipped {
+			continue
+		}
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	var units []executor.CostUnit
+	for _, key := range keys {
+		var state NodeGroupState
+		if err := json.Unmarshal(restore.Data[key], &state); err != nil {
+			continue
+		}
+		if !state.WasScaled || state.DesiredSize <= 0 {
+			continue
+		}
+
+		osName := normalizeOS(state.OS)
+		capType := normalizeCapacityType(state.CapacityType)
+
+		if len(state.InstanceCounts) > 0 {
+			skus := make([]string, 0, len(state.InstanceCounts))
+			for sku, count := range state.InstanceCounts {
+				if sku == "" || count <= 0 {
+					continue
+				}
+				skus = append(skus, sku)
+			}
+			if len(skus) > 0 {
+				sort.Strings(skus)
+				for _, sku := range skus {
+					units = append(units, executor.CostUnit{
+						ResourceKey: key,
+						Provider:    executor.CostProviderAWS,
+						Service:     executor.CostServiceEC2,
+						SKU:         sku,
+						Quantity:    state.InstanceCounts[sku],
+						Attributes: map[string]string{
+							"os":           osName,
+							"capacityType": capType,
+						},
+					})
+				}
+				continue
+			}
+		}
+
+		if len(state.InstanceTypes) > 0 && state.InstanceTypes[0] != "" {
+			units = append(units, executor.CostUnit{
+				ResourceKey: key,
+				Provider:    executor.CostProviderAWS,
+				Service:     executor.CostServiceEC2,
+				SKU:         state.InstanceTypes[0],
+				Quantity:    int(state.DesiredSize),
+				Attributes: map[string]string{
+					"os":           osName,
+					"capacityType": capType,
+				},
+			})
+		}
+	}
+
+	return units
+}
+
+func normalizeCapacityType(raw string) string {
+	if strings.EqualFold(raw, string(types.CapacityTypesSpot)) {
+		return "spot"
+	}
+	return "on-demand"
+}
+
+func normalizeOS(raw string) string {
+	if strings.EqualFold(raw, "windows") {
+		return "windows"
+	}
+	return "linux"
+}
+
+func deriveNodeGroupOS(amiType types.AMITypes) string {
+	if strings.HasPrefix(strings.ToUpper(string(amiType)), "WINDOWS_") {
+		return "windows"
+	}
+	return "linux"
+}
+
+func captureNodeInstanceCounts(ctx context.Context, log logr.Logger, client K8SClient, ngName string) map[string]int {
+	labelSelector := fmt.Sprintf("eks.amazonaws.com/nodegroup=%s", ngName)
+	nodes, err := client.ListNode(ctx, labelSelector)
+	if err != nil {
+		log.V(1).Info("failed to list nodes for cost footprint capture, falling back to nodegroup metadata",
+			"nodeGroup", ngName,
+			"error", err,
+		)
+		return nil
+	}
+	if nodes == nil {
+		return nil
+	}
+
+	counts := make(map[string]int)
+	for _, node := range nodes.Items {
+		if sku := node.Labels["node.kubernetes.io/instance-type"]; sku != "" {
+			counts[sku]++
+		}
+	}
+	if len(counts) == 0 {
+		return nil
+	}
+	return counts
+}
 
 // Requires declares the AWS permissions needed by each operation.
 // The optional node-deletion wait reaches the cluster with an EKS token derived
@@ -464,10 +596,22 @@ func (e *Executor) scaleNodeGroupToZero(ctx context.Context, log logr.Logger, ek
 	wasScaled := desiredSize > 0
 
 	state := NodeGroupState{
-		DesiredSize: desiredSize,
-		MinSize:     minSize,
-		MaxSize:     maxSize,
-		WasScaled:   wasScaled,
+		DesiredSize:  desiredSize,
+		MinSize:      minSize,
+		MaxSize:      maxSize,
+		WasScaled:    wasScaled,
+		CapacityType: normalizeCapacityType(string(desc.Nodegroup.CapacityType)),
+		OS:           deriveNodeGroupOS(desc.Nodegroup.AmiType),
+	}
+	if len(desc.Nodegroup.InstanceTypes) > 0 {
+		state.InstanceTypes = append([]string(nil), desc.Nodegroup.InstanceTypes...)
+	}
+
+	// Best-effort exact per-SKU node count when the node group may run multiple
+	// instance types or delegates instance selection to a Launch Template.
+	// Single-type managed node groups already have an exact SKU via InstanceTypes[0] * DesiredSize.
+	if wasScaled && k8sClient != nil && (len(state.InstanceTypes) > 1 || (len(state.InstanceTypes) == 0 && desc.Nodegroup.LaunchTemplate != nil)) {
+		state.InstanceCounts = captureNodeInstanceCounts(ctx, log, k8sClient, ngName)
 	}
 
 	// Scale to zero only if not already at zero

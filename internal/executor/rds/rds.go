@@ -10,6 +10,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -40,6 +42,8 @@ type DBInstanceState struct {
 	WasRunning   bool             `json:"wasRunning"` // true if running when hibernator saw it (restore on wakeup), false if already stopped
 	SnapshotId   string           `json:"snapshotId,omitempty"`
 	InstanceType string           `json:"instanceType,omitempty"`
+	Engine       string           `json:"engine,omitempty"`
+	MultiAZ      bool             `json:"multiAZ,omitempty"`
 	Outcome      operationOutcome `json:"-"` // Result of the operation (not persisted)
 }
 
@@ -51,10 +55,12 @@ func (s DBInstanceState) GetOutcome() operationOutcome { return s.Outcome }
 
 // DBClusterState holds state for a single DB cluster.
 type DBClusterState struct {
-	ClusterId  string           `json:"clusterId"`
-	WasRunning bool             `json:"wasRunning"` // true if running when hibernator saw it (restore on wakeup), false if already stopped
-	SnapshotId string           `json:"snapshotId,omitempty"`
-	Outcome    operationOutcome `json:"-"` // Result of the operation (not persisted)
+	ClusterId           string           `json:"clusterId"`
+	WasRunning          bool             `json:"wasRunning"` // true if running when hibernator saw it (restore on wakeup), false if already stopped
+	SnapshotId          string           `json:"snapshotId,omitempty"`
+	Engine              string           `json:"engine,omitempty"`
+	MemberInstanceTypes []string         `json:"memberInstanceTypes,omitempty"`
+	Outcome             operationOutcome `json:"-"` // Result of the operation (not persisted)
 }
 
 // WasResourceRunning returns whether the cluster was running
@@ -153,7 +159,95 @@ func NewWithClients(rdsFactory RDSClientFactory, stsFactory STSClientFactory, aw
 	}
 }
 
-var _ executor.ConnectorRequirer = (*Executor)(nil)
+var (
+	_ executor.ConnectorRequirer = (*Executor)(nil)
+	_ executor.CostFootprinter   = (*Executor)(nil)
+)
+
+// ExtractCostUnits extracts billable RDS compute units from saved restore data.
+// Supports both standalone DB instances ("instance:*") and Aurora DB clusters
+// ("cluster:*" with captured MemberInstanceTypes). Entries that were already
+// stopped (WasRunning=false) or excluded in Skipped do not contribute.
+func (e *Executor) ExtractCostUnits(restore executor.RestoreData) []executor.CostUnit {
+	if len(restore.Data) == 0 {
+		return nil
+	}
+
+	keys := make([]string, 0, len(restore.Data))
+	for k := range restore.Data {
+		if _, skipped := restore.Skipped[k]; skipped {
+			continue
+		}
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	var units []executor.CostUnit
+	for _, key := range keys {
+		raw := restore.Data[key]
+		switch {
+		case strings.HasPrefix(key, "cluster:"):
+			var st DBClusterState
+			if err := json.Unmarshal(raw, &st); err != nil {
+				continue
+			}
+			if !st.WasRunning || len(st.MemberInstanceTypes) == 0 {
+				continue
+			}
+			counts := make(map[string]int, len(st.MemberInstanceTypes))
+			for _, sku := range st.MemberInstanceTypes {
+				if sku == "" {
+					continue
+				}
+				counts[sku]++
+			}
+			skus := make([]string, 0, len(counts))
+			for sku := range counts {
+				skus = append(skus, sku)
+			}
+			sort.Strings(skus)
+			for _, sku := range skus {
+				attrs := map[string]string{}
+				if st.Engine != "" {
+					attrs["engine"] = strings.ToLower(st.Engine)
+				}
+				units = append(units, executor.CostUnit{
+					ResourceKey: key,
+					Provider:    executor.CostProviderAWS,
+					Service:     executor.CostServiceRDS,
+					SKU:         sku,
+					Quantity:    counts[sku],
+					Attributes:  attrs,
+				})
+			}
+
+		default:
+			// Matches "instance:<id>" and any legacy unprefixed instance keys.
+			var st DBInstanceState
+			if err := json.Unmarshal(raw, &st); err != nil {
+				continue
+			}
+			if !st.WasRunning || st.InstanceType == "" {
+				continue
+			}
+			attrs := map[string]string{
+				"multiAZ": strconv.FormatBool(st.MultiAZ),
+			}
+			if st.Engine != "" {
+				attrs["engine"] = strings.ToLower(st.Engine)
+			}
+			units = append(units, executor.CostUnit{
+				ResourceKey: key,
+				Provider:    executor.CostProviderAWS,
+				Service:     executor.CostServiceRDS,
+				SKU:         st.InstanceType,
+				Quantity:    1,
+				Attributes:  attrs,
+			})
+		}
+	}
+	return units
+}
 
 // Requires declares the AWS permissions needed by each operation.
 func (e *Executor) Requires() executor.AccessRequirement {

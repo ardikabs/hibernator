@@ -24,6 +24,7 @@ import (
 	"github.com/ardikabs/hibernator/internal/api/ownership"
 	"github.com/ardikabs/hibernator/internal/api/readiness"
 	v1 "github.com/ardikabs/hibernator/internal/api/v1"
+	"github.com/ardikabs/hibernator/internal/cost"
 	"github.com/ardikabs/hibernator/internal/restore"
 	"github.com/ardikabs/hibernator/internal/scheduler"
 	"github.com/ardikabs/hibernator/internal/wellknown"
@@ -35,6 +36,10 @@ type rawStatusBoardSnapshot struct {
 	Plans      []hibernatorv1alpha1.HibernatePlan     `json:"plans"`
 	Exceptions []hibernatorv1alpha1.ScheduleException `json:"exceptions"`
 	ConfigMaps map[string]corev1.ConfigMap            `json:"configMaps"`
+	// PlanCosts holds pre-computed, tenant-independent per-plan cost summaries
+	// keyed by "<namespace>/<name>". Casbin filtering and fleet aggregation still
+	// run per request over authorized plans only.
+	PlanCosts map[string]*cost.PlanSummary `json:"planCosts,omitempty"`
 }
 
 // GetStatusBoard returns the fleet-wide environment status board (F1).
@@ -67,6 +72,11 @@ func (s *Server) GetStatusBoard(w http.ResponseWriter, r *http.Request, params v
 	connSet := make(map[string]struct{})
 	execSet := make(map[string]struct{})
 	phaseSet := make(map[v1.PlanPhase]struct{})
+	fleetCost := cost.FleetSummary{
+		Currency:      "USD",
+		DefaultRegion: cost.DefaultBaselineRegion,
+	}
+	var fleetHourly, fleetMonthly float64
 
 	searchNeedle := ""
 	if params.Search != nil {
@@ -108,6 +118,13 @@ func (s *Server) GetStatusBoard(w http.ResponseWriter, r *http.Request, params v
 			if t.ConnectorRef.Name != "" {
 				connSet[t.ConnectorRef.Name] = struct{}{}
 			}
+		}
+
+		fleetCost.TotalPlans++
+		if pc := snap.PlanCosts[plan.Namespace+"/"+plan.Name]; pc != nil && pc.EstimatedTargets > 0 && pc.HourlySavingsUSD > 0 {
+			fleetCost.EstimatedPlans++
+			fleetHourly += pc.HourlySavingsUSD
+			fleetMonthly += pc.ProjectedMonthlyUSD
 		}
 
 		if !matchesStatusBoardPlanFilter(plan, phase, availableNow, team, env, params) {
@@ -159,7 +176,7 @@ func (s *Server) GetStatusBoard(w http.ResponseWriter, r *http.Request, params v
 			cmCopy := existing
 			cm = &cmCopy
 		}
-		items = append(items, s.buildStatusBoardItem(cand.plan, cand.planExcs, cm, now))
+		items = append(items, s.buildStatusBoardItem(cand.plan, cand.planExcs, cm, snap.PlanCosts[cand.plan.Namespace+"/"+cand.plan.Name], now))
 	}
 
 	phases := make([]v1.PlanPhase, 0, len(phaseSet))
@@ -169,6 +186,14 @@ func (s *Server) GetStatusBoard(w http.ResponseWriter, r *http.Request, params v
 	sort.Slice(phases, func(i, j int) bool {
 		return string(phases[i]) < string(phases[j])
 	})
+
+	if s.costProjector != nil {
+		fleetCost.Currency = s.costProjector.Currency()
+		fleetCost.DefaultRegion = s.costProjector.DefaultRegion()
+	}
+	fleetCost.HourlySavingsUSD = roundCostFloat(fleetHourly, 4)
+	fleetCost.ProjectedMonthlyUSD = roundCostFloat(fleetMonthly, 2)
+	summary.CostProjection = toV1FleetCostSummary(fleetCost)
 
 	writeJSON(w, http.StatusOK, v1.StatusBoardResponse{
 		GeneratedAt: now,
@@ -233,10 +258,58 @@ func (s *Server) loadStatusBoardSnapshot(ctx context.Context) (*rawStatusBoardSn
 		cmMap[cm.Namespace+"/"+cm.Name] = cm
 	}
 
+	var cps hibernatorv1alpha1.CloudProviderList
+	if err := s.client.List(ctx, &cps); err != nil {
+		return nil, fmt.Errorf("list CloudProviders: %w", err)
+	}
+	cpRegions := make(map[string]string, len(cps.Items))
+	for i := range cps.Items {
+		cp := &cps.Items[i]
+		if cp.Spec.AWS != nil && cp.Spec.AWS.Region != "" {
+			cpRegions[cp.Namespace+"/"+cp.Name] = cp.Spec.AWS.Region
+		}
+	}
+
+	var k8sClusters hibernatorv1alpha1.K8SClusterList
+	if err := s.client.List(ctx, &k8sClusters); err != nil {
+		return nil, fmt.Errorf("list K8SClusters: %w", err)
+	}
+	k8sRefs := make(map[string]cost.K8SClusterRegionRef, len(k8sClusters.Items))
+	for i := range k8sClusters.Items {
+		cluster := &k8sClusters.Items[i]
+		ref := cost.K8SClusterRegionFromCRD(cluster)
+		if ref.Region != "" || ref.ProviderRefName != "" {
+			k8sRefs[cluster.Namespace+"/"+cluster.Name] = ref
+		}
+	}
+
+	connectors := cost.ConnectorLookup{
+		CloudProviderRegions: cpRegions,
+		K8SClusters:          k8sRefs,
+	}
+
+	var planCosts map[string]*cost.PlanSummary
+	if s.costProjector != nil && len(plans.Items) > 0 {
+		planCosts = make(map[string]*cost.PlanSummary, len(plans.Items))
+		now := s.clock.Now().UTC()
+		for i := range plans.Items {
+			plan := &plans.Items[i]
+			var cm *corev1.ConfigMap
+			if existing, found := cmMap[plan.Namespace+"/"+restore.GetRestoreConfigMap(plan.Name)]; found {
+				cmCopy := existing
+				cm = &cmCopy
+			}
+			if summary := s.costProjector.ProjectPlanSummary(plan, cm, connectors, now); summary != nil {
+				planCosts[plan.Namespace+"/"+plan.Name] = summary
+			}
+		}
+	}
+
 	snap := &rawStatusBoardSnapshot{
 		Plans:      plans.Items,
 		Exceptions: exceptions.Items,
 		ConfigMaps: cmMap,
+		PlanCosts:  planCosts,
 	}
 
 	if epochErr == nil {
@@ -256,6 +329,7 @@ func (s *Server) buildStatusBoardItem(
 	plan *hibernatorv1alpha1.HibernatePlan,
 	exceptions []hibernatorv1alpha1.ScheduleException,
 	cm *corev1.ConfigMap,
+	planCost *cost.PlanSummary,
 	now time.Time,
 ) v1.StatusBoardItem {
 	phase := v1.PlanPhase(plan.Status.Phase)
@@ -335,6 +409,8 @@ func (s *Server) buildStatusBoardItem(
 		trigger = &tr
 	}
 
+	costSummary := toV1PlanCostSummary(planCost)
+
 	return v1.StatusBoardItem{
 		Namespace:          plan.Namespace,
 		Name:               plan.Name,
@@ -349,6 +425,7 @@ func (s *Server) buildStatusBoardItem(
 		CurrentCycleID:     optString(plan.Status.CurrentCycleID),
 		ErrorMessage:       optString(plan.Status.ErrorMessage),
 		LastTransitionTime: toTimePtr(plan.Status.LastTransitionTime),
+		CostSummary:        costSummary,
 		Labels:             maps.Clone(plan.Labels),
 		Ownership:          toV1Ownership(own),
 		Controls:           &controls,

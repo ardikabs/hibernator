@@ -1,0 +1,390 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { createBrowserApiClient } from "@/lib/api/client";
+import {
+  parseApiError,
+  type ParsedApiError,
+  type PlanCostProjection,
+} from "@/lib/api/types";
+import { useLatestRequest } from "@/lib/hooks/latest-request";
+import {
+  describeFreshness,
+  describePriceSource,
+  describeTargetCostStatus,
+  formatHourlyUSD,
+  formatHours,
+  formatMonthlyUSD,
+  formatUnitAttributes,
+  formatUSD,
+} from "@/lib/views/cost";
+import { TimezoneTimestamp } from "./timezone-timestamp";
+
+export interface CostProjectionViewProps {
+  planTimezone: string;
+  loading: boolean;
+  refreshing?: boolean;
+  data: PlanCostProjection | null;
+  error: ParsedApiError | null;
+  selectedRegion: string;
+  onRegionChange: (region: string) => void;
+  onRetry?: () => void;
+}
+
+/** Pure presentational view for plan cost projections; CostProjectionPanel handles fetching. */
+export function CostProjectionView({
+  planTimezone,
+  loading,
+  refreshing = false,
+  data,
+  error,
+  selectedRegion,
+  onRegionChange,
+  onRetry,
+}: CostProjectionViewProps) {
+  const regions = data?.supportedRegions ?? [];
+
+  return (
+    <section className="panel" aria-labelledby="cost-projection-heading">
+      <div className="panel__header">
+        <div>
+          <div className="row" style={{ gap: "0.5rem" }}>
+            <h2 id="cost-projection-heading" className="section-title" style={{ margin: 0 }}>
+              Estimated Savings Opportunity
+            </h2>
+            {data ? (
+              <span className={data.dataFreshness === "live" ? "tag tag--ok" : "tag"}>
+                {describeFreshness(data.dataFreshness)}
+              </span>
+            ) : null}
+          </div>
+          <p className="field__hint" style={{ margin: "0.2rem 0 0" }}>
+            {data
+              ? `${data.estimatedTargets} of ${data.totalTargets} target${data.totalTargets === 1 ? "" : "s"} estimable · AWS On-Demand compute (best-effort)`
+              : "Best-effort AWS On-Demand compute projection derived from captured restore data."}
+          </p>
+        </div>
+
+        <div className="row" style={{ gap: "0.5rem" }}>
+          {regions.length > 0 ? (
+            <label className="row" style={{ gap: "0.4rem", fontSize: "0.8rem" }}>
+              <span className="muted">Pricing region</span>
+              <select
+                aria-label="Pricing region"
+                className="select"
+                value={selectedRegion}
+                disabled={loading || refreshing}
+                onChange={(event) => onRegionChange(event.target.value)}
+              >
+                <option value="">
+                  Connector default ({data?.defaultRegion ?? "us-east-1"} fallback)
+                </option>
+                {regions.map((region) => (
+                  <option key={region} value={region}>
+                    {region}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : null}
+        </div>
+      </div>
+
+      {error ? (
+        <div className="banner banner--error" role="alert">
+          <div className="row" style={{ justifyContent: "space-between" }}>
+            <div>
+              <strong>Unable to calculate cost projection</strong>
+              <p style={{ margin: "0.25rem 0 0" }}>{error.message}</p>
+            </div>
+            {onRetry ? (
+              <button type="button" className="btn btn--sm" onClick={onRetry}>
+                Retry
+              </button>
+            ) : null}
+          </div>
+        </div>
+      ) : loading && !data ? (
+        <p className="muted" style={{ margin: 0 }}>
+          Calculating cost projection...
+        </p>
+      ) : data ? (
+        <div className="stack" style={{ gap: "1rem" }}>
+          <div className="summary-strip" aria-label="Cost projection metrics">
+            <div className="summary-metric">
+              <div className="summary-metric__label">Est. hourly savings</div>
+              <div className="summary-metric__value tabular-nums">
+                {data.estimatedTargets > 0 ? formatHourlyUSD(data.hourlySavingsUSD) : "—"}
+              </div>
+              <div className="field__hint" style={{ marginTop: "0.2rem" }}>
+                While hibernated
+              </div>
+            </div>
+
+            <div className="summary-metric">
+              <div className="summary-metric__label">Projected / week</div>
+              <div className="summary-metric__value tabular-nums">
+                {data.estimatedTargets > 0 ? `~${formatUSD(data.projectedWeeklyUSD)}` : "—"}
+              </div>
+              <div className="field__hint" style={{ marginTop: "0.2rem" }}>
+                {formatHours(data.scheduledOffHoursPerWeek)}/wk scheduled off-hours
+              </div>
+            </div>
+
+            <div className="summary-metric">
+              <div className="summary-metric__label">Projected / month</div>
+              <div className="summary-metric__value tabular-nums">
+                {data.estimatedTargets > 0 ? formatMonthlyUSD(data.projectedMonthlyUSD) : "—"}
+              </div>
+              <div className="field__hint" style={{ marginTop: "0.2rem" }}>
+                30-day schedule estimate
+              </div>
+            </div>
+
+            {data.currentCycle ? (
+              <>
+                <div className="summary-metric">
+                  <div className="summary-metric__label">Saved this cycle</div>
+                  <div className="summary-metric__value tabular-nums">
+                    ~{formatUSD(data.currentCycle.savedSoFarUSD)}
+                  </div>
+                  <div className="field__hint" style={{ marginTop: "0.2rem" }}>
+                    {formatHours(data.currentCycle.elapsedHours)} elapsed
+                  </div>
+                </div>
+
+                {typeof data.currentCycle.projectedCycleUSD === "number" ? (
+                  <div className="summary-metric">
+                    <div className="summary-metric__label">Projected until wakeup</div>
+                    <div className="summary-metric__value tabular-nums">
+                      ~{formatUSD(data.currentCycle.projectedCycleUSD)}
+                    </div>
+                    <div className="field__hint" style={{ marginTop: "0.2rem" }}>
+                      {typeof data.currentCycle.projectedCycleHours === "number"
+                        ? `${formatHours(data.currentCycle.projectedCycleHours)} full cycle`
+                        : "Current hibernation window"}
+                    </div>
+                  </div>
+                ) : null}
+              </>
+            ) : null}
+          </div>
+
+          {data.targets.length > 0 ? (
+            <div className="table-wrap">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Target</th>
+                    <th>Executor</th>
+                    <th>Coverage</th>
+                    <th>Region</th>
+                    <th>Captured SKUs</th>
+                    <th>Hourly</th>
+                    <th>Monthly Est.</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.targets.map((target) => {
+                    const badge = describeTargetCostStatus(target.status);
+                    const units = target.units ?? [];
+                    return (
+                      <tr key={target.target}>
+                        <td className="mono">{target.target}</td>
+                        <td>
+                          <span className="tag">{target.executor}</span>
+                        </td>
+                        <td>
+                          <span className={badge.tagClass}>{badge.label}</span>
+                        </td>
+                        <td className="mono">
+                          {target.region ? (
+                            <div className="stack" style={{ gap: "0.15rem" }}>
+                              <span>{target.region}</span>
+                              {target.fallbackRegion ? (
+                                <span className="muted" style={{ fontSize: "0.72rem" }}>
+                                  fallback: {target.fallbackRegion}
+                                </span>
+                              ) : null}
+                            </div>
+                          ) : (
+                            <span className="muted">—</span>
+                          )}
+                        </td>
+                        <td>
+                          {units.length > 0 ? (
+                            <div className="stack" style={{ gap: "0.25rem" }}>
+                              {units.map((unit, idx) => {
+                                const attrLabel = formatUnitAttributes(unit.attributes);
+                                return (
+                                  <div
+                                    key={`${unit.resourceKey}-${unit.sku}-${idx}`}
+                                    className="row"
+                                    style={{ gap: "0.35rem", flexWrap: "wrap" }}
+                                  >
+                                    <span className="mono" style={{ fontSize: "0.8rem" }}>
+                                      {unit.sku}
+                                      {unit.quantity > 1 ? ` × ${unit.quantity}` : ""}
+                                    </span>
+                                    {attrLabel ? (
+                                      <span className="muted" style={{ fontSize: "0.75rem" }}>
+                                        ({attrLabel})
+                                      </span>
+                                    ) : null}
+                                    <span
+                                      className={unit.matched ? "tag" : "tag tag--warn"}
+                                      style={{ fontSize: "0.7rem" }}
+                                    >
+                                      {describePriceSource(unit.priceSource, target.fallbackRegion)}
+                                    </span>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          ) : (
+                            <span className="muted" style={{ fontSize: "0.8rem" }}>
+                              {target.note || "No billable units"}
+                            </span>
+                          )}
+                        </td>
+                        <td className="tabular-nums">
+                          {target.hourlySavingsUSD > 0 ? (
+                            formatHourlyUSD(target.hourlySavingsUSD)
+                          ) : (
+                            <span className="muted">—</span>
+                          )}
+                        </td>
+                        <td className="tabular-nums">
+                          {target.projectedMonthlyUSD > 0 ? (
+                            formatMonthlyUSD(target.projectedMonthlyUSD)
+                          ) : (
+                            <span className="muted">—</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          ) : null}
+
+          <div
+            className="row"
+            style={{
+              justifyContent: "space-between",
+              flexWrap: "wrap",
+              gap: "0.5rem",
+              fontSize: "0.78rem",
+            }}
+          >
+            <span className="muted">
+              Rough estimate using AWS On-Demand compute list prices (rate card {data.rateCardVersion}
+              , default {data.defaultRegion}). Excludes storage, snapshots, and RI/Savings Plan
+              discounts.
+            </span>
+            {data.capturedAt ? (
+              <span className="row muted" style={{ gap: "0.35rem" }}>
+                <span>Snapshot captured</span>
+                <TimezoneTimestamp iso={data.capturedAt} planTimezone={planTimezone} inline />
+              </span>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+export interface CostProjectionPanelProps {
+  namespace: string;
+  name: string;
+  planTimezone: string;
+  refreshKey?: number;
+}
+
+export function CostProjectionPanel({
+  namespace,
+  name,
+  planTimezone,
+  refreshKey = 0,
+}: CostProjectionPanelProps) {
+  const [selectedRegion, setSelectedRegion] = useState<string>("");
+  const [data, setData] = useState<PlanCostProjection | null>(null);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [refreshing, setRefreshing] = useState<boolean>(false);
+  const [error, setError] = useState<ParsedApiError | null>(null);
+
+  const beginRequest = useLatestRequest();
+  const dataRef = useRef<PlanCostProjection | null>(null);
+  useEffect(() => {
+    dataRef.current = data;
+  }, [data]);
+
+  const loadProjection = useCallback(
+    async (region: string, background: boolean) => {
+      const signal = beginRequest();
+      if (background && dataRef.current) {
+        setRefreshing(true);
+      } else {
+        setLoading(true);
+        setError(null);
+      }
+
+      try {
+        const client = createBrowserApiClient();
+        const { data: body, error: apiErr, response } = await client.GET(
+          "/api/v1/plans/{namespace}/{name}/cost-projection",
+          {
+            params: {
+              path: { namespace, name },
+              query: region ? { region } : undefined,
+            },
+            signal,
+          },
+        );
+        if (signal.aborted) {
+          return;
+        }
+        if (apiErr || !body) {
+          setError(parseApiError(apiErr, response.status));
+          return;
+        }
+        setData(body);
+        setError(null);
+      } catch {
+        if (signal.aborted) {
+          return;
+        }
+        setError({
+          status: 500,
+          code: "network_error",
+          message: "Unable to load cost projection from the API server.",
+        });
+      } finally {
+        if (!signal.aborted) {
+          setLoading(false);
+          setRefreshing(false);
+        }
+      }
+    },
+    [beginRequest, name, namespace],
+  );
+
+  useEffect(() => {
+    void loadProjection(selectedRegion, refreshKey > 0);
+  }, [loadProjection, refreshKey, selectedRegion]);
+
+  return (
+    <CostProjectionView
+      planTimezone={planTimezone}
+      loading={loading}
+      refreshing={refreshing}
+      data={data}
+      error={error}
+      selectedRegion={selectedRegion}
+      onRegionChange={setSelectedRegion}
+      onRetry={() => void loadProjection(selectedRegion, false)}
+    />
+  );
+}

@@ -98,6 +98,8 @@ func TestClassifyPlanRestoreRoutes(t *testing.T) {
 		{"GET", "/api/v1/plans/team-a/app/restore/export", routeDecision{mode: routeModeScoped, resource: ResourceRestore, action: ActionGet, object: "team-a/app"}},
 		{"POST", "/api/v1/plans/team-a/app/restore/export", routeDecision{mode: routeModeDeny}},
 		{"GET", "/api/v1/plans/team-a/app/restore/other", routeDecision{mode: routeModeDeny}},
+		{"GET", "/api/v1/plans/team-a/app/cost-projection", routeDecision{mode: routeModeScoped, resource: ResourcePlans, action: ActionGet, object: "team-a/app"}},
+		{"POST", "/api/v1/plans/team-a/app/cost-projection", routeDecision{mode: routeModeDeny}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.method+" "+tc.path, func(t *testing.T) {

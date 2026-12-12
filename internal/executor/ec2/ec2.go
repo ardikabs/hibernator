@@ -11,6 +11,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
+	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
@@ -37,8 +39,10 @@ type Selector = executorparams.EC2Selector
 
 // InstanceState holds state for a single instance.
 type InstanceState struct {
-	InstanceID string `json:"instanceId"`
-	WasRunning bool   `json:"wasRunning"`
+	InstanceID   string `json:"instanceId"`
+	WasRunning   bool   `json:"wasRunning"`
+	InstanceType string `json:"instanceType,omitempty"`
+	Platform     string `json:"platform,omitempty"`
 }
 
 // Executor implements the EC2 hibernation logic.
@@ -71,7 +75,54 @@ func NewWithClients(ec2Factory EC2ClientFactory, awsConfigLoader AWSConfigLoader
 	}
 }
 
-var _ executor.ConnectorRequirer = (*Executor)(nil)
+var (
+	_ executor.ConnectorRequirer = (*Executor)(nil)
+	_ executor.CostFootprinter   = (*Executor)(nil)
+)
+
+// ExtractCostUnits extracts billable EC2 compute units from saved restore data.
+// Only instances that were running at capture time (WasRunning=true) and not
+// excluded in Skipped contribute to projected hibernation savings.
+func (e *Executor) ExtractCostUnits(restore executor.RestoreData) []executor.CostUnit {
+	if len(restore.Data) == 0 {
+		return nil
+	}
+
+	keys := make([]string, 0, len(restore.Data))
+	for k := range restore.Data {
+		if _, skipped := restore.Skipped[k]; skipped {
+			continue
+		}
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	units := make([]executor.CostUnit, 0, len(keys))
+	for _, key := range keys {
+		var st InstanceState
+		if err := json.Unmarshal(restore.Data[key], &st); err != nil {
+			continue
+		}
+		if !st.WasRunning || st.InstanceType == "" {
+			continue
+		}
+
+		osAttr := "linux"
+		if strings.EqualFold(st.Platform, "windows") {
+			osAttr = "windows"
+		}
+
+		units = append(units, executor.CostUnit{
+			ResourceKey: key,
+			Provider:    executor.CostProviderAWS,
+			Service:     executor.CostServiceEC2,
+			SKU:         st.InstanceType,
+			Quantity:    1,
+			Attributes:  map[string]string{"os": osAttr},
+		})
+	}
+	return units
+}
 
 // Requires declares the AWS permissions needed by each operation.
 func (e *Executor) Requires() executor.AccessRequirement {
@@ -180,8 +231,10 @@ func (e *Executor) Shutdown(ctx context.Context, log logr.Logger, spec executor.
 		// Store state with instanceID as key
 		// WasRunning reflects the actual state at time of capture
 		state := InstanceState{
-			InstanceID: instanceID,
-			WasRunning: wasRunning,
+			InstanceID:   instanceID,
+			WasRunning:   wasRunning,
+			InstanceType: string(inst.InstanceType),
+			Platform:     string(inst.Platform),
 		}
 
 		log.Info("instance state captured",

@@ -84,6 +84,75 @@ func (e ConnectorReferenceKind) Valid() bool {
 	}
 }
 
+// Defines values for CostDataFreshness.
+const (
+	CostDataFreshnessLastCaptured CostDataFreshness = "last_captured"
+	CostDataFreshnessLive         CostDataFreshness = "live"
+	CostDataFreshnessNone         CostDataFreshness = "none"
+)
+
+// Valid indicates whether the value is a known member of the CostDataFreshness enum.
+func (e CostDataFreshness) Valid() bool {
+	switch e {
+	case CostDataFreshnessLastCaptured:
+		return true
+	case CostDataFreshnessLive:
+		return true
+	case CostDataFreshnessNone:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for CostPriceSource.
+const (
+	CostPriceSourceDefaultRegionFallback CostPriceSource = "default-region-fallback"
+	CostPriceSourceExactRegion           CostPriceSource = "exact-region"
+	CostPriceSourceRegionMultiplier      CostPriceSource = "region-multiplier"
+	CostPriceSourceUnknown               CostPriceSource = "unknown"
+)
+
+// Valid indicates whether the value is a known member of the CostPriceSource enum.
+func (e CostPriceSource) Valid() bool {
+	switch e {
+	case CostPriceSourceDefaultRegionFallback:
+		return true
+	case CostPriceSourceExactRegion:
+		return true
+	case CostPriceSourceRegionMultiplier:
+		return true
+	case CostPriceSourceUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for CostTargetStatus.
+const (
+	CostTargetStatusEstimated   CostTargetStatus = "estimated"
+	CostTargetStatusNoData      CostTargetStatus = "no_data"
+	CostTargetStatusPartial     CostTargetStatus = "partial"
+	CostTargetStatusUnsupported CostTargetStatus = "unsupported"
+)
+
+// Valid indicates whether the value is a known member of the CostTargetStatus enum.
+func (e CostTargetStatus) Valid() bool {
+	switch e {
+	case CostTargetStatusEstimated:
+		return true
+	case CostTargetStatusNoData:
+		return true
+	case CostTargetStatusPartial:
+		return true
+	case CostTargetStatusUnsupported:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for DayOfWeek.
 const (
 	DayOfWeekFRI DayOfWeek = "FRI"
@@ -883,6 +952,38 @@ type ConnectorUsage struct {
 	References  []ConnectorReference `json:"references"`
 }
 
+// CostCycleProgress defines model for CostCycleProgress.
+type CostCycleProgress struct {
+	ElapsedHours        float64    `json:"elapsedHours"`
+	HibernatedSince     time.Time  `json:"hibernatedSince"`
+	NextWakeUpAt        *time.Time `json:"nextWakeUpAt,omitempty"`
+	ProjectedCycleHours *float64   `json:"projectedCycleHours,omitempty"`
+	ProjectedCycleUSD   *float64   `json:"projectedCycleUSD,omitempty"`
+	SavedSoFarUSD       float64    `json:"savedSoFarUSD"`
+}
+
+// CostDataFreshness defines model for CostDataFreshness.
+type CostDataFreshness string
+
+// CostPriceSource defines model for CostPriceSource.
+type CostPriceSource string
+
+// CostTargetStatus defines model for CostTargetStatus.
+type CostTargetStatus string
+
+// CostUnitEstimate defines model for CostUnitEstimate.
+type CostUnitEstimate struct {
+	Attributes     map[string]string `json:"attributes,omitempty"`
+	Matched        bool              `json:"matched"`
+	PriceSource    CostPriceSource   `json:"priceSource"`
+	Quantity       int               `json:"quantity"`
+	ResourceKey    string            `json:"resourceKey"`
+	Service        string            `json:"service"`
+	Sku            string            `json:"sku"`
+	TotalHourlyUSD float64           `json:"totalHourlyUSD"`
+	UnitHourlyUSD  float64           `json:"unitHourlyUSD"`
+}
+
 // CreateConnectorRequest defines model for CreateConnectorRequest.
 type CreateConnectorRequest struct {
 	Kind ConnectorKind `json:"kind"`
@@ -1158,6 +1259,16 @@ type ExecutorValidationResult struct {
 // ExecutorVerification defines model for ExecutorVerification.
 type ExecutorVerification string
 
+// FleetCostSummary defines model for FleetCostSummary.
+type FleetCostSummary struct {
+	Currency            string  `json:"currency"`
+	DefaultRegion       string  `json:"defaultRegion"`
+	EstimatedPlans      int     `json:"estimatedPlans"`
+	HourlySavingsUSD    float64 `json:"hourlySavingsUSD"`
+	ProjectedMonthlyUSD float64 `json:"projectedMonthlyUSD"`
+	TotalPlans          int     `json:"totalPlans"`
+}
+
 // FleetStreamEvent defines model for FleetStreamEvent.
 type FleetStreamEvent struct {
 	Name         *string                  `json:"name,omitempty"`
@@ -1179,15 +1290,16 @@ type FleetStreamResourceKind string
 
 // FleetSummary defines model for FleetSummary.
 type FleetSummary struct {
-	Active       int `json:"active"`
-	AvailableNow int `json:"availableNow"`
-	Error        int `json:"error"`
-	Hibernated   int `json:"hibernated"`
-	Hibernating  int `json:"hibernating"`
-	Pending      int `json:"pending"`
-	Suspended    int `json:"suspended"`
-	Total        int `json:"total"`
-	WakingUp     int `json:"wakingUp"`
+	Active         int               `json:"active"`
+	AvailableNow   int               `json:"availableNow"`
+	CostProjection *FleetCostSummary `json:"costProjection,omitempty"`
+	Error          int               `json:"error"`
+	Hibernated     int               `json:"hibernated"`
+	Hibernating    int               `json:"hibernating"`
+	Pending        int               `json:"pending"`
+	Suspended      int               `json:"suspended"`
+	Total          int               `json:"total"`
+	WakingUp       int               `json:"wakingUp"`
 }
 
 // GKEConfig defines model for GKEConfig.
@@ -1401,6 +1513,35 @@ type PlanControls struct {
 
 // PlanControlsPendingAction A one-shot action requested but not yet picked up by the controller.
 type PlanControlsPendingAction string
+
+// PlanCostProjection defines model for PlanCostProjection.
+type PlanCostProjection struct {
+	AppliedRegionOverride    *string                `json:"appliedRegionOverride,omitempty"`
+	CapturedAt               *time.Time             `json:"capturedAt,omitempty"`
+	Currency                 string                 `json:"currency"`
+	CurrentCycle             *CostCycleProgress     `json:"currentCycle,omitempty"`
+	DataFreshness            CostDataFreshness      `json:"dataFreshness"`
+	DefaultRegion            string                 `json:"defaultRegion"`
+	EstimatedTargets         int                    `json:"estimatedTargets"`
+	HourlySavingsUSD         float64                `json:"hourlySavingsUSD"`
+	ProjectedMonthlyUSD      float64                `json:"projectedMonthlyUSD"`
+	ProjectedWeeklyUSD       float64                `json:"projectedWeeklyUSD"`
+	RateCardVersion          string                 `json:"rateCardVersion"`
+	ScheduledOffHoursPerWeek float64                `json:"scheduledOffHoursPerWeek"`
+	SupportedRegions         []string               `json:"supportedRegions"`
+	Targets                  []TargetCostProjection `json:"targets"`
+	TotalTargets             int                    `json:"totalTargets"`
+}
+
+// PlanCostSummary defines model for PlanCostSummary.
+type PlanCostSummary struct {
+	DataFreshness       CostDataFreshness `json:"dataFreshness"`
+	EstimatedTargets    int               `json:"estimatedTargets"`
+	HourlySavingsUSD    float64           `json:"hourlySavingsUSD"`
+	ProjectedMonthlyUSD float64           `json:"projectedMonthlyUSD"`
+	Region              *string           `json:"region,omitempty"`
+	TotalTargets        int               `json:"totalTargets"`
+}
 
 // PlanExceptionCount defines model for PlanExceptionCount.
 type PlanExceptionCount struct {
@@ -1632,6 +1773,7 @@ type StatusBoardItem struct {
 	// Controls The plan's manual-control state, read from its control annotations and
 	// `spec.suspend`, so a client can tell which actions apply.
 	Controls           *PlanControls      `json:"controls,omitempty"`
+	CostSummary        *PlanCostSummary   `json:"costSummary,omitempty"`
 	CurrentCycleID     *string            `json:"currentCycleID,omitempty"`
 	CurrentOperation   *PlanOperation     `json:"currentOperation,omitempty"`
 	ErrorMessage       *string            `json:"errorMessage,omitempty"`
@@ -1689,6 +1831,20 @@ type Target struct {
 	// Parameters Executor-specific parameters map.
 	Parameters *TargetParameters `json:"parameters,omitempty"`
 	Type       string            `json:"type"`
+}
+
+// TargetCostProjection defines model for TargetCostProjection.
+type TargetCostProjection struct {
+	Executor            string             `json:"executor"`
+	FallbackRegion      *string            `json:"fallbackRegion,omitempty"`
+	HourlySavingsUSD    float64            `json:"hourlySavingsUSD"`
+	Note                *string            `json:"note,omitempty"`
+	ProjectedMonthlyUSD float64            `json:"projectedMonthlyUSD"`
+	ProjectedWeeklyUSD  float64            `json:"projectedWeeklyUSD"`
+	Region              *string            `json:"region,omitempty"`
+	Status              CostTargetStatus   `json:"status"`
+	Target              string             `json:"target"`
+	Units               []CostUnitEstimate `json:"units,omitempty"`
 }
 
 // TargetExecutionResult defines model for TargetExecutionResult.
@@ -1982,6 +2138,12 @@ type ListPlansParams struct {
 	Namespace *string `form:"namespace,omitempty" json:"namespace,omitempty"`
 }
 
+// GetPlanCostProjectionParams defines parameters for GetPlanCostProjection.
+type GetPlanCostProjectionParams struct {
+	// Region Optional cloud region override for on-demand pricing projection (e.g. `ap-southeast-1`, `us-east-1`). Defaults to each target's CloudProvider region, then the server default (`us-east-1`).
+	Region *string `form:"region,omitempty" json:"region,omitempty"`
+}
+
 // ExportPlanRestoreTargetParams defines parameters for ExportPlanRestoreTarget.
 type ExportPlanRestoreTargetParams struct {
 	// Target Target whose restore entry to export.
@@ -2137,6 +2299,9 @@ type ServerInterface interface {
 	// RunPlanAction Run a manual action on a HibernatePlan (annotation-only, allowed on GitOps-managed plans)
 	// (POST /api/v1/plans/{namespace}/{name}/actions/{action})
 	RunPlanAction(w http.ResponseWriter, r *http.Request, namespace string, name string, action PlanAction)
+	// GetPlanCostProjection Get best-effort cost savings projection for a HibernatePlan
+	// (GET /api/v1/plans/{namespace}/{name}/cost-projection)
+	GetPlanCostProjection(w http.ResponseWriter, r *http.Request, namespace string, name string, params GetPlanCostProjectionParams)
 	// GetPlanRestore Get the restore data saved for a HibernatePlan
 	// (GET /api/v1/plans/{namespace}/{name}/restore)
 	GetPlanRestore(w http.ResponseWriter, r *http.Request, namespace string, name string)
@@ -2979,6 +3144,57 @@ func (siw *ServerInterfaceWrapper) RunPlanAction(w http.ResponseWriter, r *http.
 	handler.ServeHTTP(w, r)
 }
 
+// GetPlanCostProjection operation middleware
+func (siw *ServerInterfaceWrapper) GetPlanCostProjection(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "namespace" -------------
+	var namespace string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "namespace", r.PathValue("namespace"), &namespace, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "namespace", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "name" -------------
+	var name string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "name", r.PathValue("name"), &name, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "name", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetPlanCostProjectionParams
+
+	// ------------- Optional query parameter "region" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "region", r.URL.Query(), &params.Region, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "region"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "region", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetPlanCostProjection(w, r, namespace, name, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // GetPlanRestore operation middleware
 func (siw *ServerInterfaceWrapper) GetPlanRestore(w http.ResponseWriter, r *http.Request) {
 
@@ -3542,6 +3758,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/api/v1/plans/{namespace}/{name}", wrapper.DeletePlan)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/plans/{namespace}/{name}", wrapper.GetPlan)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/api/v1/plans/{namespace}/{name}", wrapper.UpdatePlan)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/plans/{namespace}/{name}/cost-projection", wrapper.GetPlanCostProjection)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/plans/{namespace}/{name}/restore", wrapper.GetPlanRestore)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/plans/{namespace}/{name}/restore/changes", wrapper.ChangePlanRestore)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/plans/{namespace}/{name}/restore/export", wrapper.ExportPlanRestoreTarget)
