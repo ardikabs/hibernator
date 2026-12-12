@@ -36,6 +36,7 @@ import (
 	hibernatorv1alpha1 "github.com/ardikabs/hibernator/api/v1alpha1"
 	"github.com/ardikabs/hibernator/internal/api/auth"
 	"github.com/ardikabs/hibernator/internal/api/server"
+	"github.com/ardikabs/hibernator/internal/cost"
 	"github.com/ardikabs/hibernator/internal/jobresources"
 	"github.com/ardikabs/hibernator/internal/metrics"
 	"github.com/ardikabs/hibernator/internal/provider"
@@ -92,6 +93,7 @@ type Options struct {
 	APITrustedSAName        string
 	RBACConfigMapNamespace  string
 	RBACConfigMapName       string
+	CostDefaultRegion       string
 }
 
 // ParseFlags parses command-line flags and environment variables.
@@ -175,6 +177,8 @@ func registerFlags(fs *flag.FlagSet, opts *Options, showVersion *bool) *zap.Opti
 		"Namespace of the Casbin RBAC policy ConfigMap.")
 	fs.StringVar(&opts.RBACConfigMapName, "rbac-configmap-name", envutil.GetString("RBAC_CONFIGMAP_NAME", defaultRBACConfigMapName),
 		"Name of the Casbin RBAC policy ConfigMap.")
+	fs.StringVar(&opts.CostDefaultRegion, "cost-default-region", envutil.GetString("COST_DEFAULT_REGION", cost.DefaultBaselineRegion),
+		"Default AWS region used for best-effort cost projections when a target's connector does not specify one.")
 
 	zapOpts := &zap.Options{
 		Development: true,
@@ -398,16 +402,17 @@ func setupAPIServer(ctx context.Context, mgr ctrl.Manager, opts Options, clk clo
 	}
 
 	apiSrv, err := server.New(server.Config{
-		BindAddr:         opts.APIBindAddress,
-		Client:           mgr.GetClient(),
-		APIReader:        mgr.GetAPIReader(),
-		Auth:             authMW,
-		Enforcer:         enforcer,
-		Cache:            backends.cache,
-		Bus:              backends.bus,
-		Clock:            clk,
-		Logger:           log.WithName("http"),
-		ValkeyConfigured: opts.ValkeyAddr != "",
+		BindAddr:          opts.APIBindAddress,
+		Client:            mgr.GetClient(),
+		APIReader:         mgr.GetAPIReader(),
+		Auth:              authMW,
+		Enforcer:          enforcer,
+		Cache:             backends.cache,
+		Bus:               backends.bus,
+		Clock:             clk,
+		Logger:            log.WithName("http"),
+		ValkeyConfigured:  opts.ValkeyAddr != "",
+		CostDefaultRegion: opts.CostDefaultRegion,
 	})
 	if err != nil {
 		cleanup()

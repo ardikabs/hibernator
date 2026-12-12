@@ -402,6 +402,51 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/v1/plans/{namespace}/{name}/cost-projection:
+    get:
+      tags: [Plans]
+      summary: Get best-effort cost savings projection for a HibernatePlan
+      description: |
+        Computes a stateless, best-effort AWS On-Demand compute cost savings projection from
+        the plan's RestoreData and schedule. Works in both Active (using the last captured
+        restore snapshot) and Hibernated (live snapshot + current-cycle progress) phases.
+        Executors that do not expose billable compute parameters (e.g. karpenter,
+        workloadscaler, eks, noop) are reported as `unsupported`.
+        Authorized as Casbin resource `plans`, action `get`, object `<namespace>/<name>`.
+      operationId: GetPlanCostProjection
+      parameters:
+        - name: namespace
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: region
+          in: query
+          required: false
+          description: Optional cloud region override for on-demand pricing projection (e.g. `ap-southeast-1`, `us-east-1`). Defaults to each target's CloudProvider region, then the server default (`us-east-1`).
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Best-effort cost projection for the plan
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlanCostProjection"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /api/v1/plans/{namespace}/{name}/restore:
     get:
       tags: [Plans]
@@ -2577,6 +2622,8 @@ components:
           $ref: "#/components/schemas/NextScheduleEvent"
         controls:
           $ref: "#/components/schemas/PlanControls"
+        costSummary:
+          $ref: "#/components/schemas/PlanCostSummary"
 
     FleetSummary:
       type: object
@@ -2609,6 +2656,233 @@ components:
           type: integer
         pending:
           type: integer
+        costProjection:
+          $ref: "#/components/schemas/FleetCostSummary"
+
+    CostPriceSource:
+      type: string
+      enum:
+        - exact-region
+        - region-multiplier
+        - default-region-fallback
+        - unknown
+
+    CostTargetStatus:
+      type: string
+      enum:
+        - estimated
+        - partial
+        - no_data
+        - unsupported
+
+    CostDataFreshness:
+      type: string
+      enum:
+        - live
+        - last_captured
+        - none
+
+    CostUnitEstimate:
+      type: object
+      required:
+        - resourceKey
+        - service
+        - sku
+        - quantity
+        - unitHourlyUSD
+        - totalHourlyUSD
+        - priceSource
+        - matched
+      properties:
+        resourceKey:
+          type: string
+        service:
+          type: string
+        sku:
+          type: string
+        quantity:
+          type: integer
+        unitHourlyUSD:
+          type: number
+          format: double
+        totalHourlyUSD:
+          type: number
+          format: double
+        priceSource:
+          $ref: "#/components/schemas/CostPriceSource"
+        matched:
+          type: boolean
+        attributes:
+          type: object
+          additionalProperties:
+            type: string
+
+    TargetCostProjection:
+      type: object
+      required:
+        - target
+        - executor
+        - status
+        - hourlySavingsUSD
+        - projectedWeeklyUSD
+        - projectedMonthlyUSD
+      properties:
+        target:
+          type: string
+        executor:
+          type: string
+        status:
+          $ref: "#/components/schemas/CostTargetStatus"
+        region:
+          type: string
+        fallbackRegion:
+          type: string
+        hourlySavingsUSD:
+          type: number
+          format: double
+        projectedWeeklyUSD:
+          type: number
+          format: double
+        projectedMonthlyUSD:
+          type: number
+          format: double
+        units:
+          type: array
+          items:
+            $ref: "#/components/schemas/CostUnitEstimate"
+        note:
+          type: string
+
+    CostCycleProgress:
+      type: object
+      required:
+        - hibernatedSince
+        - elapsedHours
+        - savedSoFarUSD
+      properties:
+        hibernatedSince:
+          type: string
+          format: date-time
+        nextWakeUpAt:
+          type: string
+          format: date-time
+        elapsedHours:
+          type: number
+          format: double
+        savedSoFarUSD:
+          type: number
+          format: double
+        projectedCycleHours:
+          type: number
+          format: double
+        projectedCycleUSD:
+          type: number
+          format: double
+
+    PlanCostProjection:
+      type: object
+      required:
+        - currency
+        - rateCardVersion
+        - defaultRegion
+        - supportedRegions
+        - hourlySavingsUSD
+        - projectedWeeklyUSD
+        - projectedMonthlyUSD
+        - scheduledOffHoursPerWeek
+        - estimatedTargets
+        - totalTargets
+        - dataFreshness
+        - targets
+      properties:
+        currency:
+          type: string
+        rateCardVersion:
+          type: string
+        defaultRegion:
+          type: string
+        appliedRegionOverride:
+          type: string
+        supportedRegions:
+          type: array
+          items:
+            type: string
+        hourlySavingsUSD:
+          type: number
+          format: double
+        projectedWeeklyUSD:
+          type: number
+          format: double
+        projectedMonthlyUSD:
+          type: number
+          format: double
+        scheduledOffHoursPerWeek:
+          type: number
+          format: double
+        currentCycle:
+          $ref: "#/components/schemas/CostCycleProgress"
+        estimatedTargets:
+          type: integer
+        totalTargets:
+          type: integer
+        dataFreshness:
+          $ref: "#/components/schemas/CostDataFreshness"
+        capturedAt:
+          type: string
+          format: date-time
+        targets:
+          type: array
+          items:
+            $ref: "#/components/schemas/TargetCostProjection"
+
+    PlanCostSummary:
+      type: object
+      required:
+        - hourlySavingsUSD
+        - projectedMonthlyUSD
+        - estimatedTargets
+        - totalTargets
+        - dataFreshness
+      properties:
+        hourlySavingsUSD:
+          type: number
+          format: double
+        projectedMonthlyUSD:
+          type: number
+          format: double
+        region:
+          type: string
+        estimatedTargets:
+          type: integer
+        totalTargets:
+          type: integer
+        dataFreshness:
+          $ref: "#/components/schemas/CostDataFreshness"
+
+    FleetCostSummary:
+      type: object
+      required:
+        - currency
+        - hourlySavingsUSD
+        - projectedMonthlyUSD
+        - estimatedPlans
+        - totalPlans
+        - defaultRegion
+      properties:
+        currency:
+          type: string
+        hourlySavingsUSD:
+          type: number
+          format: double
+        projectedMonthlyUSD:
+          type: number
+          format: double
+        estimatedPlans:
+          type: integer
+        totalPlans:
+          type: integer
+        defaultRegion:
+          type: string
 
     StatusBoardGroupBy:
       type: string

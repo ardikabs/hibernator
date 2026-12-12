@@ -22,6 +22,7 @@ import {
   resolveExecutionLogId,
 } from "@/components/plan-dag-view";
 import { formatReadinessLabel, ReadinessPanel } from "@/components/readiness-panel";
+import { CostProjectionPanel } from "@/components/cost-projection-panel";
 import { RestoreDataPanel } from "@/components/restore-data-panel";
 import { StatusBadge } from "@/components/status-badge";
 import { TimezoneTimestamp } from "@/components/timezone-timestamp";
@@ -579,6 +580,14 @@ export default function PlanDetailPage() {
 
       {/* F5 Wakeup Readiness */}
       <ReadinessPanel readiness={plan.readiness} planTimezone={planTimezone} />
+
+      {/* Best-effort Cost Projection Opportunity */}
+      <CostProjectionPanel
+        namespace={plan.metadata.namespace}
+        name={plan.metadata.name}
+        planTimezone={planTimezone}
+        refreshKey={restoreRefreshKey}
+      />
 
       <RestoreDataPanel
         namespace={plan.metadata.namespace}

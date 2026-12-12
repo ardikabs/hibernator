@@ -351,3 +351,66 @@ func TestExecutor_getDelay(t *testing.T) {
 		})
 	}
 }
+
+func TestExecutor_ExtractCostUnits(t *testing.T) {
+	e := New()
+
+	mustJSON := func(v any) json.RawMessage {
+		b, err := json.Marshal(v)
+		require.NoError(t, err)
+		return b
+	}
+
+	units := e.ExtractCostUnits(executor.RestoreData{
+		Type: ExecutorType,
+		Data: map[string]json.RawMessage{
+			"api-workloads": mustJSON(RestoreState{
+				TargetName: "api-workloads",
+				CostUnits: []executor.CostUnit{
+					{Service: "ec2", SKU: "m6i.large", Quantity: 2, Attributes: map[string]string{"os": "linux"}},
+				},
+			}),
+			"api-workloads-cache": mustJSON(RestoreState{
+				TargetName: "api-workloads-cache",
+				CostUnits: []executor.CostUnit{
+					{Service: "ec2", SKU: "t3.large", Quantity: 1},
+				},
+			}),
+			"plain-noop": mustJSON(RestoreState{
+				TargetName: "plain-noop",
+			}),
+			"reporting-db": mustJSON(RestoreState{
+				TargetName: "reporting-db",
+				CostUnits: []executor.CostUnit{
+					{
+						ResourceKey: "instance:reporting-db",
+						Service:     "rds",
+						SKU:         "db.r6g.large",
+						Attributes:  map[string]string{"engine": "postgres", "multiAZ": "true"},
+					},
+				},
+			}),
+		},
+		Skipped: map[string]string{
+			"api-workloads-cache": executor.SkipReasonExcluded,
+		},
+	})
+
+	require.Len(t, units, 2)
+	assert.Equal(t, executor.CostUnit{
+		ResourceKey: "api-workloads",
+		Provider:    executor.CostProviderAWS,
+		Service:     executor.CostServiceEC2,
+		SKU:         "m6i.large",
+		Quantity:    2,
+		Attributes:  map[string]string{"os": "linux"},
+	}, units[0])
+	assert.Equal(t, executor.CostUnit{
+		ResourceKey: "instance:reporting-db",
+		Provider:    executor.CostProviderAWS,
+		Service:     executor.CostServiceRDS,
+		SKU:         "db.r6g.large",
+		Quantity:    1,
+		Attributes:  map[string]string{"engine": "postgres", "multiAZ": "true"},
+	}, units[1])
+}

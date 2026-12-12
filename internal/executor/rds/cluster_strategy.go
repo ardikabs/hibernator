@@ -13,6 +13,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/rds"
+	rdstypes "github.com/aws/aws-sdk-go-v2/service/rds/types"
 	"github.com/aws/smithy-go"
 	"github.com/go-logr/logr"
 
@@ -125,6 +126,28 @@ func (s *clusterStrategy) Stop(ctx context.Context, log logr.Logger, client RDSC
 	cluster := desc.DBClusters[0]
 	state := DBClusterState{
 		ClusterId: id,
+		Engine:    aws.ToString(cluster.Engine),
+	}
+	if len(cluster.DBClusterMembers) > 0 {
+		// Best-effort capture of cluster member instance classes for cost projection.
+		// Non-fatal so hibernation never fails on metadata enrichment.
+		if membersDesc, mErr := client.DescribeDBInstances(ctx, &rds.DescribeDBInstancesInput{
+			Filters: []rdstypes.Filter{
+				{
+					Name:   aws.String("db-cluster-id"),
+					Values: []string{id},
+				},
+			},
+		}); mErr == nil {
+			for _, m := range membersDesc.DBInstances {
+				if cls := aws.ToString(m.DBInstanceClass); cls != "" {
+					state.MemberInstanceTypes = append(state.MemberInstanceTypes, cls)
+				}
+			}
+		} else {
+			log.V(1).Info("failed to capture cluster member instance classes for cost projection",
+				"clusterId", id, "error", mErr.Error())
+		}
 	}
 
 	status := aws.ToString(cluster.Status)

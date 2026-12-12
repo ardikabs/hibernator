@@ -168,6 +168,7 @@ apiServer:
 | apiServer.auth.trustedServiceAccount | object | This chart's Web UI ServiceAccount | The only ServiceAccount allowed to name end users in request headers. Any other ServiceAccount authenticates as itself, as `sa:<namespace>/<name>`. |
 | apiServer.auth.trustedServiceAccount.name | string | `""` | Name of the trusted ServiceAccount. Defaults to the Web UI ServiceAccount; set it to use an externally deployed UI. |
 | apiServer.auth.trustedServiceAccount.namespace | string | `""` | Namespace of the trusted ServiceAccount. Defaults to the release namespace. |
+| apiServer.costDefaultRegion | string | `"us-east-1"` | Default AWS region used for best-effort cost projections when a target's connector does not specify one. |
 | apiServer.enabled | bool | `false` | Serve hibernator-api from the controller pods and create its Service and Casbin policy ConfigMap. It needs the UI ServiceAccount to trust (see apiServer.auth.trustedServiceAccount); rendering fails when that cannot be determined. |
 | apiServer.port | int | `8090` | Controller container port that hibernator-api binds to (named http-api). |
 | apiServer.rbacPolicy | object | See values.yaml | Casbin RBAC policy ConfigMap configuration (hot-reloaded by hibernator-api). |

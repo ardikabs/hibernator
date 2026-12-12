@@ -233,6 +233,7 @@ var routeTable = []rule{
 	route(http.MethodPost, "/exceptions", collection(ResourceExceptions, ActionCreate)),
 
 	route(http.MethodGet, "/plans/{namespace}/{name}", scoped(ResourcePlans, ActionGet)),
+	route(http.MethodGet, "/plans/{namespace}/{name}/cost-projection", scoped(ResourcePlans, ActionGet)),
 	route(http.MethodPut, "/plans/{namespace}/{name}", scoped(ResourcePlans, ActionUpdate)),
 	route(http.MethodDelete, "/plans/{namespace}/{name}", scoped(ResourcePlans, ActionDelete)),
 	route(http.MethodGet, "/exceptions/{namespace}/{name}", scoped(ResourceExceptions, ActionGet)),

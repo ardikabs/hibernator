@@ -9,6 +9,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -28,6 +30,11 @@ import (
 const (
 	ExecutorType       = "karpenter"
 	DefaultWaitTimeout = "5m"
+
+	labelNodePool     = "karpenter.sh/nodepool"
+	labelInstanceType = "node.kubernetes.io/instance-type"
+	labelCapacityType = "karpenter.sh/capacity-type"
+	labelOS           = "kubernetes.io/os"
 )
 
 // Executor implements hibernation for Karpenter NodePools.
@@ -97,7 +104,86 @@ func NewWithClients(clientFactory ClientFactory) *Executor {
 	}
 }
 
-var _ executor.ConnectorRequirer = (*Executor)(nil)
+var (
+	_ executor.ConnectorRequirer = (*Executor)(nil)
+	_ executor.CostFootprinter   = (*Executor)(nil)
+)
+
+// ExtractCostUnits translates captured Karpenter NodePool node snapshots into
+// billable EC2 CostUnits for best-effort cost projection.
+// Keys present in restore.Skipped, legacy states without CapturedNodes, and
+// NodePools with zero running nodes at shutdown time emit no units.
+func (e *Executor) ExtractCostUnits(restore executor.RestoreData) []executor.CostUnit {
+	if len(restore.Data) == 0 {
+		return nil
+	}
+
+	keys := make([]string, 0, len(restore.Data))
+	for k := range restore.Data {
+		if _, skipped := restore.Skipped[k]; skipped {
+			continue
+		}
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	var units []executor.CostUnit
+	for _, key := range keys {
+		var state NodePoolState
+		if err := json.Unmarshal(restore.Data[key], &state); err != nil {
+			continue
+		}
+		if len(state.CapturedNodes) == 0 {
+			continue
+		}
+
+		for _, g := range state.CapturedNodes {
+			if g.InstanceType == "" || g.Count <= 0 {
+				continue
+			}
+			units = append(units, executor.CostUnit{
+				ResourceKey: key,
+				Provider:    executor.CostProviderAWS,
+				Service:     executor.CostServiceEC2,
+				SKU:         g.InstanceType,
+				Quantity:    g.Count,
+				Attributes: map[string]string{
+					"os":           normalizeOS(g.OS),
+					"capacityType": normalizeCapacityType(g.CapacityType),
+				},
+			})
+		}
+	}
+
+	sort.SliceStable(units, func(i, j int) bool {
+		if units[i].ResourceKey != units[j].ResourceKey {
+			return units[i].ResourceKey < units[j].ResourceKey
+		}
+		if units[i].SKU != units[j].SKU {
+			return units[i].SKU < units[j].SKU
+		}
+		if units[i].Attributes["capacityType"] != units[j].Attributes["capacityType"] {
+			return units[i].Attributes["capacityType"] < units[j].Attributes["capacityType"]
+		}
+		return units[i].Attributes["os"] < units[j].Attributes["os"]
+	})
+
+	return units
+}
+
+func normalizeCapacityType(v string) string {
+	if strings.EqualFold(v, "spot") {
+		return "spot"
+	}
+	return "on-demand"
+}
+
+func normalizeOS(v string) string {
+	if strings.EqualFold(v, "windows") {
+		return "windows"
+	}
+	return "linux"
+}
 
 // Requires declares the Kubernetes permissions needed by each operation.
 func (e *Executor) Requires() executor.AccessRequirement {
@@ -410,11 +496,21 @@ func (e *Executor) listNodePoolsBySelector(ctx context.Context, client Client, l
 	return names, nil
 }
 
+// CapturedNodeGroup summarizes running nodes managed by a Karpenter NodePool
+// at shutdown time for best-effort cost projection.
+type CapturedNodeGroup struct {
+	InstanceType string `json:"instanceType"`
+	CapacityType string `json:"capacityType,omitempty"` // "on-demand" | "spot"
+	OS           string `json:"os,omitempty"`           // "linux" | "windows"
+	Count        int    `json:"count"`
+}
+
 // NodePoolState stores the complete NodePool manifest for recreation after hibernation.
 type NodePoolState struct {
-	Name   string                 `json:"name"`
-	Spec   map[string]interface{} `json:"spec"`
-	Labels map[string]string      `json:"labels,omitempty"`
+	Name          string                 `json:"name"`
+	Spec          map[string]interface{} `json:"spec"`
+	Labels        map[string]string      `json:"labels,omitempty"`
+	CapturedNodes []CapturedNodeGroup    `json:"capturedNodes,omitempty"`
 }
 
 // scaleDownNodePool deletes the NodePool to remove all managed nodes.
@@ -453,6 +549,12 @@ func (e *Executor) scaleDownNodePool(ctx context.Context, log logr.Logger, clien
 		Labels: labels,
 	}
 
+	// Best-effort snapshot of live nodes managed by this NodePool before deletion
+	// so cost projection can estimate compute savings accurately.
+	if callback != nil {
+		state.CapturedNodes = e.captureNodePoolNodes(ctx, log, client, nodePoolName)
+	}
+
 	log.Info("deleting NodePool to trigger node removal", "nodePool", nodePoolName)
 
 	// Delete the NodePool - Karpenter will handle node cleanup
@@ -485,6 +587,76 @@ func (e *Executor) scaleDownNodePool(ctx context.Context, log logr.Logger, clien
 	}
 
 	return operationOutcomeApplied, nil
+}
+
+// captureNodePoolNodes lists live nodes currently managed by the given NodePool
+// and groups them by (instanceType, capacityType, os) for best-effort cost projection.
+// Any error listing nodes is logged at V(1) and treated as non-fatal.
+func (e *Executor) captureNodePoolNodes(ctx context.Context, log logr.Logger, client Client, nodePoolName string) []CapturedNodeGroup {
+	if client == nil {
+		return nil
+	}
+
+	labelSelector := fmt.Sprintf("%s=%s", labelNodePool, nodePoolName)
+	nodes, err := client.ListNode(ctx, labelSelector)
+	if err != nil {
+		log.V(1).Info("failed to list NodePool nodes for cost footprint capture; continuing shutdown",
+			"nodePool", nodePoolName,
+			"error", err.Error(),
+		)
+		return nil
+	}
+	if nodes == nil || len(nodes.Items) == 0 {
+		return nil
+	}
+
+	type groupKey struct {
+		instanceType string
+		capacityType string
+		os           string
+	}
+
+	counts := make(map[groupKey]int)
+	for i := range nodes.Items {
+		labels := nodes.Items[i].Labels
+		instanceType := labels[labelInstanceType]
+		if instanceType == "" {
+			continue
+		}
+
+		k := groupKey{
+			instanceType: instanceType,
+			capacityType: normalizeCapacityType(labels[labelCapacityType]),
+			os:           normalizeOS(labels[labelOS]),
+		}
+		counts[k]++
+	}
+
+	if len(counts) == 0 {
+		return nil
+	}
+
+	groups := make([]CapturedNodeGroup, 0, len(counts))
+	for k, count := range counts {
+		groups = append(groups, CapturedNodeGroup{
+			InstanceType: k.instanceType,
+			CapacityType: k.capacityType,
+			OS:           k.os,
+			Count:        count,
+		})
+	}
+
+	sort.Slice(groups, func(i, j int) bool {
+		if groups[i].InstanceType != groups[j].InstanceType {
+			return groups[i].InstanceType < groups[j].InstanceType
+		}
+		if groups[i].CapacityType != groups[j].CapacityType {
+			return groups[i].CapacityType < groups[j].CapacityType
+		}
+		return groups[i].OS < groups[j].OS
+	})
+
+	return groups
 }
 
 // restoreNodePool recreates the NodePool from saved state.

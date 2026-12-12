@@ -24,6 +24,7 @@ import (
 
 	"github.com/ardikabs/hibernator/internal/api/auth"
 	v1 "github.com/ardikabs/hibernator/internal/api/v1"
+	"github.com/ardikabs/hibernator/internal/cost"
 )
 
 const (
@@ -52,6 +53,12 @@ type Config struct {
 	// Bus are nonetheless the in-memory fallbacks (Valkey was unreachable at
 	// startup), healthz must say degraded rather than claim Valkey is disabled.
 	ValkeyConfigured bool
+	// CostProjector computes best-effort cost savings projections. When nil, New
+	// constructs a default projector using the embedded AWS rate card.
+	CostProjector *cost.Projector
+	// CostDefaultRegion sets the default pricing region when CostProjector is nil
+	// (defaults to us-east-1).
+	CostDefaultRegion string
 }
 
 // Server implements v1.ServerInterface and controller-runtime manager.Runnable.
@@ -67,6 +74,7 @@ type Server struct {
 	log               logr.Logger
 	keepAliveInterval time.Duration
 	valkeyConfigured  bool
+	costProjector     *cost.Projector
 	// listening is true only while the HTTP listener is bound and serving.
 	listening atomic.Bool
 	// draining is closed when shutdown begins. SSE streams never end on their
@@ -125,6 +133,14 @@ func New(cfg Config) (*Server, error) {
 	if keepAlive <= 0 {
 		keepAlive = defaultKeepAliveInterval
 	}
+	costProjector := cfg.CostProjector
+	if costProjector == nil {
+		pricer, err := cost.NewEmbeddedAWSPricer(cfg.CostDefaultRegion)
+		if err != nil {
+			return nil, fmt.Errorf("initialize default cost pricer: %w", err)
+		}
+		costProjector = cost.NewProjector(pricer, defaultCostExecutorRegistry())
+	}
 
 	srv := &Server{
 		bindAddr:          bindAddr,
@@ -138,6 +154,7 @@ func New(cfg Config) (*Server, error) {
 		log:               logger,
 		keepAliveInterval: keepAlive,
 		valkeyConfigured:  cfg.ValkeyConfigured,
+		costProjector:     costProjector,
 		draining:          make(chan struct{}),
 	}
 	handler, err := srv.buildHandler()

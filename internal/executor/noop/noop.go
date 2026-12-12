@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
+	"sort"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -39,10 +40,56 @@ type RestoreState struct {
 	TargetName string `json:"targetName"`
 	// Marker echoes back the test marker from parameters for verification
 	Marker string `json:"marker,omitempty"`
+	// CostUnits holds optional synthetic billable units for demos and local testing.
+	// Regular noop runs leave this empty.
+	CostUnits []executor.CostUnit `json:"costUnits,omitempty"`
 }
 
 // Executor implements the NoOp hibernation logic.
 type Executor struct{}
+
+var _ executor.CostFootprinter = (*Executor)(nil)
+
+// ExtractCostUnits emits any synthetic CostUnits attached to NoOp restore entries,
+// skipping entries withheld in restore.Skipped. Entries without CostUnits produce nothing.
+func (e *Executor) ExtractCostUnits(restore executor.RestoreData) []executor.CostUnit {
+	if len(restore.Data) == 0 {
+		return nil
+	}
+
+	keys := make([]string, 0, len(restore.Data))
+	for k := range restore.Data {
+		if _, skipped := restore.Skipped[k]; skipped {
+			continue
+		}
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	var units []executor.CostUnit
+	for _, key := range keys {
+		var st RestoreState
+		if err := json.Unmarshal(restore.Data[key], &st); err != nil {
+			continue
+		}
+		for _, u := range st.CostUnits {
+			if u.Service == "" || u.SKU == "" {
+				continue
+			}
+			if u.ResourceKey == "" {
+				u.ResourceKey = key
+			}
+			if u.Provider == "" {
+				u.Provider = executor.CostProviderAWS
+			}
+			if u.Quantity <= 0 {
+				u.Quantity = 1
+			}
+			units = append(units, u)
+		}
+	}
+	return units
+}
 
 // New creates a new NoOp executor.
 func New() *Executor {

@@ -135,6 +135,8 @@ func (s *instanceStrategy) Stop(ctx context.Context, log logr.Logger, client RDS
 	state := DBInstanceState{
 		InstanceId:   id,
 		InstanceType: aws.ToString(instance.DBInstanceClass),
+		Engine:       aws.ToString(instance.Engine),
+		MultiAZ:      aws.ToBool(instance.MultiAZ),
 	}
 
 	status := aws.ToString(instance.DBInstanceStatus)

@@ -78,6 +78,16 @@ export type StatusBoardGroupBy = Schema["StatusBoardGroupBy"];
 export type StatusBoardFacets = Schema["StatusBoardFacets"];
 export type StatusBoardResponse = Schema["StatusBoardResponse"];
 
+export type CostPriceSource = Schema["CostPriceSource"];
+export type CostTargetStatus = Schema["CostTargetStatus"];
+export type CostDataFreshness = Schema["CostDataFreshness"];
+export type CostUnitEstimate = Schema["CostUnitEstimate"];
+export type TargetCostProjection = Schema["TargetCostProjection"];
+export type CostCycleProgress = Schema["CostCycleProgress"];
+export type PlanCostProjection = Schema["PlanCostProjection"];
+export type PlanCostSummary = Schema["PlanCostSummary"];
+export type FleetCostSummary = Schema["FleetCostSummary"];
+
 export type TimelineEffectiveState = Schema["TimelineEffectiveState"];
 export type TimelineLayer = Schema["TimelineLayer"];
 export type TimelineSegment = Schema["TimelineSegment"];
