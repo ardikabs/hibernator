@@ -1,3 +1,13 @@
+<a name="v1.9.0"></a>
+
+## [v1.9.0](https://github.com/ardikabs/hibernator/compare/v1.8.3...v1.9.0) (2026-12-14)
+
+### ✨ Features
+
+* add best-effort AWS cost projection across executors, API, and Web UI ([#233](https://github.com/ardikabs/hibernator/issues/233))
+* **webui:** add pagination and chunked lazy loading for status board, connectors, and exceptions ([#232](https://github.com/ardikabs/hibernator/issues/232))
+
+
 <a name="v1.8.3"></a>
 
 ## [v1.8.3](https://github.com/ardikabs/hibernator/compare/v1.8.2...v1.8.3) (2026-12-09)
