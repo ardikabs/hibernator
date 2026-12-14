@@ -19,6 +19,7 @@ import {
   formatMonthlyUSD,
   formatUSD,
 } from "@/lib/views/cost";
+import { InfoHint } from "./info-hint";
 import { TimezoneTimestamp } from "./timezone-timestamp";
 
 export interface CostProjectionViewProps {
@@ -114,7 +115,14 @@ export function CostProjectionView({
         <div className="stack" style={{ gap: "1rem" }}>
           <div className="summary-strip" aria-label="Cost projection metrics">
             <div className="summary-metric">
-              <div className="summary-metric__label">Est. hourly savings</div>
+              <div className="summary-metric__label summary-metric__label--hinted">
+                <span>Est. hourly savings</span>
+                <InfoHint label="estimated hourly savings">
+                  Compute cost avoided per hour while the plan is hibernated: the AWS On-Demand
+                  price of every billable resource in the last restore snapshot (instance type ×
+                  quantity), priced for the target&apos;s region.
+                </InfoHint>
+              </div>
               <div className="summary-metric__value tabular-nums">
                 {data.estimatedTargets > 0 ? formatHourlyUSD(data.hourlySavingsUSD) : "—"}
               </div>
@@ -124,7 +132,14 @@ export function CostProjectionView({
             </div>
 
             <div className="summary-metric">
-              <div className="summary-metric__label">Projected / week</div>
+              <div className="summary-metric__label summary-metric__label--hinted">
+                <span>Projected / week</span>
+                <InfoHint label="projected weekly savings">
+                  Hourly savings × the hours per week the base schedule keeps the plan hibernated.
+                  Overnight windows are counted across the weekend when the wake-up does not run on
+                  those days. Exceptions are not included.
+                </InfoHint>
+              </div>
               <div className="summary-metric__value tabular-nums">
                 {data.estimatedTargets > 0 ? `~${formatUSD(data.projectedWeeklyUSD)}` : "—"}
               </div>
@@ -134,7 +149,13 @@ export function CostProjectionView({
             </div>
 
             <div className="summary-metric">
-              <div className="summary-metric__label">Projected / month</div>
+              <div className="summary-metric__label summary-metric__label--hinted">
+                <span>Projected / month</span>
+                <InfoHint label="projected monthly savings">
+                  The weekly projection scaled to a 30-day month (× 30/7). It reflects the typical
+                  base schedule, so an active Extend or Suspend exception does not change it.
+                </InfoHint>
+              </div>
               <div className="summary-metric__value tabular-nums">
                 {data.estimatedTargets > 0 ? formatMonthlyUSD(data.projectedMonthlyUSD) : "—"}
               </div>
@@ -146,7 +167,13 @@ export function CostProjectionView({
             {data.currentCycle ? (
               <>
                 <div className="summary-metric">
-                  <div className="summary-metric__label">Saved this cycle</div>
+                  <div className="summary-metric__label summary-metric__label--hinted">
+                    <span>Saved this cycle</span>
+                    <InfoHint label="saved this cycle">
+                      Hourly savings × the hours since the current hibernation finished. Shown only
+                      while the plan is hibernated and the snapshot is live.
+                    </InfoHint>
+                  </div>
                   <div className="summary-metric__value tabular-nums">
                     ~{formatUSD(data.currentCycle.savedSoFarUSD)}
                   </div>
@@ -157,7 +184,14 @@ export function CostProjectionView({
 
                 {typeof data.currentCycle.projectedCycleUSD === "number" ? (
                   <div className="summary-metric">
-                    <div className="summary-metric__label">Projected until wakeup</div>
+                    <div className="summary-metric__label summary-metric__label--hinted">
+                      <span>Projected until wakeup</span>
+                      <InfoHint label="projected savings until wakeup">
+                        Hourly savings × the full length of the current hibernation, from when it
+                        finished to the next scheduled wake-up. Unlike the weekly and monthly
+                        figures, active exceptions move this wake-up time.
+                      </InfoHint>
+                    </div>
                     <div className="summary-metric__value tabular-nums">
                       ~{formatUSD(data.currentCycle.projectedCycleUSD)}
                     </div>
