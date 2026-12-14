@@ -9,13 +9,14 @@ import {
 } from "@/lib/api/types";
 import { useLatestRequest } from "@/lib/hooks/latest-request";
 import {
+  aggregateCostUnits,
   describeFreshness,
   describePriceSource,
   describeTargetCostStatus,
+  formatConnectorRef,
   formatHourlyUSD,
   formatHours,
   formatMonthlyUSD,
-  formatUnitAttributes,
   formatUSD,
 } from "@/lib/views/cost";
 import { TimezoneTimestamp } from "./timezone-timestamp";
@@ -71,13 +72,14 @@ export function CostProjectionView({
               <span className="muted">Pricing region</span>
               <select
                 aria-label="Pricing region"
+                title={`Auto prices each target in its own connector's region. ${data?.defaultRegion ?? "us-east-1"} is used only when a connector has no known region.`}
                 className="select"
                 value={selectedRegion}
                 disabled={loading || refreshing}
                 onChange={(event) => onRegionChange(event.target.value)}
               >
                 <option value="">
-                  Connector default ({data?.defaultRegion ?? "us-east-1"} fallback)
+                  Auto · per target connector region
                 </option>
                 {regions.map((region) => (
                   <option key={region} value={region}>
@@ -187,7 +189,7 @@ export function CostProjectionView({
                 <tbody>
                   {data.targets.map((target) => {
                     const badge = describeTargetCostStatus(target.status);
-                    const units = target.units ?? [];
+                    const units = aggregateCostUnits(target.units ?? []);
                     return (
                       <tr key={target.target}>
                         <td className="mono">{target.target}</td>
@@ -198,48 +200,53 @@ export function CostProjectionView({
                           <span className={badge.tagClass}>{badge.label}</span>
                         </td>
                         <td className="mono">
-                          {target.region ? (
-                            <div className="stack" style={{ gap: "0.15rem" }}>
+                          <div className="stack" style={{ gap: "0.15rem" }}>
+                            {target.region ? (
                               <span>{target.region}</span>
-                              {target.fallbackRegion ? (
-                                <span className="muted" style={{ fontSize: "0.72rem" }}>
-                                  fallback: {target.fallbackRegion}
-                                </span>
-                              ) : null}
-                            </div>
-                          ) : (
-                            <span className="muted">—</span>
-                          )}
+                            ) : (
+                              <span className="muted">—</span>
+                            )}
+                            {target.fallbackRegion ? (
+                              <span className="muted" style={{ fontSize: "0.72rem" }}>
+                                fallback: {target.fallbackRegion}
+                              </span>
+                            ) : null}
+                            {target.connector ? (
+                              <span
+                                className="muted"
+                                style={{ fontSize: "0.72rem" }}
+                                title={`${target.connector.kind} ${formatConnectorRef(target.connector)}`}
+                              >
+                                via {target.connector.kind} {formatConnectorRef(target.connector)}
+                              </span>
+                            ) : null}
+                          </div>
                         </td>
                         <td>
                           {units.length > 0 ? (
                             <div className="stack" style={{ gap: "0.25rem" }}>
-                              {units.map((unit, idx) => {
-                                const attrLabel = formatUnitAttributes(unit.attributes);
-                                return (
-                                  <div
-                                    key={`${unit.resourceKey}-${unit.sku}-${idx}`}
-                                    className="row"
-                                    style={{ gap: "0.35rem", flexWrap: "wrap" }}
+                              {units.map((unit) => (
+                                <div
+                                  key={`${unit.sku}-${unit.attributeLabel}-${unit.priceSource}`}
+                                  className="row"
+                                  style={{ gap: "0.35rem", flexWrap: "wrap" }}
+                                >
+                                  <span className="mono" style={{ fontSize: "0.8rem" }}>
+                                    <span className="tabular-nums">{unit.count}×</span> {unit.sku}
+                                  </span>
+                                  {unit.attributeLabel ? (
+                                    <span className="muted" style={{ fontSize: "0.75rem" }}>
+                                      ({unit.attributeLabel})
+                                    </span>
+                                  ) : null}
+                                  <span
+                                    className={unit.matched ? "tag" : "tag tag--warn"}
+                                    style={{ fontSize: "0.7rem" }}
                                   >
-                                    <span className="mono" style={{ fontSize: "0.8rem" }}>
-                                      {unit.sku}
-                                      {unit.quantity > 1 ? ` × ${unit.quantity}` : ""}
-                                    </span>
-                                    {attrLabel ? (
-                                      <span className="muted" style={{ fontSize: "0.75rem" }}>
-                                        ({attrLabel})
-                                      </span>
-                                    ) : null}
-                                    <span
-                                      className={unit.matched ? "tag" : "tag tag--warn"}
-                                      style={{ fontSize: "0.7rem" }}
-                                    >
-                                      {describePriceSource(unit.priceSource, target.fallbackRegion)}
-                                    </span>
-                                  </div>
-                                );
-                              })}
+                                    {describePriceSource(unit.priceSource, target.fallbackRegion)}
+                                  </span>
+                                </div>
+                              ))}
                             </div>
                           ) : (
                             <span className="muted" style={{ fontSize: "0.8rem" }}>

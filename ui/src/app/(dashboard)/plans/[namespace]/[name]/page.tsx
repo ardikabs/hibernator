@@ -497,11 +497,13 @@ export default function PlanDetailPage() {
           </div>
         </div>
 
-        <div className="grid-2">
+        <div className="schedule-columns">
           <div>
-            <h3 style={{ margin: "0 0 0.5rem", fontSize: "0.88rem", color: "var(--text-secondary)" }}>
-              Base Off-Hours Windows
-            </h3>
+            <div className="schedule-columns__header">
+              <h3 style={{ margin: 0, fontSize: "0.88rem", color: "var(--text-secondary)" }}>
+                Base Off-Hours Windows ({plan.spec.schedule.offHours.length})
+              </h3>
+            </div>
             {plan.spec.schedule.offHours.length === 0 ? (
               <p className="muted" style={{ margin: 0, fontSize: "0.85rem" }}>
                 No off-hours windows configured.
@@ -509,20 +511,19 @@ export default function PlanDetailPage() {
             ) : (
               <div className="stack" style={{ gap: "0.45rem" }}>
                 {plan.spec.schedule.offHours.map((win, idx) => (
-                  <div
-                    key={idx}
-                    className="row"
-                    style={{
-                      justifyContent: "space-between",
-                      padding: "0.45rem 0.65rem",
-                      background: "var(--bg-subtle)",
-                      borderRadius: "var(--radius-sm)",
-                    }}
-                  >
-                    <span className="mono">
-                      {win.start} to {win.end}
-                    </span>
-                    <span className="tag">{win.daysOfWeek.join(", ")}</span>
+                  <div key={idx} className="schedule-item">
+                    <div className="schedule-item__head">
+                      <span className="mono">
+                        {win.start} to {win.end}
+                      </span>
+                    </div>
+                    <div className="schedule-item__meta">
+                      {win.daysOfWeek.map((day) => (
+                        <span key={day} className="tag">
+                          {day}
+                        </span>
+                      ))}
+                    </div>
                   </div>
                 ))}
               </div>
@@ -530,7 +531,7 @@ export default function PlanDetailPage() {
           </div>
 
           <div>
-            <div className="row" style={{ justifyContent: "space-between", marginBottom: "0.5rem" }}>
+            <div className="schedule-columns__header">
               <h3 style={{ margin: 0, fontSize: "0.88rem", color: "var(--text-secondary)" }}>
                 Referenced ScheduleExceptions ({exceptions.length})
               </h3>
@@ -545,15 +546,8 @@ export default function PlanDetailPage() {
             ) : (
               <div className="stack" style={{ gap: "0.45rem" }}>
                 {exceptions.map((ex) => (
-                  <div
-                    key={ex.name}
-                    style={{
-                      padding: "0.5rem 0.65rem",
-                      background: "var(--bg-subtle)",
-                      borderRadius: "var(--radius-sm)",
-                    }}
-                  >
-                    <div className="row" style={{ justifyContent: "space-between", marginBottom: "0.25rem" }}>
+                  <div key={ex.name} className="schedule-item">
+                    <div className="schedule-item__head">
                       <Link
                         href={`/exceptions/${encodeURIComponent(plan.metadata.namespace)}/${encodeURIComponent(ex.name)}/edit`}
                         className="mono"
@@ -565,7 +559,7 @@ export default function PlanDetailPage() {
                         <StatusBadge status={ex.state} compact />
                       </div>
                     </div>
-                    <div style={{ fontSize: "0.78rem" }} className="row">
+                    <div className="schedule-item__meta">
                       <TimezoneTimestamp iso={ex.validFrom} planTimezone={planTimezone} inline />
                       <span className="muted">to</span>
                       <TimezoneTimestamp iso={ex.validUntil} planTimezone={planTimezone} inline />

@@ -1,5 +1,7 @@
-# Demo data for `make demo-ui`: a few plans across namespaces, one noop connector,
-# an active exception and saved restore data for nightly-shutdown. The script fills in the __VALID_*__ dates at run time.
+# Demo data for `make demo-ui`: a few plans across namespaces, two noop connectors
+# (us-east-1 and ap-southeast-3), a few exceptions and saved restore data for nightly-shutdown.
+# nightly-shutdown exercises the plan page: several off-hours windows and exceptions, targets on
+# different connectors/regions, and repeated SKUs in the cost projection. The script fills in the __VALID_*__ dates at run time.
 # Whether a plan shows Active or Hibernating depends on the current time in its zone;
 # a plan inside its window stays Hibernating because the demo cluster runs no Jobs.
 ---
@@ -30,6 +32,19 @@ spec:
     auth:
       serviceAccount: {}
 ---
+# Second connector in another region and namespace: the cost projection prices
+# reporting-db in ap-southeast-3 instead of the us-east-1 baseline.
+apiVersion: hibernator.ardikabs.com/v1alpha1
+kind: CloudProvider
+metadata: {name: aws-prod, namespace: team-a}
+spec:
+  type: aws
+  aws:
+    accountId: "111111111111"
+    region: ap-southeast-3
+    auth:
+      serviceAccount: {}
+---
 apiVersion: hibernator.ardikabs.com/v1alpha1
 kind: HibernatePlan
 metadata:
@@ -41,6 +56,7 @@ spec:
     timezone: Asia/Jakarta
     offHours:
       - {start: "20:00", end: "06:00", daysOfWeek: [MON, TUE, WED, THU, FRI]}
+      - {start: "00:00", end: "23:59", daysOfWeek: [SAT, SUN]}
   execution:
     strategy: {type: Sequential}
   behavior: {mode: Strict}
@@ -51,7 +67,7 @@ spec:
       parameters: {randomDelaySeconds: 2, failureMode: none}
     - name: reporting-db
       type: noop
-      connectorRef: {kind: CloudProvider, name: noop-aws, namespace: hibernator-system}
+      connectorRef: {kind: CloudProvider, name: aws-prod}
       parameters: {randomDelaySeconds: 3, failureMode: none}
 ---
 apiVersion: hibernator.ardikabs.com/v1alpha1
@@ -144,6 +160,19 @@ spec:
   windows:
     - {start: "06:00", end: "09:00", daysOfWeek: [MON, TUE, WED, THU, FRI]}
 ---
+apiVersion: hibernator.ardikabs.com/v1alpha1
+kind: ScheduleException
+metadata:
+  name: holiday-freeze
+  namespace: team-a
+spec:
+  planRef: {name: nightly-shutdown}
+  type: suspend
+  validFrom: "__VALID_FROM__"
+  validUntil: "__VALID_UNTIL__"
+  windows:
+    - {start: "00:00", end: "23:59", daysOfWeek: [SAT, SUN]}
+---
 # Restore data as the noop executor saves it at hibernation (one resource per
 # target, plus two extra api-workloads resources for the restore explorer: one
 # excluded from wakeup, one missed at the last hibernation). The demo runs no
@@ -180,5 +209,20 @@ data:
      "createdAt":"__VALID_FROM__","capturedAt":"__VALID_FROM__",
      "state":{"reporting-db":{"parameters":{"randomDelaySeconds":3,"failureMode":"none"},
        "operationTime":"__VALID_FROM__","generatedId":"a3e1b6d2-8c47-4f0e-b5a9-2d6c1f8e7b30","targetName":"reporting-db",
-       "costUnits":[{"resourceKey":"instance:reporting-db","service":"rds","sku":"db.r6g.large","quantity":1,"attributes":{"engine":"postgres","multiAZ":"true"}}]}},
+       "costUnits":[{"resourceKey":"instance:reporting-db","service":"rds","sku":"db.r6g.large","quantity":1,"attributes":{"engine":"postgres","multiAZ":"true"}}]},
+       "instance:reporting-replica-1":{"parameters":{"randomDelaySeconds":3,"failureMode":"none"},
+       "operationTime":"__VALID_FROM__","generatedId":"b1c2d3e4-1111-4a5b-8c6d-0e1f2a3b4c01","targetName":"reporting-db",
+       "costUnits":[{"resourceKey":"instance:reporting-replica-1","service":"rds","sku":"db.t4g.medium","quantity":1,"attributes":{"engine":"postgres"}}]},
+       "instance:reporting-replica-2":{"parameters":{"randomDelaySeconds":3,"failureMode":"none"},
+       "operationTime":"__VALID_FROM__","generatedId":"b1c2d3e4-2222-4a5b-8c6d-0e1f2a3b4c02","targetName":"reporting-db",
+       "costUnits":[{"resourceKey":"instance:reporting-replica-2","service":"rds","sku":"db.t4g.small","quantity":1,"attributes":{"engine":"postgres"}}]},
+       "instance:reporting-replica-3":{"parameters":{"randomDelaySeconds":3,"failureMode":"none"},
+       "operationTime":"__VALID_FROM__","generatedId":"b1c2d3e4-3333-4a5b-8c6d-0e1f2a3b4c03","targetName":"reporting-db",
+       "costUnits":[{"resourceKey":"instance:reporting-replica-3","service":"rds","sku":"db.t4g.medium","quantity":1,"attributes":{"engine":"postgres"}}]},
+       "instance:reporting-replica-4":{"parameters":{"randomDelaySeconds":3,"failureMode":"none"},
+       "operationTime":"__VALID_FROM__","generatedId":"b1c2d3e4-4444-4a5b-8c6d-0e1f2a3b4c04","targetName":"reporting-db",
+       "costUnits":[{"resourceKey":"instance:reporting-replica-4","service":"rds","sku":"db.t4g.small","quantity":1,"attributes":{"engine":"postgres"}}]},
+       "instance:reporting-replica-5":{"parameters":{"randomDelaySeconds":3,"failureMode":"none"},
+       "operationTime":"__VALID_FROM__","generatedId":"b1c2d3e4-5555-4a5b-8c6d-0e1f2a3b4c05","targetName":"reporting-db",
+       "costUnits":[{"resourceKey":"instance:reporting-replica-5","service":"rds","sku":"db.t4g.large","quantity":1,"attributes":{"engine":"postgres"}}]}},
      "status":{"reporting-db":{"lastReportedAt":"__VALID_FROM__"}}}

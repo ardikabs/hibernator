@@ -2737,6 +2737,8 @@ components:
           type: string
         fallbackRegion:
           type: string
+        connector:
+          $ref: "#/components/schemas/ConnectorRef"
         hourlySavingsUSD:
           type: number
           format: double

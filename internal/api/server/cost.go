@@ -192,8 +192,17 @@ func toV1PlanCostProjection(proj cost.PlanProjection, redactResourceKeys bool) v
 				})
 			}
 		}
+		var connector *v1.ConnectorRef
+		if t.Connector != nil {
+			connector = &v1.ConnectorRef{
+				Kind:      v1.ConnectorKind(t.Connector.Kind),
+				Name:      t.Connector.Name,
+				Namespace: optString(t.Connector.Namespace),
+			}
+		}
 		targets = append(targets, v1.TargetCostProjection{
 			Target:              t.Target,
+			Connector:           connector,
 			Executor:            t.Executor,
 			Status:              v1.CostTargetStatus(t.Status),
 			Region:              optString(t.Region),

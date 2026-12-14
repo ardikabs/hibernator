@@ -153,10 +153,18 @@ func TestProjectPlan_ActiveAndHibernated(t *testing.T) {
 	// WorkloadScaler target reported as unsupported
 	assert.Equal(t, TargetStatusUnsupported, res.Targets[2].Status)
 
+	// Connector reference is exposed for every target, with the namespace defaulted to the plan's.
+	require.NotNil(t, res.Targets[0].Connector)
+	assert.Equal(t, ConnectorRef{Kind: "CloudProvider", Name: "aws-sg", Namespace: "default"}, *res.Targets[0].Connector)
+	require.NotNil(t, res.Targets[2].Connector)
+	assert.Equal(t, ConnectorRef{Kind: "K8SCluster", Name: "staging-eks", Namespace: "default"}, *res.Targets[2].Connector)
+
 	// Region override to us-east-1 recalculates immediately (1.0x)
 	resUS := proj.ProjectPlan(plan, cm, connectors, nil, now, "us-east-1")
 	assert.Equal(t, "us-east-1", resUS.AppliedRegionOverride)
 	assert.InDelta(t, 2*0.096+0.215*2, resUS.HourlySavingsUSD, 0.001)
+	require.NotNil(t, resUS.Targets[0].Connector, "connector is kept when a region override is applied")
+	assert.Equal(t, "aws-sg", resUS.Targets[0].Connector.Name)
 
 	// When Active with IsLive=false (consumed after wakeup), projection still works!
 	planActive := plan.DeepCopy()
