@@ -83,6 +83,30 @@ const sampleProjection: PlanCostProjection = {
 };
 
 describe("CostProjectionView", () => {
+  it("explains every headline metric with an info hint", () => {
+    const html = renderToStaticMarkup(
+      <CostProjectionView
+        planTimezone="UTC"
+        loading={false}
+        data={sampleProjection}
+        error={null}
+        selectedRegion=""
+        onRegionChange={() => {}}
+      />,
+    );
+
+    for (const label of [
+      "estimated hourly savings",
+      "projected weekly savings",
+      "projected monthly savings",
+      "saved this cycle",
+      "projected savings until wakeup",
+    ]) {
+      expect(html).toContain(`aria-label="About ${label}"`);
+    }
+    expect(html).toContain("30-day month");
+  });
+
   it("renders headline metrics, live cycle progress, SKU breakdown, and unsupported targets", () => {
     const html = renderToStaticMarkup(
       <CostProjectionView
