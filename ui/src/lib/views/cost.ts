@@ -2,6 +2,8 @@ import type {
   CostDataFreshness,
   CostPriceSource,
   CostTargetStatus,
+  CostUnitEstimate,
+  TargetCostProjection,
 } from "@/lib/api/types";
 
 const CURRENCY_WHOLE = new Intl.NumberFormat("en-US", {
@@ -126,4 +128,45 @@ export function formatUnitAttributes(attrs?: Record<string, string>): string {
     parts.push("Spot");
   }
   return parts.join(" · ");
+}
+
+export interface AggregatedCostUnit {
+  sku: string;
+  count: number;
+  attributeLabel: string;
+  priceSource: CostPriceSource;
+  matched: boolean;
+}
+
+/**
+ * Collapses per-resource cost units into one row per distinct
+ * SKU + attributes + price source, summing quantities. First-seen order is kept.
+ */
+export function aggregateCostUnits(units: CostUnitEstimate[]): AggregatedCostUnit[] {
+  const groups = new Map<string, AggregatedCostUnit>();
+  for (const unit of units) {
+    const attributeLabel = formatUnitAttributes(unit.attributes);
+    const key = [unit.sku, attributeLabel, unit.priceSource, unit.matched].join("\u0000");
+    const count = Math.max(unit.quantity, 1);
+    const existing = groups.get(key);
+    if (existing) {
+      existing.count += count;
+    } else {
+      groups.set(key, {
+        sku: unit.sku,
+        count,
+        attributeLabel,
+        priceSource: unit.priceSource,
+        matched: unit.matched,
+      });
+    }
+  }
+  return Array.from(groups.values());
+}
+
+/** Renders a target's connector as "namespace/name" (kind is shown separately). */
+export function formatConnectorRef(
+  connector: NonNullable<TargetCostProjection["connector"]>,
+): string {
+  return connector.namespace ? `${connector.namespace}/${connector.name}` : connector.name;
 }

@@ -1119,6 +1119,7 @@ export interface components {
             status: components["schemas"]["CostTargetStatus"];
             region?: string;
             fallbackRegion?: string;
+            connector?: components["schemas"]["ConnectorRef"];
             /** Format: double */
             hourlySavingsUSD: number;
             /** Format: double */

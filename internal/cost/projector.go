@@ -55,6 +55,14 @@ type UnitEstimate struct {
 	Attributes     map[string]string `json:"attributes,omitempty"`
 }
 
+// ConnectorRef identifies the connector a target is bound to. Namespace is always
+// resolved (defaults to the plan namespace when the target omits it).
+type ConnectorRef struct {
+	Kind      string `json:"kind"`
+	Name      string `json:"name"`
+	Namespace string `json:"namespace"`
+}
+
 // TargetProjection is the best-effort projection for a single target in a HibernatePlan.
 type TargetProjection struct {
 	Target              string         `json:"target"`
@@ -62,6 +70,7 @@ type TargetProjection struct {
 	Status              TargetStatus   `json:"status"`
 	Region              string         `json:"region,omitempty"`
 	FallbackRegion      string         `json:"fallbackRegion,omitempty"`
+	Connector           *ConnectorRef  `json:"connector,omitempty"`
 	HourlySavingsUSD    float64        `json:"hourlySavingsUSD"`
 	ProjectedWeeklyUSD  float64        `json:"projectedWeeklyUSD"`
 	ProjectedMonthlyUSD float64        `json:"projectedMonthlyUSD"`
@@ -361,9 +370,18 @@ func (p *Projector) projectTarget(
 	connectors ConnectorLookup,
 	regionOverride string,
 ) (TargetProjection, DataFreshness, *time.Time) {
+	connectorNS := target.ConnectorRef.Namespace
+	if connectorNS == "" {
+		connectorNS = planNamespace
+	}
 	tp := TargetProjection{
 		Target:   target.Name,
 		Executor: target.Type,
+		Connector: &ConnectorRef{
+			Kind:      target.ConnectorRef.Kind,
+			Name:      target.ConnectorRef.Name,
+			Namespace: connectorNS,
+		},
 	}
 
 	var fp executor.CostFootprinter

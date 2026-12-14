@@ -1835,6 +1835,7 @@ type Target struct {
 
 // TargetCostProjection defines model for TargetCostProjection.
 type TargetCostProjection struct {
+	Connector           *ConnectorRef      `json:"connector,omitempty"`
 	Executor            string             `json:"executor"`
 	FallbackRegion      *string            `json:"fallbackRegion,omitempty"`
 	HourlySavingsUSD    float64            `json:"hourlySavingsUSD"`

@@ -30,6 +30,7 @@ const sampleProjection: PlanCostProjection = {
       executor: "ec2",
       status: "estimated",
       region: "ap-southeast-1",
+      connector: { kind: "CloudProvider", name: "aws-prod", namespace: "team-a" },
       hourlySavingsUSD: 0.2304,
       projectedWeeklyUSD: 22.58,
       projectedMonthlyUSD: 96.77,
@@ -106,6 +107,9 @@ describe("CostProjectionView", () => {
     expect(html).toContain("postgres · Multi-AZ");
     expect(html).toContain("Not estimable");
     expect(html).toContain("ap-southeast-1");
+    expect(html).toContain("via CloudProvider team-a/aws-prod");
+    expect(html).toContain("Auto · per target connector region");
+    expect(html).not.toContain("Connector default");
   });
 
   it("renders awaiting snapshot state when no restore data exists", () => {
