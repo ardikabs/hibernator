@@ -15,6 +15,15 @@ image:
     pullPolicy: Always
     tag: ""
 
+  # image.ui -- Container image configuration for hibernator-ui (used when ui.enabled=true).
+  ui:
+    # image.ui.repository -- Container image repository for hibernator-ui.
+    repository: ghcr.io/ardikabs/hibernator-ui
+    # image.ui.pullPolicy -- Image pull policy for hibernator-ui.
+    pullPolicy: IfNotPresent
+    # image.ui.tag -- Image tag for hibernator-ui (defaults to chart appVersion when empty).
+    tag: ""
+
 # imagePullSecrets -- Optional array of image pull secrets for private registries. Example:
 imagePullSecrets: []
 
@@ -337,15 +346,6 @@ ui:
 
   # ui.replicaCount -- Number of hibernator-ui replicas.
   replicaCount: 2
-
-  # ui.image -- Container image configuration for hibernator-ui.
-  image:
-    # ui.image.repository -- Container image repository for hibernator-ui.
-    repository: ghcr.io/ardikabs/hibernator-ui
-    # ui.image.pullPolicy -- Image pull policy for hibernator-ui.
-    pullPolicy: IfNotPresent
-    # ui.image.tag -- Image tag for hibernator-ui (defaults to chart appVersion when empty).
-    tag: ""
 
   # ui.port -- Container HTTP port for hibernator-ui.
   port: 3000
