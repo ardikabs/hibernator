@@ -1,3 +1,13 @@
+<a name="v1.9.1"></a>
+
+## [v1.9.1](https://github.com/ardikabs/hibernator/compare/v1.9.0...v1.9.1) (2026-12-14)
+
+
+### 🐛 Bug Fixes
+
+* **ui:** clearer cost projection panel and aligned schedule panel ([#236](https://github.com/ardikabs/hibernator/issues/236))
+
+
 <a name="v1.9.0"></a>
 
 ## [v1.9.0](https://github.com/ardikabs/hibernator/compare/v1.8.3...v1.9.0) (2026-12-14)
