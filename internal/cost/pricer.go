@@ -8,9 +8,6 @@ Licensed under the Apache License, Version 2.0.
 package cost
 
 import (
-	_ "embed"
-	"encoding/json"
-	"fmt"
 	"math"
 	"sort"
 	"strings"
@@ -18,9 +15,6 @@ import (
 
 	"github.com/ardikabs/hibernator/internal/executor"
 )
-
-//go:embed rates/aws.json
-var embeddedAWSRatesJSON []byte
 
 // DefaultBaselineRegion is the fallback AWS pricing region when no region is
 // supplied or a requested region is not present in the rate card.
@@ -49,7 +43,7 @@ const (
 // ServiceRates defines pricing rules for one cloud service (e.g. ec2, rds).
 type ServiceRates struct {
 	// BaseRates maps SKU -> hourly on-demand USD rate in the rate card's defaultRegion.
-	BaseRates map[string]float64 `json:"baseRates"`
+	BaseRates map[string]float64 `json:"baseRates,omitempty"`
 
 	// AttributeMultipliers maps "attrKey:attrValue" -> multiplicative factor
 	// (e.g. "multiAZ:true": 2.0, "os:windows": 1.85).
@@ -59,6 +53,38 @@ type ServiceRates struct {
 	// Checked before BaseRates * RegionMultipliers, enabling drop-in per-region
 	// SKU pricing without changing lookup code.
 	RegionOverrides map[string]map[string]float64 `json:"regionOverrides,omitempty"`
+
+	// VariantDimensions lists the unit attribute names that select a price
+	// variant, in key order (e.g. ["engine", "multiAZ"]). Names are used exactly
+	// as spelled when reading unit attributes.
+	VariantDimensions []string `json:"variantDimensions,omitempty"`
+
+	// VariantDefaults supplies the dimension value used when a unit omits the
+	// attribute (e.g. {"os": "linux"}).
+	VariantDefaults map[string]string `json:"variantDefaults,omitempty"`
+
+	// Variants holds exact official rates indexed [variantKey][region][sku].
+	// variantKey is "dim=value" pairs joined by "," in VariantDimensions order,
+	// lowercased (e.g. "engine=postgres,multiaz=false"). When non-empty the
+	// service is priced from here and multipliers are not applied.
+	Variants map[string]map[string]map[string]float64 `json:"variants,omitempty"`
+
+	// SpotDiscountPct holds the Spot discount percentage (0-100) indexed
+	// [region][os][sku].
+	SpotDiscountPct map[string]map[string]map[string]float64 `json:"spotDiscountPct,omitempty"`
+}
+
+// RateCardSource records the official data a generated rate card came from.
+type RateCardSource struct {
+	Entries []SourceEntry `json:"entries"`
+}
+
+// SourceEntry describes one upstream dataset behind a generated rate card.
+type SourceEntry struct {
+	Offer       string `json:"offer"`
+	URL         string `json:"url"`
+	Version     string `json:"version"`
+	PublishedAt string `json:"publishedAt"`
 }
 
 // RateCard is the serializable pricing table for a cloud provider.
@@ -67,8 +93,9 @@ type RateCard struct {
 	Version           string                  `json:"version"`
 	Currency          string                  `json:"currency"`
 	DefaultRegion     string                  `json:"defaultRegion"`
-	RegionMultipliers map[string]float64      `json:"regionMultipliers"`
+	RegionMultipliers map[string]float64      `json:"regionMultipliers,omitempty"`
 	Services          map[string]ServiceRates `json:"services"`
+	Source            *RateCardSource         `json:"source,omitempty"`
 }
 
 // PriceResult reports a resolved hourly rate for a single CostUnit (per unit, before Quantity).
@@ -78,6 +105,21 @@ type PriceResult struct {
 	FallbackRegion string
 	Source         PriceSource
 	Matched        bool
+
+	// SpotDiscountPct is the discount (0-100) applied to the on-demand rate for
+	// Spot units; zero when none was applied.
+	SpotDiscountPct float64
+
+	// SpotUnavailable is set when a Spot unit had no advisor entry and was
+	// priced at the on-demand rate instead.
+	SpotUnavailable bool
+
+	// RegionDataStatus is empty when the requested region's rate data is ready.
+	// "loading" or "unavailable" means the unit was priced from the default
+	// region (or not priced at all) because the requested region's data is not
+	// available yet, so callers can say why a region looks missing instead of
+	// presenting the fallback price as that region's.
+	RegionDataStatus string
 }
 
 // Pricer resolves best-effort on-demand hourly compute rates for CostUnits.
@@ -99,16 +141,6 @@ type StaticPricer struct {
 }
 
 var _ Pricer = (*StaticPricer)(nil)
-
-// NewEmbeddedAWSPricer constructs a StaticPricer from the embedded AWS rate card.
-// defaultRegion sets the server's preferred default region (falls back to us-east-1 when blank).
-func NewEmbeddedAWSPricer(defaultRegion string) (*StaticPricer, error) {
-	var card RateCard
-	if err := json.Unmarshal(embeddedAWSRatesJSON, &card); err != nil {
-		return nil, fmt.Errorf("parse embedded AWS rate card: %w", err)
-	}
-	return NewStaticPricer(card, defaultRegion)
-}
 
 // NewStaticPricer constructs a StaticPricer from card and defaultRegion.
 func NewStaticPricer(card RateCard, defaultRegion string) (*StaticPricer, error) {
@@ -142,6 +174,8 @@ func NewStaticPricer(card RateCard, defaultRegion string) (*StaticPricer, error)
 				}
 				svc.AttributeMultipliers = normalized
 			}
+			svc.Variants = normalizeVariants(svc.Variants)
+			svc.SpotDiscountPct = normalizeSpotDiscounts(svc.SpotDiscountPct)
 			normalizedServices[key] = svc
 		}
 		card.Services = normalizedServices
@@ -153,6 +187,40 @@ func NewStaticPricer(card RateCard, defaultRegion string) (*StaticPricer, error)
 	}
 	p.rebuildRegionList()
 	return p, nil
+}
+
+// normalizeVariants lowercases whole variant keys so lookups match regardless of
+// how the generator or an attribute spelled dimension names and values.
+func normalizeVariants(in map[string]map[string]map[string]float64) map[string]map[string]map[string]float64 {
+	if len(in) == 0 {
+		return in
+	}
+	out := make(map[string]map[string]map[string]float64, len(in))
+	for k, v := range in {
+		nk := strings.ToLower(strings.TrimSpace(k))
+		if nk == "" {
+			continue
+		}
+		out[nk] = v
+	}
+	return out
+}
+
+// normalizeSpotDiscounts lowercases the OS level, which unit attributes supply
+// in arbitrary case.
+func normalizeSpotDiscounts(in map[string]map[string]map[string]float64) map[string]map[string]map[string]float64 {
+	if len(in) == 0 {
+		return in
+	}
+	out := make(map[string]map[string]map[string]float64, len(in))
+	for region, byOS := range in {
+		n := make(map[string]map[string]float64, len(byOS))
+		for os, skus := range byOS {
+			n[strings.ToLower(strings.TrimSpace(os))] = skus
+		}
+		out[region] = n
+	}
+	return out
 }
 
 func normalizeAttrMultiplierKey(raw string) string {
@@ -240,6 +308,13 @@ func (p *StaticPricer) rebuildRegionList() {
 				seen[r] = struct{}{}
 			}
 		}
+		for _, byRegion := range svc.Variants {
+			for r := range byRegion {
+				if r != "" {
+					seen[r] = struct{}{}
+				}
+			}
+		}
 	}
 	out := make([]string, 0, len(seen))
 	for r := range seen {
@@ -294,6 +369,10 @@ func (p *StaticPricer) PriceUnit(unit executor.CostUnit, region string) PriceRes
 	sku := strings.TrimSpace(unit.SKU)
 	if sku == "" {
 		return PriceResult{ResolvedRegion: reqRegion, Source: PriceSourceUnknown, Matched: false}
+	}
+
+	if len(svc.Variants) > 0 {
+		return p.priceVariantUnit(svc, unit, sku, reqRegion)
 	}
 
 	var (
@@ -357,6 +436,88 @@ func (p *StaticPricer) PriceUnit(unit executor.CostUnit, region string) PriceRes
 		Source:         source,
 		Matched:        true,
 	}
+}
+
+// priceVariantUnit prices a unit from a generated card's exact per-variant
+// rates. Multipliers are skipped because each variant rate already embeds the
+// OS/engine/multi-AZ surcharge and the regional price.
+func (p *StaticPricer) priceVariantUnit(svc ServiceRates, unit executor.CostUnit, sku, reqRegion string) PriceResult {
+	unmatched := PriceResult{ResolvedRegion: reqRegion, Source: PriceSourceUnknown, Matched: false}
+
+	byRegion, ok := svc.Variants[variantKey(svc, unit)]
+	if !ok {
+		return unmatched
+	}
+
+	var (
+		hourly         float64
+		resolvedRegion = reqRegion
+		fallbackRegion string
+		source         PriceSource
+	)
+	if regRates, hasRegion := byRegion[reqRegion]; hasRegion {
+		hourly = regRates[sku]
+		source = PriceSourceExactRegion
+	} else {
+		hourly = byRegion[p.card.DefaultRegion][sku]
+		resolvedRegion = p.card.DefaultRegion
+		fallbackRegion = p.card.DefaultRegion
+		source = PriceSourceDefaultFallback
+	}
+	if hourly <= 0 {
+		return unmatched
+	}
+
+	res := PriceResult{
+		ResolvedRegion: resolvedRegion,
+		FallbackRegion: fallbackRegion,
+		Source:         source,
+		Matched:        true,
+	}
+
+	if strings.EqualFold(strings.TrimSpace(unit.Attributes["capacityType"]), "spot") {
+		if pct, found := p.spotDiscount(svc, unit, sku, resolvedRegion); found {
+			hourly *= 1 - pct/100
+			res.SpotDiscountPct = pct
+		} else {
+			res.SpotUnavailable = true
+		}
+	}
+
+	res.HourlyUSD = roundFloat(hourly, 4)
+	return res
+}
+
+// spotDiscount looks up the advisor discount for the region the rate was
+// resolved to and no other: a discount borrowed from a different region would
+// be presented as that region's price. A missing entry reports not-found so the
+// caller flags the on-demand rate as an upper bound.
+func (p *StaticPricer) spotDiscount(svc ServiceRates, unit executor.CostUnit, sku, region string) (float64, bool) {
+	byOS := svc.SpotDiscountPct[region]
+	osName := strings.ToLower(strings.TrimSpace(unit.Attributes["os"]))
+	if osName == "" {
+		osName = "linux"
+	}
+	pct, found := byOS[osName][sku]
+	if !found || pct < 0 || pct > 100 {
+		return 0, false
+	}
+	return pct, true
+}
+
+// variantKey builds the lowercased "dim=value,..." key for a unit. Dimension
+// names are read from attributes exactly as spelled in VariantDimensions (the
+// RDS executor emits "multiAZ"); only the key as a whole is lowercased.
+func variantKey(svc ServiceRates, unit executor.CostUnit) string {
+	parts := make([]string, 0, len(svc.VariantDimensions))
+	for _, dim := range svc.VariantDimensions {
+		val := strings.TrimSpace(unit.Attributes[dim])
+		if val == "" {
+			val = svc.VariantDefaults[dim]
+		}
+		parts = append(parts, dim+"="+val)
+	}
+	return strings.ToLower(strings.Join(parts, ","))
 }
 
 func roundFloat(v float64, decimals int) float64 {

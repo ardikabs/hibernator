@@ -10,6 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 	_ "time/tzdata"
@@ -37,6 +38,7 @@ import (
 	"github.com/ardikabs/hibernator/internal/api/auth"
 	"github.com/ardikabs/hibernator/internal/api/server"
 	"github.com/ardikabs/hibernator/internal/cost"
+	"github.com/ardikabs/hibernator/internal/cost/catalog"
 	"github.com/ardikabs/hibernator/internal/jobresources"
 	"github.com/ardikabs/hibernator/internal/metrics"
 	"github.com/ardikabs/hibernator/internal/provider"
@@ -94,6 +96,8 @@ type Options struct {
 	RBACConfigMapNamespace  string
 	RBACConfigMapName       string
 	CostDefaultRegion       string
+	CostRatesDir            string
+	CostRatesDownload       bool
 }
 
 // ParseFlags parses command-line flags and environment variables.
@@ -179,12 +183,30 @@ func registerFlags(fs *flag.FlagSet, opts *Options, showVersion *bool) *zap.Opti
 		"Name of the Casbin RBAC policy ConfigMap.")
 	fs.StringVar(&opts.CostDefaultRegion, "cost-default-region", envutil.GetString("COST_DEFAULT_REGION", cost.DefaultBaselineRegion),
 		"Default AWS region used for best-effort cost projections when a target's connector does not specify one.")
+	fs.StringVar(&opts.CostRatesDir, "cost-rates-dir", envutil.GetString("COST_RATES_DIR", defaultCostRatesDir()),
+		"Directory holding the cost rate data, one small file per AWS region. It is a cache of official AWS prices "+
+			"that the controller downloads itself, once per region, and then uses as stored. Delete a region's file "+
+			"(aws/<region>.json) or the whole directory to have it downloaded again. "+
+			"Defaults to a cost-rates directory next to the controller binary.")
+	fs.BoolVar(&opts.CostRatesDownload, "cost-rates-download", envutil.GetBool("COST_RATES_DOWNLOAD", true),
+		"Download cost rates from AWS. Set to false to turn the download off; only rates already in the cost rates directory are used, and regions without them report pricing as unavailable.")
 
 	zapOpts := &zap.Options{
 		Development: true,
 	}
 	zapOpts.BindFlags(fs)
 	return zapOpts
+}
+
+// defaultCostRatesDir is the cost-rates directory next to the controller binary,
+// where the container image puts it. The working directory is only the fallback
+// because it is not stable across how the process is started.
+func defaultCostRatesDir() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return "cost-rates"
+	}
+	return filepath.Join(filepath.Dir(exe), "cost-rates")
 }
 
 // Run starts the hibernator controller manager, optionally with hibernator-api.
@@ -376,6 +398,8 @@ func buildAPIAuthenticator(mgr ctrl.Manager, opts Options, clk clock.Clock, log 
 // setupAPIServer registers hibernator-api with mgr and returns its stream bus
 // so the runner streaming publisher can bridge events onto it.
 func setupAPIServer(ctx context.Context, mgr ctrl.Manager, opts Options, clk clock.Clock, log logr.Logger) (server.StreamBus, func(), error) {
+	costDefaultRegion := resolveCostDefaultRegion(opts.CostDefaultRegion, log)
+
 	authenticator, err := buildAPIAuthenticator(mgr, opts, clk, log)
 	if err != nil {
 		return nil, nil, err
@@ -401,6 +425,10 @@ func setupAPIServer(ctx context.Context, mgr ctrl.Manager, opts Options, clk clo
 		return nil, nil, fmt.Errorf("create auth middleware: %w", err)
 	}
 
+	// Rate data is served from this catalog and filled by the runner registered
+	// below, so the API starts answering before any download has finished.
+	costCatalog := catalog.NewCatalog(costDefaultRegion)
+
 	apiSrv, err := server.New(server.Config{
 		BindAddr:          opts.APIBindAddress,
 		Client:            mgr.GetClient(),
@@ -412,7 +440,8 @@ func setupAPIServer(ctx context.Context, mgr ctrl.Manager, opts Options, clk clo
 		Clock:             clk,
 		Logger:            log.WithName("http"),
 		ValkeyConfigured:  opts.ValkeyAddr != "",
-		CostDefaultRegion: opts.CostDefaultRegion,
+		CostPricer:        costCatalog,
+		CostDefaultRegion: costDefaultRegion,
 	})
 	if err != nil {
 		cleanup()
@@ -430,6 +459,21 @@ func setupAPIServer(ctx context.Context, mgr ctrl.Manager, opts Options, clk clo
 		cleanup()
 		return nil, nil, fmt.Errorf("register API server with manager: %w", err)
 	}
+	// Every replica serves projections, so each keeps its own catalog filled. The
+	// runner lists plans through the manager's cluster-wide cached client, so its
+	// demand tracking costs no extra API calls.
+	if err := mgr.Add(&catalog.Runner{
+		Catalog:       costCatalog,
+		Store:         catalog.Store{Dir: opts.CostRatesDir},
+		Fetcher:       catalog.NewFetcher(),
+		Regions:       server.NewPlanRegionSource(mgr.GetClient(), costDefaultRegion),
+		DefaultRegion: costDefaultRegion,
+		Download:      opts.CostRatesDownload,
+		Log:           log.WithName("cost-rates"),
+	}); err != nil {
+		cleanup()
+		return nil, nil, fmt.Errorf("register cost rates runner with manager: %w", err)
+	}
 	// The API Service selects controller pods, so readiness must wait for the
 	// API listener; otherwise rollouts route UI traffic to an unbound port.
 	if err := mgr.AddReadyzCheck("api-server", apiSrv.ReadyCheck); err != nil {
@@ -438,6 +482,25 @@ func setupAPIServer(ctx context.Context, mgr ctrl.Manager, opts Options, clk clo
 	}
 
 	return backends.bus, cleanup, nil
+}
+
+// resolveCostDefaultRegion applies the flag's default and replaces a value that
+// could not be used in a download URL or a file path with the baseline region.
+// Pricing is optional and best effort, so a typo in this flag must degrade cost
+// projections to the baseline region rather than stop the controller, which also
+// runs scheduling. The catalog does not validate its default region itself.
+func resolveCostDefaultRegion(region string, log logr.Logger) string {
+	region = strings.TrimSpace(region)
+	if region == "" {
+		return cost.DefaultBaselineRegion
+	}
+	if !catalog.ValidRegion(region) {
+		log.Error(fmt.Errorf("invalid --cost-default-region %q: expected an AWS region such as %s", region, cost.DefaultBaselineRegion),
+			"invalid --cost-default-region; using "+cost.DefaultBaselineRegion+" instead, cost projections are served for that region",
+			"flag", "--cost-default-region", "value", region, "fallback", cost.DefaultBaselineRegion)
+		return cost.DefaultBaselineRegion
+	}
+	return region
 }
 
 func loadInitialRBACPolicy(ctx context.Context, mgr ctrl.Manager, enforcer *auth.Enforcer, namespace, name string, recorder events.EventRecorder, log logr.Logger) {

@@ -161,6 +161,22 @@ func (s *Server) loadPlanConnectors(ctx context.Context, plan *hibernatorv1alpha
 	return lookup
 }
 
+// optFloat64 and optBool omit zero values so on-demand units serialize exactly
+// as they did before the spot fields existed.
+func optFloat64(v float64) *float64 {
+	if v == 0 {
+		return nil
+	}
+	return &v
+}
+
+func optBool(v bool) *bool {
+	if !v {
+		return nil
+	}
+	return &v
+}
+
 func toV1PlanCostProjection(proj cost.PlanProjection, redactResourceKeys bool) v1.PlanCostProjection {
 	targets := make([]v1.TargetCostProjection, 0, len(proj.Targets))
 	for _, t := range proj.Targets {
@@ -189,6 +205,9 @@ func toV1PlanCostProjection(proj cost.PlanProjection, redactResourceKeys bool) v
 					PriceSource:    v1.CostPriceSource(u.PriceSource),
 					Matched:        u.Matched,
 					Attributes:     attrs,
+
+					SpotDiscountPct: optFloat64(u.SpotDiscountPct),
+					SpotUnavailable: optBool(u.SpotUnavailable),
 				})
 			}
 		}
@@ -242,7 +261,13 @@ func toV1PlanCostProjection(proj cost.PlanProjection, redactResourceKeys bool) v
 		TotalTargets:             proj.TotalTargets,
 		DataFreshness:            v1.CostDataFreshness(proj.DataFreshness),
 		CapturedAt:               proj.CapturedAt,
-		Targets:                  targets,
+		PricingData: v1.PricingData{
+			Status:             v1.PricingDataStatus(proj.PricingData.Status),
+			LoadingRegions:     proj.PricingData.LoadingRegions,
+			UnavailableRegions: proj.PricingData.UnavailableRegions,
+			FallbackRegion:     optString(proj.PricingData.FallbackRegion),
+		},
+		Targets: targets,
 	}
 }
 
@@ -257,6 +282,7 @@ func toV1PlanCostSummary(sum *cost.PlanSummary) *v1.PlanCostSummary {
 		EstimatedTargets:    sum.EstimatedTargets,
 		TotalTargets:        sum.TotalTargets,
 		DataFreshness:       v1.CostDataFreshness(sum.DataFreshness),
+		PricingPartial:      optBool(sum.PricingPartial),
 	}
 }
 
@@ -268,6 +294,7 @@ func toV1FleetCostSummary(sum cost.FleetSummary) *v1.FleetCostSummary {
 		EstimatedPlans:      sum.EstimatedPlans,
 		TotalPlans:          sum.TotalPlans,
 		DefaultRegion:       sum.DefaultRegion,
+		PricingPartial:      optBool(sum.PricingPartial),
 	}
 }
 

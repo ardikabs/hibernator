@@ -5,6 +5,7 @@ import (
 	"flag"
 	"io"
 	"net"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -32,6 +33,7 @@ import (
 
 	"github.com/ardikabs/hibernator/internal/api/auth"
 	"github.com/ardikabs/hibernator/internal/api/server"
+	"github.com/ardikabs/hibernator/internal/cost/catalog"
 	"github.com/ardikabs/hibernator/internal/jobresources"
 	"github.com/ardikabs/hibernator/internal/metrics"
 	"github.com/ardikabs/hibernator/internal/streaming/pubsub"
@@ -229,19 +231,30 @@ func TestSetupAPIServer(t *testing.T) {
 		defer cancel()
 
 		mgr := newAPISpyManager()
+		ratesDir := t.TempDir()
 		bus, cleanup, err := setupAPIServer(ctx, mgr, Options{
 			EnableAPIServer:       true,
 			APITrustedSANamespace: "hibernator-system",
 			APITrustedSAName:      "hibernator-ui",
 			APIBindAddress:        "127.0.0.1:0",
+			CostRatesDir:          ratesDir,
+			CostRatesDownload:     true,
 		}, clk, logr.Discard())
 		require.NoError(t, err)
 		defer cleanup()
 
-		require.Len(t, mgr.added, 1)
+		require.Len(t, mgr.added, 2)
 		apiSrv, ok := mgr.added[0].(*server.Server)
 		require.True(t, ok, "the API server must be added directly, not wrapped; got %T", mgr.added[0])
 		assert.False(t, apiSrv.NeedLeaderElection())
+
+		// Every replica serves projections, so every replica needs the runner that fills its catalog.
+		ratesRunner, ok := mgr.added[1].(*catalog.Runner)
+		require.True(t, ok, "the cost rates runner must be added directly; got %T", mgr.added[1])
+		assert.False(t, ratesRunner.NeedLeaderElection())
+		assert.True(t, ratesRunner.Download)
+		assert.Equal(t, "us-east-1", ratesRunner.DefaultRegion, "a blank flag falls back to the baseline region")
+		assert.Equal(t, ratesDir, ratesRunner.Store.Dir)
 
 		// Readiness is gated on the API listener, not on /api/v1/healthz.
 		check, ok := mgr.readyz["api-server"]
@@ -398,6 +411,87 @@ func TestRegisterFlagsDefaultsAndEnv(t *testing.T) {
 		require.NoError(t, fs.Parse([]string{"--enable-api-server=false"}))
 
 		assert.False(t, opts.EnableAPIServer)
+	})
+}
+
+func TestApp_CostRatesFlagsDefaults(t *testing.T) {
+	parse := func(t *testing.T, args ...string) Options {
+		t.Helper()
+		fs := flag.NewFlagSet("test-cost-rates", flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		var opts Options
+		var showVersion bool
+		registerFlags(fs, &opts, &showVersion)
+		require.NoError(t, fs.Parse(args))
+		return opts
+	}
+
+	t.Run("defaults", func(t *testing.T) {
+		opts := parse(t)
+
+		assert.True(t, filepath.IsAbs(opts.CostRatesDir), "the default must not depend on the working directory: %s", opts.CostRatesDir)
+		assert.Equal(t, "cost-rates", filepath.Base(opts.CostRatesDir))
+		assert.True(t, opts.CostRatesDownload)
+		assert.Equal(t, "us-east-1", opts.CostDefaultRegion)
+	})
+
+	t.Run("env overrides", func(t *testing.T) {
+		t.Setenv("COST_RATES_DIR", "/var/lib/hibernator/rates")
+		t.Setenv("COST_RATES_DOWNLOAD", "false")
+
+		opts := parse(t)
+
+		assert.Equal(t, "/var/lib/hibernator/rates", opts.CostRatesDir)
+		assert.False(t, opts.CostRatesDownload)
+	})
+
+	t.Run("flags override env", func(t *testing.T) {
+		t.Setenv("COST_RATES_DOWNLOAD", "false")
+
+		opts := parse(t, "--cost-rates-dir=/data/rates", "--cost-rates-download=true")
+
+		assert.Equal(t, "/data/rates", opts.CostRatesDir)
+		assert.True(t, opts.CostRatesDownload)
+	})
+
+	t.Run("an invalid default region degrades to the baseline instead of stopping startup", func(t *testing.T) {
+		restore := stubTokenReviewer(t)
+		defer restore()
+
+		for _, region := range []string{"us east 1", "../etc", "US-EAST-1", "us-east"} {
+			sink := &captureErrorSink{}
+			mgr := newAPISpyManager()
+			ratesDir := t.TempDir()
+			_, cleanup, err := setupAPIServer(context.Background(), mgr, Options{
+				EnableAPIServer:       true,
+				APITrustedSANamespace: "hibernator-system",
+				APITrustedSAName:      "hibernator-ui",
+				APIBindAddress:        "127.0.0.1:0",
+				CostDefaultRegion:     region,
+				CostRatesDir:          ratesDir,
+			}, clock.RealClock{}, logr.New(sink))
+			require.NoError(t, err, "a bad pricing flag must not abort startup: %q", region)
+			cleanup()
+
+			require.Len(t, mgr.added, 2, "the API server and the runner are still registered: %q", region)
+			ratesRunner, ok := mgr.added[1].(*catalog.Runner)
+			require.True(t, ok, "got %T", mgr.added[1])
+			assert.Equal(t, "us-east-1", ratesRunner.DefaultRegion, region)
+			assert.Equal(t, "us-east-1", ratesRunner.Catalog.DefaultRegion(), region)
+			assert.Equal(t, ratesDir, ratesRunner.Store.Dir)
+
+			require.Len(t, sink.errors, 1, region)
+			assert.Contains(t, sink.errors[0].Error(), "--cost-default-region")
+			assert.Contains(t, sink.errors[0].Error(), region)
+			assert.Contains(t, sink.messages[0], "us-east-1")
+		}
+	})
+
+	t.Run("a valid default region is kept without a warning", func(t *testing.T) {
+		sink := &captureErrorSink{}
+		assert.Equal(t, "eu-west-1", resolveCostDefaultRegion(" eu-west-1 ", logr.New(sink)))
+		assert.Equal(t, "us-east-1", resolveCostDefaultRegion("  ", logr.New(sink)))
+		assert.Empty(t, sink.errors)
 	})
 }
 

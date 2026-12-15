@@ -121,10 +121,15 @@ func (s *Server) GetStatusBoard(w http.ResponseWriter, r *http.Request, params v
 		}
 
 		fleetCost.TotalPlans++
-		if pc := snap.PlanCosts[plan.Namespace+"/"+plan.Name]; pc != nil && pc.EstimatedTargets > 0 && pc.HourlySavingsUSD > 0 {
-			fleetCost.EstimatedPlans++
-			fleetHourly += pc.HourlySavingsUSD
-			fleetMonthly += pc.ProjectedMonthlyUSD
+		if pc := snap.PlanCosts[plan.Namespace+"/"+plan.Name]; pc != nil {
+			if pc.PricingPartial {
+				fleetCost.PricingPartial = true
+			}
+			if pc.EstimatedTargets > 0 && pc.HourlySavingsUSD > 0 {
+				fleetCost.EstimatedPlans++
+				fleetHourly += pc.HourlySavingsUSD
+				fleetMonthly += pc.ProjectedMonthlyUSD
+			}
 		}
 
 		if !matchesStatusBoardPlanFilter(plan, phase, availableNow, team, env, params) {

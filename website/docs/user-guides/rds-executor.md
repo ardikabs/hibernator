@@ -373,6 +373,24 @@ spec:
 !!! info "Snapshot cleanup"
     Snapshots created by `snapshotBeforeStop` are not automatically deleted. You are responsible for managing snapshot lifecycle and cleanup to avoid unexpected storage costs.
 
+## Cost Projection
+
+Hibernator uses the state saved at shutdown to estimate the compute cost this target avoids while it is hibernated, as described in [Cost Projection](../concepts/cost-projection.md).
+
+**What the executor records for pricing:**
+
+- For a DB instance that was running: its instance class, engine and whether it is Multi-AZ. It is priced at the on-demand rate for that class, engine and Multi-AZ setting in the connector's region.
+- For an Aurora cluster that was running: the cluster's engine and the instance class of each member instance. Each member is priced at the single-instance rate of that class.
+
+Databases that were already stopped contribute nothing.
+
+**What it cannot see:**
+
+- Engines and editions the price list cannot price unambiguously are left unpriced: Oracle Enterprise Edition (`oracle-ee`) and `custom-*` engines. The target then shows as partial. See [Known Limitations](../concepts/cost-projection.md#known-limitations) for the engines that are priced.
+- The executor does not record the licence model or the Aurora storage type, so an Oracle Standard Two instance with its own licence is priced as "License included", and an Aurora I/O-Optimized cluster is priced at the standard instance rate.
+- Storage, backups and snapshots, which are not compute cost, and Reserved Instances or other discounts.
+- If the member instances of an Aurora cluster could not be listed at shutdown, the cluster is not priced.
+
 ## Troubleshooting
 
 ### Database not stopping

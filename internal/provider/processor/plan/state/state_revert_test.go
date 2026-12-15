@@ -7,6 +7,7 @@ package state
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -197,4 +198,105 @@ func TestRevertState_Handle_SetsOperationTrigger(t *testing.T) {
 	testPlan := plan.DeepCopy()
 	upd.Mutator.Mutate(testPlan)
 	assert.Equal(t, hibernatorv1alpha1.TriggerRevert, testPlan.Status.OperationTrigger, "revertState should set OperationTrigger=TriggerRevert")
+}
+
+// failingReader is a client.Reader whose Get always fails, simulating an
+// unreachable API server for the live annotation check.
+type failingReader struct {
+	client.Reader
+	err error
+}
+
+func (r failingReader) Get(context.Context, client.ObjectKey, client.Object, ...client.GetOption) error {
+	return r.err
+}
+
+// A stale informer snapshot can restore a revert annotation the worker already
+// consumed (failed revert wakeup). The live API object is the source of truth.
+func TestRevertState_Handle_StaleCachedAnnotation_DoesNotRevert(t *testing.T) {
+	plan := basePlanForState("p", hibernatorv1alpha1.PhaseError)
+	plan.Annotations = map[string]string{
+		wellknown.AnnotationRevert: "true",
+	}
+	plan.Spec.Targets = []hibernatorv1alpha1.Target{{Name: "db", Type: "rds"}}
+	plan.Status.CurrentCycleID = "cycle-001"
+	plan.Status.OperationTrigger = ""
+
+	// The API server copy no longer carries the annotation.
+	stored := plan.DeepCopy()
+	stored.Annotations = nil
+	c := newHandlerFakeClient(stored)
+	st := newHandlerState(plan, c)
+
+	err := st.RestoreManager.Save(context.Background(), plan.Namespace, plan.Name, "db", &restore.Data{
+		Target:   "db",
+		Executor: "rds",
+		IsLive:   true,
+	})
+	require.NoError(t, err)
+
+	h := &revertState{state: st}
+	result, err := h.Handle(context.Background())
+	require.NoError(t, err)
+	assert.False(t, result.Requeue)
+
+	select {
+	case <-planStatuses(st).C():
+		t.Fatal("no status update must be queued for a stale revert annotation")
+	default:
+	}
+	assert.NotContains(t, plan.Annotations, wellknown.AnnotationRevert,
+		"stale annotation must be dropped from the in-memory plan")
+	assert.Equal(t, hibernatorv1alpha1.PhaseError, plan.Status.Phase)
+
+	data, err := st.RestoreManager.Load(context.Background(), plan.Namespace, plan.Name, "db")
+	require.NoError(t, err)
+	require.NotNil(t, data)
+	assert.True(t, data.IsLive, "restore data must be untouched")
+}
+
+func TestRevertState_Handle_APIReaderError_DoesNotRevert(t *testing.T) {
+	plan := basePlanForState("p", hibernatorv1alpha1.PhaseError)
+	plan.Annotations = map[string]string{
+		wellknown.AnnotationRevert: "true",
+	}
+	plan.Spec.Targets = []hibernatorv1alpha1.Target{{Name: "db", Type: "rds"}}
+	plan.Status.CurrentCycleID = "cycle-001"
+
+	c := newHandlerFakeClient(plan)
+	st := newHandlerState(plan, c)
+	readErr := errors.New("apiserver unavailable")
+	st.APIReader = failingReader{err: readErr}
+
+	err := st.RestoreManager.Save(context.Background(), plan.Namespace, plan.Name, "db", &restore.Data{
+		Target:   "db",
+		Executor: "rds",
+		IsLive:   true,
+	})
+	require.NoError(t, err)
+
+	h := &revertState{state: st}
+	result, err := h.Handle(context.Background())
+	require.ErrorIs(t, err, readErr)
+	assert.False(t, result.Requeue)
+	assert.Zero(t, planStatuses(st).Len(), "revert must not proceed on unverified data")
+	assert.Equal(t, "true", plan.Annotations[wellknown.AnnotationRevert])
+}
+
+func TestRevertState_Handle_PlanGone_IsNoOp(t *testing.T) {
+	plan := basePlanForState("p", hibernatorv1alpha1.PhaseError)
+	plan.Annotations = map[string]string{
+		wellknown.AnnotationRevert: "true",
+	}
+	plan.Spec.Targets = []hibernatorv1alpha1.Target{{Name: "db", Type: "rds"}}
+
+	// The plan is not stored in the API server.
+	c := newHandlerFakeClient()
+	st := newHandlerState(plan, c)
+
+	h := &revertState{state: st}
+	result, err := h.Handle(context.Background())
+	require.NoError(t, err)
+	assert.False(t, result.Requeue)
+	assert.Zero(t, planStatuses(st).Len())
 }

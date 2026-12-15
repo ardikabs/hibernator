@@ -291,6 +291,18 @@ spec:
 3. Instances that were already stopped are left as-is
 4. After startup, instances get new public IPs unless an Elastic IP is associated
 
+## Cost Projection
+
+Hibernator uses the state saved at shutdown to estimate the compute cost this target avoids while it is hibernated, as described in [Cost Projection](../concepts/cost-projection.md).
+
+**What the executor records for pricing:** for each instance the selector matches, whether it was running, its instance type and whether it is a Windows instance. Only instances that were running count, one unit each, priced at the on-demand rate for the instance type and operating system (Linux or Windows) in the connector's region.
+
+**What it cannot see:**
+
+- Whether an instance is a Spot Instance. The executor does not record the instance lifecycle, so every instance is priced on-demand.
+- Software licences beyond Windows. Any non-Windows instance is priced as Linux.
+- Reserved Instances, Savings Plans and other discounts, and the charges that continue while instances are stopped, such as EBS volumes and Elastic IPs.
+
 ## Troubleshooting
 
 ### Instance not being stopped

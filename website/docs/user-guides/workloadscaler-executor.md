@@ -377,6 +377,10 @@ spec:
 2. For each workload, the scale subresource is updated back to the original replica count
 3. The workload controller (Deployment controller, StatefulSet controller, etc.) reconciles and creates pods
 
+## Cost Projection
+
+WorkloadScaler targets are shown as **Not estimable** in [cost projection](../concepts/cost-projection.md). Scaling replicas to zero does not stop cloud billing by itself, and the nodes the workloads ran on are already counted by the node-level executors ([EKS](eks-executor.md) and [Karpenter](karpenter-executor.md)), so estimating the workloads too would count the same savings twice.
+
 ## Troubleshooting
 
 ### Workloads not scaling down

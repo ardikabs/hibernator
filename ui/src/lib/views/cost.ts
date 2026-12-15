@@ -3,6 +3,7 @@ import type {
   CostPriceSource,
   CostTargetStatus,
   CostUnitEstimate,
+  PricingData,
   TargetCostProjection,
 } from "@/lib/api/types";
 
@@ -136,17 +137,45 @@ export interface AggregatedCostUnit {
   attributeLabel: string;
   priceSource: CostPriceSource;
   matched: boolean;
+  spotDiscountPct?: number;
+  spotUnavailable: boolean;
+}
+
+/**
+ * Text shown beside a Spot unit, or "" for on-demand units. The discount is
+ * rendered as published by AWS, whole numbers without decimals.
+ */
+export function describeSpotPricing(unit: {
+  spotDiscountPct?: number;
+  spotUnavailable?: boolean;
+}): string {
+  if (unit.spotUnavailable) {
+    return "On-demand price (spot data unavailable)";
+  }
+  if (unit.spotDiscountPct && unit.spotDiscountPct > 0) {
+    const pct = unit.spotDiscountPct;
+    return `Spot \u2212${Number.isInteger(pct) ? pct.toFixed(0) : pct.toFixed(1)}%`;
+  }
+  return "";
 }
 
 /**
  * Collapses per-resource cost units into one row per distinct
- * SKU + attributes + price source, summing quantities. First-seen order is kept.
+ * SKU + attributes + price source + spot pricing, summing quantities. First-seen order is kept.
  */
 export function aggregateCostUnits(units: CostUnitEstimate[]): AggregatedCostUnit[] {
   const groups = new Map<string, AggregatedCostUnit>();
   for (const unit of units) {
     const attributeLabel = formatUnitAttributes(unit.attributes);
-    const key = [unit.sku, attributeLabel, unit.priceSource, unit.matched].join("\u0000");
+    const spotUnavailable = unit.spotUnavailable ?? false;
+    const key = [
+      unit.sku,
+      attributeLabel,
+      unit.priceSource,
+      unit.matched,
+      unit.spotDiscountPct ?? "",
+      spotUnavailable,
+    ].join("\u0000");
     const count = Math.max(unit.quantity, 1);
     const existing = groups.get(key);
     if (existing) {
@@ -158,6 +187,8 @@ export function aggregateCostUnits(units: CostUnitEstimate[]): AggregatedCostUni
         attributeLabel,
         priceSource: unit.priceSource,
         matched: unit.matched,
+        spotDiscountPct: unit.spotDiscountPct,
+        spotUnavailable,
       });
     }
   }
@@ -169,4 +200,46 @@ export function formatConnectorRef(
   connector: NonNullable<TargetCostProjection["connector"]>,
 ): string {
   return connector.namespace ? `${connector.namespace}/${connector.name}` : connector.name;
+}
+
+/** Sentence the Status Board hint gains when any plan is priced from a fallback region. */
+export const FLEET_PRICING_PARTIAL_HINT =
+  "Some plans use fallback region prices while their region data loads.";
+
+function joinRegions(regions: string[]): string {
+  return regions.join(", ");
+}
+
+/**
+ * Notices explaining why prices may not be those of the plan's own region.
+ * Region lists hold the regions the plan asked for, never the fallback region.
+ * When nothing is priced yet (no estimable targets) a single "no estimate"
+ * notice replaces the per-region ones, since there are no prices to qualify.
+ */
+export function describePricingNotices(
+  pricing: PricingData | undefined,
+  estimatedTargets: number,
+): string[] {
+  if (!pricing || pricing.status === "ready") {
+    return [];
+  }
+  if (estimatedTargets === 0) {
+    return [
+      pricing.status === "unavailable"
+        ? "Pricing data is unavailable. No estimate yet."
+        : "Pricing data is loading. No estimate yet.",
+    ];
+  }
+
+  const showing = pricing.fallbackRegion ? ` \u2014 showing ${pricing.fallbackRegion} prices` : "";
+  const notices: string[] = [];
+  const unavailable = pricing.unavailableRegions ?? [];
+  const loading = pricing.loadingRegions ?? [];
+  if (unavailable.length > 0) {
+    notices.push(`Pricing data for ${joinRegions(unavailable)} is unavailable${showing}.`);
+  }
+  if (loading.length > 0) {
+    notices.push(`Pricing data for ${joinRegions(loading)} is still loading${showing}.`);
+  }
+  return notices;
 }

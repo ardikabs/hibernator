@@ -263,7 +263,28 @@ apiServer:
   port: 8090
 
   # apiServer.costDefaultRegion -- Default AWS region used for best-effort cost projections when a target's connector does not specify one.
+  # It is always downloaded, because it backs every fallback price while another region's data loads, and it is the region used for connectors that have none. Setting it to the region your plans run in avoids downloading `us-east-1` (over 0.5 GB).
   costDefaultRegion: "us-east-1"
+
+  # apiServer.costRates -- Official AWS prices behind the cost projections. The controller downloads them from AWS at runtime and keeps one small file per region in a directory. A region is downloaded once and then used as stored; delete its file (`aws/<region>.json`) to download it again.
+  # It needs outbound HTTPS to `pricing.us-east-1.amazonaws.com` and `spot-bid-advisor.s3.amazonaws.com`; behind a proxy, set `HTTPS_PROXY` and `NO_PROXY` through `extraEnv`. Without outbound access the UI shows "Pricing data is unavailable".
+  costRates:
+    # apiServer.costRates.download -- Download cost rates from AWS. Set to false to stop all downloads of AWS prices (for example on clusters that block egress). Cost projection then shows "Pricing data is unavailable" unless the cost-rates directory already holds data.
+    download: true
+
+    # apiServer.costRates.dir -- Directory the cost rate files are written to and read from, mounted as the `cost-rates` volume.
+    # The container root filesystem is read-only, so this must be a mounted volume; the controller's default (next to its binary) is not writable.
+    dir: /var/cache/hibernator/cost-rates
+
+    # apiServer.costRates.emptyDirSizeLimit -- Size limit of the emptyDir that backs apiServer.costRates.dir. The files are small per-region slices; the raw AWS downloads are streamed and never stored.
+    emptyDirSizeLimit: 256Mi
+
+    # apiServer.costRates.persistence -- Keep the cost rate files across pod restarts.
+    # Without a persistent volume every pod restart downloads the rates again, about 0.7 GB for two regions.
+    persistence:
+      # apiServer.costRates.persistence.existingClaim -- Name of an existing PersistentVolumeClaim to use instead of the emptyDir.
+      # A ReadWriteOnce claim can be mounted by one node only, so it works with a single controller replica; with more replicas use a ReadWriteMany claim or leave this empty.
+      existingClaim: ""
 
   # apiServer.service -- Kubernetes Service configuration for hibernator-api.
   service:

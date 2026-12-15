@@ -25,6 +25,8 @@ Two components make it up:
 
 Times show the plan's own time zone and your browser's side by side. A switch in the header shows only one of them.
 
+The status board also shows an **Est. monthly savings** figure for the fleet, and each plan's detail page has an **Estimated Savings Opportunity** panel with its hourly, weekly and monthly savings. They are best-effort estimates built from AWS list prices; see [Cost Projection](../concepts/cost-projection.md) for how they are calculated and what the controller needs to download.
+
 The pages update on their own. A change to any plan, exception or connector, whoever made it (UI, `kubectl` or GitOps), reaches open pages within a moment. If the connection drops, the pages reload when it comes back. The badge in the top bar reads **Live**, with a lit lantern, while the console is connected. Hover over it, or tab to it, to see when the console last synced with the controller, a countdown to the next check-in (every 15 seconds by default), and the connection state. It reads **Reconnecting…** or **Offline** when the connection is lost, and the details then show the time of the last sync.
 
 ### Wakeup Readiness

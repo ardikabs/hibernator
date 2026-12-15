@@ -73,6 +73,8 @@ spec:
             {{- if .Values.apiServer.costDefaultRegion }}
             - --cost-default-region={{ .Values.apiServer.costDefaultRegion }}
             {{- end }}
+            - --cost-rates-dir={{ .Values.apiServer.costRates.dir }}
+            - --cost-rates-download={{ .Values.apiServer.costRates.download }}
             {{- end }}
 
           ports:
@@ -150,6 +152,10 @@ spec:
               readOnly: true
             - name: tmp
               mountPath: /tmp
+            {{- if .Values.apiServer.enabled }}
+            - name: cost-rates
+              mountPath: {{ .Values.apiServer.costRates.dir }}
+            {{- end }}
 
       volumes:
         - name: webhook-certs
@@ -158,6 +164,16 @@ spec:
             optional: true
         - name: tmp
           emptyDir: {}
+        {{- if .Values.apiServer.enabled }}
+        - name: cost-rates
+          {{- if .Values.apiServer.costRates.persistence.existingClaim }}
+          persistentVolumeClaim:
+            claimName: {{ .Values.apiServer.costRates.persistence.existingClaim | quote }}
+          {{- else }}
+          emptyDir:
+            sizeLimit: {{ .Values.apiServer.costRates.emptyDirSizeLimit | quote }}
+          {{- end }}
+        {{- end }}
 
       {{- with .Values.nodeSelector }}
       nodeSelector:

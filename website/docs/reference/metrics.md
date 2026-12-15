@@ -161,6 +161,26 @@ Metrics for `hibernator-api` Casbin authorization decisions and RBAC ConfigMap r
 
 ---
 
+## Cost Rates Metrics
+
+Metrics for the runtime download of AWS prices behind [cost projection](../concepts/cost-projection.md) (when `--enable-api-server` is enabled). Each controller replica reports its own.
+
+| Metric | Type | Labels | Description |
+|--------|------|--------|-------------|
+| `hibernator_cost_rates_download_total` | Counter | `region`, `result` | Total number of AWS rate downloads by region and result (success\|failure\|persist_failed) |
+| `hibernator_cost_rates_download_bytes_total` | Counter | — | Total response bytes read from AWS for cost rates, after transparent decompression |
+| `hibernator_cost_rates_last_success_timestamp_seconds` | Gauge | `region` | Unix time of the last successful rate download per region |
+| `hibernator_cost_rates_panics_total` | Counter | `routine` | Total number of panics recovered in the cost rates path by routine |
+
+**Label values:**
+
+- `result`: `success`, `failure`, `persist_failed` (the rates were fetched and are served from memory, but could not be written to the cost rates directory)
+- `routine`: `load`, `sync`, `price`, `set_slice`
+
+Rates are downloaded once per region and then used as stored, so the last-success timestamp does not advance by itself. A region this replica only loaded from a file has no value.
+
+---
+
 ## Alerting Examples
 
 ```yaml

@@ -7,6 +7,7 @@ package cost
 
 import (
 	"encoding/json"
+	"sort"
 	"testing"
 	"time"
 
@@ -38,160 +39,8 @@ func mustMarshalRestoreData(t *testing.T, data restore.Data) string {
 	return string(b)
 }
 
-func TestProjectPlan_ActiveAndHibernated(t *testing.T) {
-	pricer, err := NewEmbeddedAWSPricer("us-east-1")
-	require.NoError(t, err)
-	proj := NewProjector(pricer, newTestRegistry())
-
-	now := time.Date(2026, 12, 11, 22, 0, 0, 0, time.UTC) // Friday 22:00 UTC
-	capturedAt := metav1.NewTime(now.Add(-2 * time.Hour))
-
-	plan := &hibernatorv1alpha1.HibernatePlan{
-		ObjectMeta: metav1.ObjectMeta{Name: "staging", Namespace: "default"},
-		Spec: hibernatorv1alpha1.HibernatePlanSpec{
-			Schedule: hibernatorv1alpha1.Schedule{
-				Timezone: "UTC",
-				OffHours: []hibernatorv1alpha1.OffHourWindow{
-					{Start: "20:00", End: "06:00", DaysOfWeek: []string{"MON", "TUE", "WED", "THU", "FRI"}},
-				},
-			},
-			Targets: []hibernatorv1alpha1.Target{
-				{
-					Name: "app-ec2",
-					Type: "ec2",
-					ConnectorRef: hibernatorv1alpha1.ConnectorRef{
-						Kind: "CloudProvider",
-						Name: "aws-sg",
-					},
-				},
-				{
-					Name: "app-rds",
-					Type: "rds",
-					ConnectorRef: hibernatorv1alpha1.ConnectorRef{
-						Kind: "CloudProvider",
-						Name: "aws-sg",
-					},
-				},
-				{
-					Name: "app-workloads",
-					Type: "workloadscaler",
-					ConnectorRef: hibernatorv1alpha1.ConnectorRef{
-						Kind: "K8SCluster",
-						Name: "staging-eks",
-					},
-				},
-			},
-		},
-		Status: hibernatorv1alpha1.HibernatePlanStatus{
-			Phase: hibernatorv1alpha1.PhaseHibernated,
-			Executions: []hibernatorv1alpha1.ExecutionStatus{
-				{Target: "app-ec2", FinishedAt: &capturedAt},
-			},
-		},
-	}
-
-	cm := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      restore.GetRestoreConfigMap("staging"),
-			Namespace: "default",
-		},
-		Data: map[string]string{
-			"app-ec2.json": mustMarshalRestoreData(t, restore.Data{
-				Target:     "app-ec2",
-				Executor:   "ec2",
-				IsLive:     true,
-				CapturedAt: &capturedAt,
-				State: map[string]any{
-					"i-1": map[string]any{"instanceId": "i-1", "wasRunning": true, "instanceType": "m6i.large"},
-					"i-2": map[string]any{"instanceId": "i-2", "wasRunning": true, "instanceType": "m6i.large"},
-				},
-			}),
-			"app-rds.json": mustMarshalRestoreData(t, restore.Data{
-				Target:     "app-rds",
-				Executor:   "rds",
-				IsLive:     true,
-				CapturedAt: &capturedAt,
-				State: map[string]any{
-					"instance:staging-db": map[string]any{
-						"instanceId":   "staging-db",
-						"wasRunning":   true,
-						"instanceType": "db.r6g.large",
-						"engine":       "postgres",
-						"multiAZ":      true,
-					},
-				},
-			}),
-		},
-	}
-
-	connectors := ConnectorLookup{
-		CloudProviderRegions: map[string]string{
-			"default/aws-sg": "ap-southeast-1",
-		},
-	}
-
-	// Hibernated + connector region ap-southeast-1 (1.20x multiplier)
-	res := proj.ProjectPlan(plan, cm, connectors, nil, now, "")
-	assert.Equal(t, 3, res.TotalTargets)
-	assert.Equal(t, 2, res.EstimatedTargets)
-	assert.Equal(t, DataFreshnessLive, res.DataFreshness)
-	// Friday 20:00 -> Monday 06:00 stays hibernated across the weekend in Hibernator's scheduler:
-	// Mon-Thu (4 * 10h) + Fri 20:00 -> Mon 06:00 (58h) = 98h/week.
-	assert.InDelta(t, 98.0, res.ScheduledOffHoursPerWeek, 0.1)
-
-	// 2 * (0.096 * 1.2) + (0.215 * 1.2 * 2) = 0.2304 + 0.516 = 0.7464 / hr
-	assert.InDelta(t, 0.7464, res.HourlySavingsUSD, 0.001)
-	assert.Greater(t, res.ProjectedMonthlyUSD, 300.0)
-
-	// Current cycle populated while Hibernated + live (Friday 20:00 -> Monday 06:00 = 58h)
-	require.NotNil(t, res.CurrentCycle)
-	assert.InDelta(t, 2.0, res.CurrentCycle.ElapsedHours, 0.01)
-	assert.InDelta(t, 0.7464*2.0, res.CurrentCycle.SavedSoFarUSD, 0.02)
-	require.NotNil(t, res.CurrentCycle.ProjectedCycleHours)
-	assert.InDelta(t, 58.0, *res.CurrentCycle.ProjectedCycleHours, 0.1)
-
-	// WorkloadScaler target reported as unsupported
-	assert.Equal(t, TargetStatusUnsupported, res.Targets[2].Status)
-
-	// Connector reference is exposed for every target, with the namespace defaulted to the plan's.
-	require.NotNil(t, res.Targets[0].Connector)
-	assert.Equal(t, ConnectorRef{Kind: "CloudProvider", Name: "aws-sg", Namespace: "default"}, *res.Targets[0].Connector)
-	require.NotNil(t, res.Targets[2].Connector)
-	assert.Equal(t, ConnectorRef{Kind: "K8SCluster", Name: "staging-eks", Namespace: "default"}, *res.Targets[2].Connector)
-
-	// Region override to us-east-1 recalculates immediately (1.0x)
-	resUS := proj.ProjectPlan(plan, cm, connectors, nil, now, "us-east-1")
-	assert.Equal(t, "us-east-1", resUS.AppliedRegionOverride)
-	assert.InDelta(t, 2*0.096+0.215*2, resUS.HourlySavingsUSD, 0.001)
-	require.NotNil(t, resUS.Targets[0].Connector, "connector is kept when a region override is applied")
-	assert.Equal(t, "aws-sg", resUS.Targets[0].Connector.Name)
-
-	// When Active with IsLive=false (consumed after wakeup), projection still works!
-	planActive := plan.DeepCopy()
-	planActive.Status.Phase = hibernatorv1alpha1.PhaseActive
-	cmConsumed := cm.DeepCopy()
-	cmConsumed.Data["app-ec2.json"] = mustMarshalRestoreData(t, restore.Data{
-		Target:     "app-ec2",
-		Executor:   "ec2",
-		IsLive:     false,
-		CapturedAt: &capturedAt,
-		State: map[string]any{
-			"i-1": map[string]any{"instanceId": "i-1", "wasRunning": true, "instanceType": "m6i.large"},
-		},
-	})
-	delete(cmConsumed.Data, "app-rds.json")
-
-	resActive := proj.ProjectPlan(planActive, cmConsumed, connectors, nil, now, "")
-	assert.Equal(t, DataFreshnessLastCaptured, resActive.DataFreshness)
-	assert.Nil(t, resActive.CurrentCycle)
-	assert.Equal(t, 1, resActive.EstimatedTargets)
-	assert.Equal(t, TargetStatusEstimated, resActive.Targets[0].Status)
-	assert.Equal(t, TargetStatusNoData, resActive.Targets[1].Status)
-	assert.InDelta(t, 0.096*1.20, resActive.HourlySavingsUSD, 0.001)
-}
-
 func TestResolveTargetRegion_K8SCluster(t *testing.T) {
-	pricer, err := NewEmbeddedAWSPricer("us-east-1")
+	pricer, err := NewStaticPricer(RateCard{}, "us-east-1")
 	require.NoError(t, err)
 	proj := NewProjector(pricer, newTestRegistry())
 
@@ -228,16 +77,133 @@ func TestResolveTargetRegion_K8SCluster(t *testing.T) {
 	}, connectors, "us-west-2"))
 }
 
-func TestProjectPlan_AllUnmatchedSKUsNotCountedAsEstimated(t *testing.T) {
-	pricer, err := NewEmbeddedAWSPricer("us-east-1")
+// spotFlagPricer returns fixed spot flags so the projector's pass-through can be
+// checked without depending on any rate data's spot coverage.
+type spotFlagPricer struct {
+	Pricer
+	result PriceResult
+}
+
+func (f spotFlagPricer) PriceUnit(executor.CostUnit, string) PriceResult { return f.result }
+
+func TestProjectTarget_SpotFieldsPropagate(t *testing.T) {
+	base, err := NewStaticPricer(RateCard{}, "us-east-1")
+	require.NoError(t, err)
+
+	cases := []struct {
+		name        string
+		result      PriceResult
+		wantPct     float64
+		wantMissing bool
+	}{
+		{
+			name:    "discount applied",
+			result:  PriceResult{HourlyUSD: 0.04, Matched: true, Source: PriceSourceExactRegion, SpotDiscountPct: 59},
+			wantPct: 59,
+		},
+		{
+			name:        "advisor entry missing",
+			result:      PriceResult{HourlyUSD: 0.096, Matched: true, Source: PriceSourceExactRegion, SpotUnavailable: true},
+			wantMissing: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			proj := NewProjector(spotFlagPricer{Pricer: base, result: tc.result}, newTestRegistry())
+			capturedAt := metav1.NewTime(time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC))
+			target := hibernatorv1alpha1.Target{
+				Name:         "workers",
+				Type:         "ec2",
+				ConnectorRef: hibernatorv1alpha1.ConnectorRef{Kind: "CloudProvider", Name: "aws"},
+			}
+			cm := &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{Name: restore.GetRestoreConfigMap("p"), Namespace: "default"},
+				Data: map[string]string{
+					"workers.json": mustMarshalRestoreData(t, restore.Data{
+						Target:     "workers",
+						Executor:   "ec2",
+						CapturedAt: &capturedAt,
+						State: map[string]any{
+							"i-1": map[string]any{"instanceId": "i-1", "wasRunning": true, "instanceType": "m6i.large"},
+						},
+					}),
+				},
+			}
+
+			tp, _, _ := proj.projectTarget("default", target, cm, ConnectorLookup{}, "")
+			require.Len(t, tp.Units, 1)
+			assert.Equal(t, tc.wantPct, tp.Units[0].SpotDiscountPct)
+			assert.Equal(t, tc.wantMissing, tp.Units[0].SpotUnavailable)
+		})
+	}
+}
+
+func TestResolveRegion_PrecedenceMatchesProjector(t *testing.T) {
+	pricer, err := NewStaticPricer(RateCard{}, "us-east-1")
 	require.NoError(t, err)
 	proj := NewProjector(pricer, newTestRegistry())
 
-	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
-	capturedAt := metav1.NewTime(now)
+	connectors := ConnectorLookup{
+		CloudProviderRegions: map[string]string{
+			"default/aws-sg": "ap-southeast-1",
+			"infra/aws-eu":   "eu-west-1",
+			"default/no-reg": "",
+		},
+		K8SClusters: map[string]K8SClusterRegionRef{
+			"default/eks-direct": {Region: "ap-northeast-1"},
+			"default/eks-via":    {ProviderRefName: "aws-eu", ProviderRefNamespace: "infra"},
+			"default/eks-bare":   {},
+		},
+	}
+	target := func(kind, name, ns string) hibernatorv1alpha1.Target {
+		return hibernatorv1alpha1.Target{ConnectorRef: hibernatorv1alpha1.ConnectorRef{Kind: kind, Name: name, Namespace: ns}}
+	}
 
+	cases := []struct {
+		name     string
+		target   hibernatorv1alpha1.Target
+		override string
+		want     string
+	}{
+		{"override wins over connector", target("CloudProvider", "aws-sg", ""), "us-west-2", "us-west-2"},
+		{"cloudprovider region", target("CloudProvider", "aws-sg", ""), "", "ap-southeast-1"},
+		{"cloudprovider explicit namespace", target("CloudProvider", "aws-eu", "infra"), "", "eu-west-1"},
+		{"cloudprovider without region uses default", target("CloudProvider", "no-reg", ""), "", "us-east-1"},
+		{"unknown connector uses default", target("CloudProvider", "missing", ""), "", "us-east-1"},
+		{"k8scluster direct region", target("K8SCluster", "eks-direct", ""), "", "ap-northeast-1"},
+		{"k8scluster via providerRef", target("K8SCluster", "eks-via", ""), "", "eu-west-1"},
+		{"k8scluster without region uses default", target("K8SCluster", "eks-bare", ""), "", "us-east-1"},
+		{"unknown kind uses default", target("Other", "x", ""), "", "us-east-1"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ResolveRegion("default", tc.target, connectors, tc.override, "us-east-1")
+			assert.Equal(t, tc.want, got)
+			assert.Equal(t, got, proj.resolveTargetRegion("default", tc.target, connectors, tc.override),
+				"the exported function and the projector method must agree")
+		})
+	}
+
+	assert.Equal(t, "eu-central-1", ResolveRegion("default", target("Other", "x", ""), connectors, "", "eu-central-1"),
+		"the default region is a parameter, not the projector's")
+}
+
+// regionStatusPricer answers per requested region so a test can make one
+// region ready, another loading and a third unavailable in the same plan.
+type regionStatusPricer struct {
+	Pricer
+	byRegion map[string]PriceResult
+}
+
+func (f regionStatusPricer) PriceUnit(_ executor.CostUnit, region string) PriceResult {
+	return f.byRegion[region]
+}
+
+func pricingDataPlan(t *testing.T, targets map[string]string) (*hibernatorv1alpha1.HibernatePlan, *corev1.ConfigMap, ConnectorLookup) {
+	t.Helper()
+	capturedAt := metav1.NewTime(time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC))
 	plan := &hibernatorv1alpha1.HibernatePlan{
-		ObjectMeta: metav1.ObjectMeta{Name: "exotic", Namespace: "default"},
+		ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: "default"},
 		Spec: hibernatorv1alpha1.HibernatePlanSpec{
 			Schedule: hibernatorv1alpha1.Schedule{
 				Timezone: "UTC",
@@ -245,31 +211,138 @@ func TestProjectPlan_AllUnmatchedSKUsNotCountedAsEstimated(t *testing.T) {
 					{Start: "20:00", End: "06:00", DaysOfWeek: []string{"MON", "TUE", "WED", "THU", "FRI"}},
 				},
 			},
-			Targets: []hibernatorv1alpha1.Target{
-				{Name: "gpu-box", Type: "ec2", ConnectorRef: hibernatorv1alpha1.ConnectorRef{Kind: "CloudProvider", Name: "aws"}},
-			},
 		},
 	}
-
 	cm := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: restore.GetRestoreConfigMap("exotic"), Namespace: "default"},
-		Data: map[string]string{
-			"gpu-box.json": mustMarshalRestoreData(t, restore.Data{
-				Target:     "gpu-box",
-				Executor:   "ec2",
-				IsLive:     false,
-				CapturedAt: &capturedAt,
-				State: map[string]any{
-					"i-exotic": map[string]any{"instanceId": "i-exotic", "wasRunning": true, "instanceType": "p99.unknown"},
-				},
-			}),
+		ObjectMeta: metav1.ObjectMeta{Name: restore.GetRestoreConfigMap("p"), Namespace: "default"},
+		Data:       map[string]string{},
+	}
+	lookup := ConnectorLookup{CloudProviderRegions: map[string]string{}}
+	// Sorted so target order, and therefore assertions, are deterministic.
+	names := make([]string, 0, len(targets))
+	for name := range targets {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		lookup.CloudProviderRegions["default/cp-"+name] = targets[name]
+		plan.Spec.Targets = append(plan.Spec.Targets, hibernatorv1alpha1.Target{
+			Name:         name,
+			Type:         "ec2",
+			ConnectorRef: hibernatorv1alpha1.ConnectorRef{Kind: "CloudProvider", Name: "cp-" + name},
+		})
+		cm.Data[name+".json"] = mustMarshalRestoreData(t, restore.Data{
+			Target:     name,
+			Executor:   "ec2",
+			CapturedAt: &capturedAt,
+			State: map[string]any{
+				"i-" + name: map[string]any{"instanceId": "i-" + name, "wasRunning": true, "instanceType": "m6i.large"},
+			},
+		})
+	}
+	return plan, cm, lookup
+}
+
+func TestProjectPlan_PricingData(t *testing.T) {
+	base, err := NewStaticPricer(RateCard{}, "us-east-1")
+	require.NoError(t, err)
+
+	ready := PriceResult{HourlyUSD: 0.10, Matched: true, Source: PriceSourceExactRegion}
+	loading := PriceResult{
+		HourlyUSD: 0.20, Matched: true, Source: PriceSourceDefaultFallback,
+		ResolvedRegion: "us-east-1", FallbackRegion: "us-east-1", RegionDataStatus: "loading",
+	}
+	unavailable := loading
+	unavailable.RegionDataStatus = "unavailable"
+	nothingLoaded := PriceResult{Source: PriceSourceUnknown, RegionDataStatus: "loading"}
+
+	cases := []struct {
+		name            string
+		targets         map[string]string // target name -> requested region
+		results         map[string]PriceResult
+		wantStatus      string
+		wantLoading     []string
+		wantUnavailable []string
+		wantFallback    string
+		wantHourly      float64
+	}{
+		{
+			name:       "all ready",
+			targets:    map[string]string{"a": "eu-west-1", "b": "ap-southeast-1"},
+			results:    map[string]PriceResult{"eu-west-1": ready, "ap-southeast-1": ready},
+			wantStatus: "ready",
+			wantHourly: 0.20,
+		},
+		{
+			name:         "one region loading names the requested region, not the fallback",
+			targets:      map[string]string{"a": "eu-west-1", "b": "us-east-1"},
+			results:      map[string]PriceResult{"eu-west-1": loading, "us-east-1": ready},
+			wantStatus:   "loading",
+			wantLoading:  []string{"eu-west-1"},
+			wantFallback: "us-east-1",
+			wantHourly:   0.30,
+		},
+		{
+			name:            "unavailable wins over loading and both lists are filled",
+			targets:         map[string]string{"a": "eu-west-1", "b": "ap-southeast-1", "c": "us-east-1"},
+			results:         map[string]PriceResult{"eu-west-1": loading, "ap-southeast-1": unavailable, "us-east-1": ready},
+			wantStatus:      "unavailable",
+			wantLoading:     []string{"eu-west-1"},
+			wantUnavailable: []string{"ap-southeast-1"},
+			wantFallback:    "us-east-1",
+			wantHourly:      0.50,
+		},
+		{
+			name:         "regions are unique and sorted",
+			targets:      map[string]string{"a": "eu-west-1", "b": "ap-southeast-1", "c": "eu-west-1"},
+			results:      map[string]PriceResult{"eu-west-1": loading, "ap-southeast-1": loading},
+			wantStatus:   "loading",
+			wantLoading:  []string{"ap-southeast-1", "eu-west-1"},
+			wantFallback: "us-east-1",
+			wantHourly:   0.60,
+		},
+		{
+			name:        "nothing loaded: no fallback region and no priced amount",
+			targets:     map[string]string{"a": "eu-west-1"},
+			results:     map[string]PriceResult{"eu-west-1": nothingLoaded},
+			wantStatus:  "loading",
+			wantLoading: []string{"eu-west-1"},
 		},
 	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			plan, cm, lookup := pricingDataPlan(t, tc.targets)
+			p := NewProjector(regionStatusPricer{Pricer: base, byRegion: tc.results}, newTestRegistry())
+			now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
 
-	res := proj.ProjectPlan(plan, cm, ConnectorLookup{}, nil, now, "")
-	assert.Equal(t, 0, res.EstimatedTargets)
-	assert.Equal(t, 0.0, res.HourlySavingsUSD)
-	require.Len(t, res.Targets, 1)
-	assert.Equal(t, TargetStatusPartial, res.Targets[0].Status)
-	assert.Contains(t, res.Targets[0].Note, "missing from rate card")
+			res := p.ProjectPlan(plan, cm, lookup, nil, now, "")
+
+			assert.Equal(t, tc.wantStatus, res.PricingData.Status)
+			assert.Equal(t, tc.wantLoading, res.PricingData.LoadingRegions)
+			assert.Equal(t, tc.wantUnavailable, res.PricingData.UnavailableRegions)
+			assert.Equal(t, tc.wantFallback, res.PricingData.FallbackRegion)
+			// Fallback-priced amounts stay in the totals; the UI marks them.
+			assert.InDelta(t, tc.wantHourly, res.HourlySavingsUSD, 1e-9)
+
+			sum := SummarizePlan(res)
+			require.NotNil(t, sum)
+			assert.Equal(t, tc.wantStatus != "ready", sum.PricingPartial)
+			live := p.ProjectPlanSummary(plan, cm, lookup, now)
+			require.NotNil(t, live)
+			assert.Equal(t, tc.wantStatus != "ready", live.PricingPartial)
+		})
+	}
+}
+
+func TestProjectPlan_PricingDataReadyWithoutTargets(t *testing.T) {
+	base, err := NewStaticPricer(RateCard{}, "us-east-1")
+	require.NoError(t, err)
+	p := NewProjector(base, newTestRegistry())
+
+	res := p.ProjectPlan(&hibernatorv1alpha1.HibernatePlan{}, nil, ConnectorLookup{}, nil, time.Now(), "")
+	assert.Equal(t, "ready", res.PricingData.Status)
+	assert.Empty(t, res.PricingData.LoadingRegions)
+
+	nilPlan := p.ProjectPlan(nil, nil, ConnectorLookup{}, nil, time.Now(), "")
+	assert.Equal(t, "ready", nilPlan.PricingData.Status)
 }

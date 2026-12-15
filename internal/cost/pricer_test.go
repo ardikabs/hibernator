@@ -14,8 +14,34 @@ import (
 	"github.com/ardikabs/hibernator/internal/executor"
 )
 
-func TestEmbeddedAWSPricer_PrecedenceAndAttributes(t *testing.T) {
-	pricer, err := NewEmbeddedAWSPricer("")
+// legacyMultiplierCard is a card in the multiplier shape (base rates scaled by
+// region and attribute multipliers) that StaticPricer still supports for overlays
+// and custom cards. The numbers are invented test data, not AWS prices.
+func legacyMultiplierCard() RateCard {
+	return RateCard{
+		Provider:      "aws",
+		Version:       "test",
+		Currency:      "USD",
+		DefaultRegion: "us-east-1",
+		RegionMultipliers: map[string]float64{
+			"us-east-1":      1.00,
+			"ap-southeast-1": 1.20,
+		},
+		Services: map[string]ServiceRates{
+			"ec2": {
+				BaseRates:            map[string]float64{"m6i.large": 0.096},
+				AttributeMultipliers: map[string]float64{"capacityType:spot": 0.35},
+			},
+			"rds": {
+				BaseRates:            map[string]float64{"db.r6g.large": 0.215},
+				AttributeMultipliers: map[string]float64{"multiAZ:true": 2.0},
+			},
+		},
+	}
+}
+
+func TestStaticPricer_LegacyPrecedenceAndAttributes(t *testing.T) {
+	pricer, err := NewStaticPricer(legacyMultiplierCard(), "")
 	require.NoError(t, err)
 	assert.Equal(t, DefaultBaselineRegion, pricer.DefaultRegion())
 	assert.Equal(t, "USD", pricer.Currency())
@@ -103,7 +129,7 @@ func TestEmbeddedAWSPricer_PrecedenceAndAttributes(t *testing.T) {
 }
 
 func TestStaticPricer_MergeOverlayPerRegionSKU(t *testing.T) {
-	pricer, err := NewEmbeddedAWSPricer("us-east-1")
+	pricer, err := NewStaticPricer(legacyMultiplierCard(), "us-east-1")
 	require.NoError(t, err)
 
 	pricer.MergeOverlay(RateCard{
@@ -130,4 +156,224 @@ func TestStaticPricer_MergeOverlayPerRegionSKU(t *testing.T) {
 	assert.Equal(t, PriceSourceExactRegion, res.Source)
 	assert.Equal(t, "ap-southeast-1", res.ResolvedRegion)
 	assert.InDelta(t, 0.1234, res.HourlyUSD, 0.0001)
+}
+
+func variantEC2Card() RateCard {
+	return RateCard{
+		Provider:          "aws",
+		Version:           "test",
+		DefaultRegion:     "us-east-1",
+		RegionMultipliers: map[string]float64{"us-east-1": 1.0},
+		Services: map[string]ServiceRates{
+			"ec2": {
+				BaseRates:            map[string]float64{"m5.large": 0.096},
+				AttributeMultipliers: map[string]float64{"os:windows": 1.85},
+				VariantDimensions:    []string{"os"},
+				VariantDefaults:      map[string]string{"os": "linux"},
+				Variants: map[string]map[string]map[string]float64{
+					"os=linux": {
+						"us-east-1": {"m5.large": 0.096},
+						"eu-west-1": {"m5.large": 0.107},
+					},
+					"os=windows": {
+						"us-east-1": {"m5.large": 0.188},
+					},
+				},
+				SpotDiscountPct: map[string]map[string]map[string]float64{
+					"us-east-1": {"linux": {"m5.large": 59}},
+				},
+			},
+		},
+	}
+}
+
+func ec2Unit(sku string, attrs map[string]string) executor.CostUnit {
+	return executor.CostUnit{
+		Provider:   executor.CostProviderAWS,
+		Service:    executor.CostServiceEC2,
+		SKU:        sku,
+		Quantity:   1,
+		Attributes: attrs,
+	}
+}
+
+func TestPriceUnit_VariantExactRate(t *testing.T) {
+	p, err := NewStaticPricer(variantEC2Card(), "")
+	require.NoError(t, err)
+
+	res := p.PriceUnit(ec2Unit("m5.large", map[string]string{"os": "windows"}), "us-east-1")
+	require.True(t, res.Matched)
+	assert.Equal(t, 0.188, res.HourlyUSD)
+	assert.Equal(t, PriceSourceExactRegion, res.Source)
+}
+
+func TestPriceUnit_VariantDefaultsApply(t *testing.T) {
+	p, err := NewStaticPricer(variantEC2Card(), "")
+	require.NoError(t, err)
+
+	res := p.PriceUnit(ec2Unit("m5.large", nil), "us-east-1")
+	require.True(t, res.Matched)
+	assert.Equal(t, 0.096, res.HourlyUSD)
+	assert.Equal(t, PriceSourceExactRegion, res.Source)
+}
+
+func TestPriceUnit_VariantRegionFallback(t *testing.T) {
+	p, err := NewStaticPricer(variantEC2Card(), "")
+	require.NoError(t, err)
+
+	res := p.PriceUnit(ec2Unit("m5.large", map[string]string{"os": "windows"}), "eu-west-1")
+	require.True(t, res.Matched)
+	assert.Equal(t, 0.188, res.HourlyUSD)
+	assert.Equal(t, PriceSourceDefaultFallback, res.Source)
+	assert.Equal(t, "us-east-1", res.FallbackRegion)
+	assert.Equal(t, "us-east-1", res.ResolvedRegion)
+}
+
+func TestPriceUnit_VariantMissingSKUUnmatched(t *testing.T) {
+	p, err := NewStaticPricer(variantEC2Card(), "")
+	require.NoError(t, err)
+
+	res := p.PriceUnit(ec2Unit("m5.nonexistent", nil), "us-east-1")
+	assert.False(t, res.Matched)
+	assert.Equal(t, PriceSourceUnknown, res.Source)
+}
+
+func TestPriceUnit_RDSEngineMultiAZVariant(t *testing.T) {
+	card := RateCard{
+		Provider:      "aws",
+		DefaultRegion: "us-east-1",
+		Services: map[string]ServiceRates{
+			"rds": {
+				VariantDimensions: []string{"engine", "multiAZ"},
+				VariantDefaults:   map[string]string{"engine": "mysql", "multiAZ": "false"},
+				Variants: map[string]map[string]map[string]float64{
+					"engine=postgres,multiAZ=true": {
+						"us-east-1": {"db.r6g.large": 0.48},
+					},
+					"engine=postgres,multiAZ=false": {
+						"us-east-1": {"db.r6g.large": 0.24},
+					},
+				},
+			},
+		},
+	}
+	p, err := NewStaticPricer(card, "")
+	require.NoError(t, err)
+
+	unit := executor.CostUnit{
+		Provider:   executor.CostProviderAWS,
+		Service:    executor.CostServiceRDS,
+		SKU:        "db.r6g.large",
+		Quantity:   1,
+		Attributes: map[string]string{"engine": "Postgres", "multiAZ": "true"},
+	}
+	res := p.PriceUnit(unit, "us-east-1")
+	require.True(t, res.Matched)
+	assert.Equal(t, 0.48, res.HourlyUSD)
+	assert.Equal(t, PriceSourceExactRegion, res.Source)
+}
+
+func TestPriceUnit_SpotDiscountApplied(t *testing.T) {
+	p, err := NewStaticPricer(variantEC2Card(), "")
+	require.NoError(t, err)
+
+	res := p.PriceUnit(ec2Unit("m5.large", map[string]string{"capacityType": "spot"}), "us-east-1")
+	require.True(t, res.Matched)
+	assert.Equal(t, 0.0394, res.HourlyUSD)
+	assert.Equal(t, 59.0, res.SpotDiscountPct)
+	assert.False(t, res.SpotUnavailable)
+}
+
+func TestPriceUnit_SpotUnavailableFlagged(t *testing.T) {
+	p, err := NewStaticPricer(variantEC2Card(), "")
+	require.NoError(t, err)
+
+	// windows has no advisor entry in the fixture.
+	res := p.PriceUnit(ec2Unit("m5.large", map[string]string{"capacityType": "spot", "os": "windows"}), "us-east-1")
+	require.True(t, res.Matched)
+	assert.Equal(t, 0.188, res.HourlyUSD)
+	assert.Zero(t, res.SpotDiscountPct)
+	assert.True(t, res.SpotUnavailable)
+
+	card := variantEC2Card()
+	svc := card.Services["ec2"]
+	svc.SpotDiscountPct = nil
+	card.Services["ec2"] = svc
+	p2, err := NewStaticPricer(card, "")
+	require.NoError(t, err)
+	res = p2.PriceUnit(ec2Unit("m5.large", map[string]string{"capacityType": "spot"}), "us-east-1")
+	require.True(t, res.Matched)
+	assert.Equal(t, 0.096, res.HourlyUSD)
+	assert.True(t, res.SpotUnavailable)
+}
+
+func TestPriceUnit_SpotDiscountRegionFallback(t *testing.T) {
+	p, err := NewStaticPricer(variantEC2Card(), "")
+	require.NoError(t, err)
+
+	// ap-south-1 has no rate, so the price falls back to us-east-1; the discount
+	// then comes from us-east-1 too because price and discount share a region.
+	res := p.PriceUnit(ec2Unit("m5.large", map[string]string{"capacityType": "spot"}), "ap-south-1")
+	require.True(t, res.Matched)
+	assert.Equal(t, PriceSourceDefaultFallback, res.Source)
+	assert.Equal(t, "us-east-1", res.ResolvedRegion)
+	assert.Equal(t, 59.0, res.SpotDiscountPct)
+	assert.False(t, res.SpotUnavailable)
+}
+
+func TestPriceUnit_SpotDiscountNeverBorrowedFromOtherRegion(t *testing.T) {
+	p, err := NewStaticPricer(variantEC2Card(), "")
+	require.NoError(t, err)
+
+	// eu-west-1 has a linux rate but no advisor entry while us-east-1 has one.
+	// Borrowing us-east-1's discount would present a guess as an exact-region price.
+	res := p.PriceUnit(ec2Unit("m5.large", map[string]string{"capacityType": "spot"}), "eu-west-1")
+	require.True(t, res.Matched)
+	assert.Equal(t, PriceSourceExactRegion, res.Source)
+	assert.Equal(t, "eu-west-1", res.ResolvedRegion)
+	assert.Equal(t, 0.107, res.HourlyUSD, "on-demand rate is the upper bound")
+	assert.Zero(t, res.SpotDiscountPct)
+	assert.True(t, res.SpotUnavailable)
+}
+
+func TestPriceUnit_LegacyCardUnchanged(t *testing.T) {
+	card := RateCard{
+		Provider:          "aws",
+		DefaultRegion:     "us-east-1",
+		RegionMultipliers: map[string]float64{"us-east-1": 1.0, "eu-west-1": 1.1},
+		Services: map[string]ServiceRates{
+			"ec2": {
+				BaseRates:            map[string]float64{"m5.large": 0.1},
+				AttributeMultipliers: map[string]float64{"os:windows": 2.0},
+			},
+		},
+	}
+	p, err := NewStaticPricer(card, "")
+	require.NoError(t, err)
+
+	res := p.PriceUnit(ec2Unit("m5.large", map[string]string{"os": "windows", "capacityType": "spot"}), "eu-west-1")
+	require.True(t, res.Matched)
+	assert.Equal(t, PriceSourceRegionMultiplier, res.Source)
+	assert.Equal(t, 0.22, res.HourlyUSD)
+	assert.Zero(t, res.SpotDiscountPct)
+	assert.False(t, res.SpotUnavailable)
+}
+
+func TestMergeOverlay_OnVariantCardDoesNotPanic(t *testing.T) {
+	p, err := NewStaticPricer(variantEC2Card(), "")
+	require.NoError(t, err)
+
+	require.NotPanics(t, func() {
+		p.MergeOverlay(RateCard{
+			Services: map[string]ServiceRates{
+				"ec2": {BaseRates: map[string]float64{"c5.large": 0.085}},
+			},
+		})
+	})
+
+	// Variants are untouched by the overlay and still win for variant-priced SKUs.
+	res := p.PriceUnit(ec2Unit("m5.large", map[string]string{"os": "windows"}), "us-east-1")
+	require.True(t, res.Matched)
+	assert.Equal(t, 0.188, res.HourlyUSD)
+	assert.Contains(t, p.SupportedRegions(), "eu-west-1")
 }

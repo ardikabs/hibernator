@@ -8,6 +8,7 @@ package cost
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -42,6 +43,27 @@ const (
 
 const daysPerMonth = 30.0
 
+// Pricing data states reported on PlanProjection. The loading and unavailable
+// values equal PriceResult.RegionDataStatus so the pricer's word passes through.
+const (
+	PricingStatusReady       = "ready"
+	PricingStatusLoading     = "loading"
+	PricingStatusUnavailable = "unavailable"
+)
+
+// PricingData tells the caller whether the plan's regions were priced from their
+// own rate data. Region lists hold the regions the plan REQUESTED, not the
+// region a unit was priced from: on fallback that is the default region and
+// would name the wrong one.
+type PricingData struct {
+	Status             string   `json:"status"`
+	LoadingRegions     []string `json:"loadingRegions,omitempty"`
+	UnavailableRegions []string `json:"unavailableRegions,omitempty"`
+	// FallbackRegion is the region standing in for the missing ones; empty when
+	// nothing could be priced at all.
+	FallbackRegion string `json:"fallbackRegion,omitempty"`
+}
+
 // UnitEstimate is one priced (or unpriced) billable unit inside a target.
 type UnitEstimate struct {
 	ResourceKey    string            `json:"resourceKey"`
@@ -53,6 +75,14 @@ type UnitEstimate struct {
 	PriceSource    PriceSource       `json:"priceSource"`
 	Matched        bool              `json:"matched"`
 	Attributes     map[string]string `json:"attributes,omitempty"`
+
+	// SpotDiscountPct is the Spot Advisor discount (0-100) already applied to
+	// UnitHourlyUSD; zero for on-demand units.
+	SpotDiscountPct float64 `json:"spotDiscountPct,omitempty"`
+
+	// SpotUnavailable marks a Spot unit priced at the on-demand rate because the
+	// advisor had no entry, so the figure is an upper bound.
+	SpotUnavailable bool `json:"spotUnavailable,omitempty"`
 }
 
 // ConnectorRef identifies the connector a target is bound to. Namespace is always
@@ -76,6 +106,12 @@ type TargetProjection struct {
 	ProjectedMonthlyUSD float64        `json:"projectedMonthlyUSD"`
 	Units               []UnitEstimate `json:"units,omitempty"`
 	Note                string         `json:"note,omitempty"`
+
+	// regionData and regionDataFallback aggregate the units' RegionDataStatus
+	// and fallback region for PricingData. Unexported so they never reach the
+	// unit or target JSON.
+	regionData         string
+	regionDataFallback string
 }
 
 // CycleProgress describes live savings progress for an actively hibernated plan.
@@ -104,6 +140,7 @@ type PlanProjection struct {
 	TotalTargets             int                `json:"totalTargets"`
 	DataFreshness            DataFreshness      `json:"dataFreshness"`
 	CapturedAt               *time.Time         `json:"capturedAt,omitempty"`
+	PricingData              PricingData        `json:"pricingData"`
 	Targets                  []TargetProjection `json:"targets"`
 }
 
@@ -115,6 +152,10 @@ type FleetSummary struct {
 	EstimatedPlans      int     `json:"estimatedPlans"`
 	TotalPlans          int     `json:"totalPlans"`
 	DefaultRegion       string  `json:"defaultRegion"`
+
+	// PricingPartial is true when any plan is priced from a fallback region or
+	// not priced because its region data is not loaded yet.
+	PricingPartial bool `json:"pricingPartial,omitempty"`
 }
 
 // PlanSummary is a compact per-plan summary suitable for Status Board rows.
@@ -125,6 +166,9 @@ type PlanSummary struct {
 	EstimatedTargets    int           `json:"estimatedTargets"`
 	TotalTargets        int           `json:"totalTargets"`
 	DataFreshness       DataFreshness `json:"dataFreshness"`
+
+	// PricingPartial is true when the plan's PricingData status is not ready.
+	PricingPartial bool `json:"pricingPartial,omitempty"`
 }
 
 // K8SClusterRegionRef holds only the minimal region/provider fields needed from
@@ -202,6 +246,7 @@ func (p *Projector) ProjectPlan(
 		AppliedRegionOverride: strings.TrimSpace(regionOverride),
 		SupportedRegions:      p.pricer.SupportedRegions(),
 		DataFreshness:         DataFreshnessNone,
+		PricingData:           PricingData{Status: PricingStatusReady},
 		Targets:               make([]TargetProjection, 0),
 	}
 	if plan == nil {
@@ -265,6 +310,7 @@ func (p *Projector) ProjectPlan(
 		proj.DataFreshness = DataFreshnessNone
 	}
 	proj.CapturedAt = latestCaptured
+	proj.PricingData = aggregatePricingData(proj.Targets)
 	proj.HourlySavingsUSD = roundFloat(totalHourly, 4)
 	proj.ProjectedWeeklyUSD = roundFloat(totalHourly*weeklyOffHours, 2)
 	proj.ProjectedMonthlyUSD = roundFloat(totalHourly*weeklyOffHours*monthlyFactor, 2)
@@ -298,10 +344,12 @@ func (p *Projector) ProjectPlanSummary(
 		estimatedTargets int
 		totalHourly      float64
 		primaryRegion    string
+		targets          = make([]TargetProjection, 0, len(plan.Spec.Targets))
 	)
 
 	for _, target := range plan.Spec.Targets {
 		tp, targetFreshness, _ := p.projectTarget(plan.Namespace, target, cm, connectors, "")
+		targets = append(targets, tp)
 		if (tp.Status == TargetStatusEstimated || tp.Status == TargetStatusPartial) && tp.HourlySavingsUSD > 0 {
 			estimatedTargets++
 			totalHourly += tp.HourlySavingsUSD
@@ -338,6 +386,7 @@ func (p *Projector) ProjectPlanSummary(
 		EstimatedTargets:    estimatedTargets,
 		TotalTargets:        len(plan.Spec.Targets),
 		DataFreshness:       freshness,
+		PricingPartial:      aggregatePricingData(targets).Status != PricingStatusReady,
 	}
 }
 
@@ -360,7 +409,53 @@ func SummarizePlan(proj PlanProjection) *PlanSummary {
 		EstimatedTargets:    proj.EstimatedTargets,
 		TotalTargets:        proj.TotalTargets,
 		DataFreshness:       proj.DataFreshness,
+		PricingPartial:      proj.PricingData.Status != PricingStatusReady,
 	}
+}
+
+// aggregatePricingData folds the per-target region data states into one plan
+// status: unavailable if any target is, else loading if any is, else ready.
+func aggregatePricingData(targets []TargetProjection) PricingData {
+	data := PricingData{Status: PricingStatusReady}
+	loading := map[string]struct{}{}
+	unavailable := map[string]struct{}{}
+	for _, t := range targets {
+		switch t.regionData {
+		case PricingStatusLoading:
+			if t.Region != "" {
+				loading[t.Region] = struct{}{}
+			}
+		case PricingStatusUnavailable:
+			if t.Region != "" {
+				unavailable[t.Region] = struct{}{}
+			}
+		default:
+			continue
+		}
+		if data.FallbackRegion == "" {
+			data.FallbackRegion = t.regionDataFallback
+		}
+		if t.regionData == PricingStatusUnavailable {
+			data.Status = PricingStatusUnavailable
+		} else if data.Status == PricingStatusReady {
+			data.Status = PricingStatusLoading
+		}
+	}
+	data.LoadingRegions = sortedKeys(loading)
+	data.UnavailableRegions = sortedKeys(unavailable)
+	return data
+}
+
+func sortedKeys(set map[string]struct{}) []string {
+	if len(set) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(set))
+	for k := range set {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }
 
 func (p *Projector) projectTarget(
@@ -429,6 +524,8 @@ func (p *Projector) projectTarget(
 		matchedCount   int
 		unmatchedCount int
 		fallbackRegion string
+		regionData     string
+		regionDataFB   string
 	)
 
 	tp.Units = make([]UnitEstimate, 0, len(units))
@@ -438,6 +535,17 @@ func (p *Projector) projectTarget(
 			qty = 1
 		}
 		pr := p.pricer.PriceUnit(u, resolvedRegion)
+		switch pr.RegionDataStatus {
+		case PricingStatusUnavailable:
+			regionData = PricingStatusUnavailable
+		case PricingStatusLoading:
+			if regionData == "" {
+				regionData = PricingStatusLoading
+			}
+		}
+		if pr.RegionDataStatus != "" && regionDataFB == "" {
+			regionDataFB = pr.FallbackRegion
+		}
 		totalUnitHourly := 0.0
 		if pr.Matched {
 			matchedCount++
@@ -460,10 +568,15 @@ func (p *Projector) projectTarget(
 			PriceSource:    pr.Source,
 			Matched:        pr.Matched,
 			Attributes:     u.Attributes,
+
+			SpotDiscountPct: pr.SpotDiscountPct,
+			SpotUnavailable: pr.SpotUnavailable,
 		})
 	}
 
 	tp.FallbackRegion = fallbackRegion
+	tp.regionData = regionData
+	tp.regionDataFallback = regionDataFB
 	tp.HourlySavingsUSD = roundFloat(targetHourly, 4)
 
 	switch {
@@ -485,6 +598,20 @@ func (p *Projector) resolveTargetRegion(
 	target hibernatorv1alpha1.Target,
 	connectors ConnectorLookup,
 	regionOverride string,
+) string {
+	return ResolveRegion(planNamespace, target, connectors, regionOverride, p.pricer.DefaultRegion())
+}
+
+// ResolveRegion picks the pricing region of one target: the explicit override,
+// else the region of the connector it is bound to, else defaultRegion. It is
+// exported so the catalog's demand tracking resolves regions with exactly the
+// precedence the projector uses to price them; a second copy could drift and
+// leave a region priced but never downloaded.
+func ResolveRegion(
+	planNamespace string,
+	target hibernatorv1alpha1.Target,
+	connectors ConnectorLookup,
+	regionOverride, defaultRegion string,
 ) string {
 	if regionOverride != "" {
 		return regionOverride
@@ -514,7 +641,7 @@ func (p *Projector) resolveTargetRegion(
 			}
 		}
 	}
-	return p.pricer.DefaultRegion()
+	return defaultRegion
 }
 
 // rawRestoreData mirrors restore.Data while keeping State values as json.RawMessage

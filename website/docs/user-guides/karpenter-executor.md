@@ -234,6 +234,18 @@ spec:
 2. Karpenter detects the new pool and begins provisioning nodes based on pending pod requirements
 3. New nodes register with the cluster and pods are scheduled
 
+## Cost Projection
+
+Hibernator uses the state saved at shutdown to estimate the compute cost this target avoids while it is hibernated, as described in [Cost Projection](../concepts/cost-projection.md).
+
+**What the executor records for pricing:** before it deletes a NodePool, it lists the nodes that carry the `karpenter.sh/nodepool` label of that pool and groups them by instance type (`node.kubernetes.io/instance-type`), capacity type (`karpenter.sh/capacity-type`) and operating system (`kubernetes.io/os`), with a count for each group. Each group is priced at the on-demand rate for its instance type, or at the Spot Advisor discount when the capacity type is `spot`, in the region of the connector (the `K8SCluster` EKS region, or its `CloudProvider` region).
+
+**What it cannot see:**
+
+- Only the nodes that existed at shutdown are counted. A NodePool with no nodes at that moment, and nodes without an instance type label, contribute nothing, and neither does restore data captured before this recording existed.
+- Any capacity type other than `spot` is priced on-demand.
+- Reserved Instances, Savings Plans and other discounts, and the EKS control plane fee.
+
 ## Troubleshooting
 
 ### Nodes not draining within timeout

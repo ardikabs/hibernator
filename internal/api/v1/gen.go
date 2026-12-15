@@ -594,6 +594,27 @@ func (e PlanPhase) Valid() bool {
 	}
 }
 
+// Defines values for PricingDataStatus.
+const (
+	PricingDataStatusLoading     PricingDataStatus = "loading"
+	PricingDataStatusReady       PricingDataStatus = "ready"
+	PricingDataStatusUnavailable PricingDataStatus = "unavailable"
+)
+
+// Valid indicates whether the value is a known member of the PricingDataStatus enum.
+func (e PricingDataStatus) Valid() bool {
+	switch e {
+	case PricingDataStatusLoading:
+		return true
+	case PricingDataStatusReady:
+		return true
+	case PricingDataStatusUnavailable:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ReadinessStatus.
 const (
 	ReadinessStatusDegraded ReadinessStatus = "Degraded"
@@ -973,15 +994,21 @@ type CostTargetStatus string
 
 // CostUnitEstimate defines model for CostUnitEstimate.
 type CostUnitEstimate struct {
-	Attributes     map[string]string `json:"attributes,omitempty"`
-	Matched        bool              `json:"matched"`
-	PriceSource    CostPriceSource   `json:"priceSource"`
-	Quantity       int               `json:"quantity"`
-	ResourceKey    string            `json:"resourceKey"`
-	Service        string            `json:"service"`
-	Sku            string            `json:"sku"`
-	TotalHourlyUSD float64           `json:"totalHourlyUSD"`
-	UnitHourlyUSD  float64           `json:"unitHourlyUSD"`
+	Attributes  map[string]string `json:"attributes,omitempty"`
+	Matched     bool              `json:"matched"`
+	PriceSource CostPriceSource   `json:"priceSource"`
+	Quantity    int               `json:"quantity"`
+	ResourceKey string            `json:"resourceKey"`
+	Service     string            `json:"service"`
+	Sku         string            `json:"sku"`
+
+	// SpotDiscountPct Spot Advisor discount (0-100) already applied to unitHourlyUSD; omitted for on-demand units.
+	SpotDiscountPct *float64 `json:"spotDiscountPct,omitempty"`
+
+	// SpotUnavailable Spot unit priced at the on-demand rate because no Spot Advisor entry exists (upper bound).
+	SpotUnavailable *bool   `json:"spotUnavailable,omitempty"`
+	TotalHourlyUSD  float64 `json:"totalHourlyUSD"`
+	UnitHourlyUSD   float64 `json:"unitHourlyUSD"`
 }
 
 // CreateConnectorRequest defines model for CreateConnectorRequest.
@@ -1261,10 +1288,13 @@ type ExecutorVerification string
 
 // FleetCostSummary defines model for FleetCostSummary.
 type FleetCostSummary struct {
-	Currency            string  `json:"currency"`
-	DefaultRegion       string  `json:"defaultRegion"`
-	EstimatedPlans      int     `json:"estimatedPlans"`
-	HourlySavingsUSD    float64 `json:"hourlySavingsUSD"`
+	Currency         string  `json:"currency"`
+	DefaultRegion    string  `json:"defaultRegion"`
+	EstimatedPlans   int     `json:"estimatedPlans"`
+	HourlySavingsUSD float64 `json:"hourlySavingsUSD"`
+
+	// PricingPartial True when any plan is priced from a fallback region or not yet priced because its region data is not loaded.
+	PricingPartial      *bool   `json:"pricingPartial,omitempty"`
 	ProjectedMonthlyUSD float64 `json:"projectedMonthlyUSD"`
 	TotalPlans          int     `json:"totalPlans"`
 }
@@ -1516,14 +1546,17 @@ type PlanControlsPendingAction string
 
 // PlanCostProjection defines model for PlanCostProjection.
 type PlanCostProjection struct {
-	AppliedRegionOverride    *string                `json:"appliedRegionOverride,omitempty"`
-	CapturedAt               *time.Time             `json:"capturedAt,omitempty"`
-	Currency                 string                 `json:"currency"`
-	CurrentCycle             *CostCycleProgress     `json:"currentCycle,omitempty"`
-	DataFreshness            CostDataFreshness      `json:"dataFreshness"`
-	DefaultRegion            string                 `json:"defaultRegion"`
-	EstimatedTargets         int                    `json:"estimatedTargets"`
-	HourlySavingsUSD         float64                `json:"hourlySavingsUSD"`
+	AppliedRegionOverride *string            `json:"appliedRegionOverride,omitempty"`
+	CapturedAt            *time.Time         `json:"capturedAt,omitempty"`
+	Currency              string             `json:"currency"`
+	CurrentCycle          *CostCycleProgress `json:"currentCycle,omitempty"`
+	DataFreshness         CostDataFreshness  `json:"dataFreshness"`
+	DefaultRegion         string             `json:"defaultRegion"`
+	EstimatedTargets      int                `json:"estimatedTargets"`
+	HourlySavingsUSD      float64            `json:"hourlySavingsUSD"`
+
+	// PricingData Whether the plan's regions were priced from their own rate data. Region lists name the regions the plan requested, not the region used as a fallback.
+	PricingData              PricingData            `json:"pricingData"`
 	ProjectedMonthlyUSD      float64                `json:"projectedMonthlyUSD"`
 	ProjectedWeeklyUSD       float64                `json:"projectedWeeklyUSD"`
 	RateCardVersion          string                 `json:"rateCardVersion"`
@@ -1535,12 +1568,15 @@ type PlanCostProjection struct {
 
 // PlanCostSummary defines model for PlanCostSummary.
 type PlanCostSummary struct {
-	DataFreshness       CostDataFreshness `json:"dataFreshness"`
-	EstimatedTargets    int               `json:"estimatedTargets"`
-	HourlySavingsUSD    float64           `json:"hourlySavingsUSD"`
-	ProjectedMonthlyUSD float64           `json:"projectedMonthlyUSD"`
-	Region              *string           `json:"region,omitempty"`
-	TotalTargets        int               `json:"totalTargets"`
+	DataFreshness    CostDataFreshness `json:"dataFreshness"`
+	EstimatedTargets int               `json:"estimatedTargets"`
+	HourlySavingsUSD float64           `json:"hourlySavingsUSD"`
+
+	// PricingPartial True when the plan is priced from a fallback region or not yet priced because its region data is not loaded.
+	PricingPartial      *bool   `json:"pricingPartial,omitempty"`
+	ProjectedMonthlyUSD float64 `json:"projectedMonthlyUSD"`
+	Region              *string `json:"region,omitempty"`
+	TotalTargets        int     `json:"totalTargets"`
 }
 
 // PlanExceptionCount defines model for PlanExceptionCount.
@@ -1608,6 +1644,18 @@ type PlanSnapshot struct {
 	Execution     *Execution `json:"execution,omitempty"`
 	Targets       []Target   `json:"targets,omitempty"`
 }
+
+// PricingData Whether the plan's regions were priced from their own rate data. Region lists name the regions the plan requested, not the region used as a fallback.
+type PricingData struct {
+	// FallbackRegion Region whose prices stand in for the loading or unavailable ones; omitted when nothing could be priced.
+	FallbackRegion     *string           `json:"fallbackRegion,omitempty"`
+	LoadingRegions     []string          `json:"loadingRegions,omitempty"`
+	Status             PricingDataStatus `json:"status"`
+	UnavailableRegions []string          `json:"unavailableRegions,omitempty"`
+}
+
+// PricingDataStatus defines model for PricingData.Status.
+type PricingDataStatus string
 
 // ProviderRef defines model for ProviderRef.
 type ProviderRef struct {
@@ -2141,7 +2189,7 @@ type ListPlansParams struct {
 
 // GetPlanCostProjectionParams defines parameters for GetPlanCostProjection.
 type GetPlanCostProjectionParams struct {
-	// Region Optional cloud region override for on-demand pricing projection (e.g. `ap-southeast-1`, `us-east-1`). Defaults to each target's CloudProvider region, then the server default (`us-east-1`).
+	// Region Optional cloud region override for on-demand pricing projection (e.g. `ap-southeast-1`, `us-east-1`). Defaults to each target's connector region (CloudProvider or K8SCluster), then the server default region (`--cost-default-region`, `us-east-1` unless changed).
 	Region *string `form:"region,omitempty" json:"region,omitempty"`
 }
 

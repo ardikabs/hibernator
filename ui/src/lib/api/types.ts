@@ -84,6 +84,7 @@ export type CostDataFreshness = Schema["CostDataFreshness"];
 export type CostUnitEstimate = Schema["CostUnitEstimate"];
 export type TargetCostProjection = Schema["TargetCostProjection"];
 export type CostCycleProgress = Schema["CostCycleProgress"];
+export type PricingData = Schema["PricingData"];
 export type PlanCostProjection = Schema["PlanCostProjection"];
 export type PlanCostSummary = Schema["PlanCostSummary"];
 export type FleetCostSummary = Schema["FleetCostSummary"];

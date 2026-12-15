@@ -38,6 +38,7 @@ import (
 	"github.com/ardikabs/hibernator/internal/api/ownership"
 	"github.com/ardikabs/hibernator/internal/api/readiness"
 	v1 "github.com/ardikabs/hibernator/internal/api/v1"
+	"github.com/ardikabs/hibernator/internal/cost/costtest"
 	"github.com/ardikabs/hibernator/internal/restore"
 	"github.com/ardikabs/hibernator/internal/streaming/pubsub"
 	"github.com/ardikabs/hibernator/internal/wellknown"
@@ -128,6 +129,16 @@ func newTestEnvWithInterceptor(t *testing.T, funcs interceptor.Funcs, objects ..
 // production where mgr.GetClient() reads an informer cache and mgr.GetAPIReader() does not.
 func newTestEnvWithCache(t *testing.T, funcs interceptor.Funcs, wrapCache func(client.WithWatch) client.Client, objects ...client.Object) *testEnv {
 	t.Helper()
+	return newTestEnvWithConfig(t, funcs, wrapCache, func(cfg *Config) {
+		// Synthetic rates for the regions the cost tests use, so projections are exact and offline.
+		cfg.CostPricer = costtest.FixturePricer(t, "ap-southeast-1", "eu-west-1")
+	}, objects...)
+}
+
+// newTestEnvWithConfig is newTestEnvWithCache with a hook on the server Config, so a test
+// can change what the server is built from (for instance leave the cost pricer unset).
+func newTestEnvWithConfig(t *testing.T, funcs interceptor.Funcs, wrapCache func(client.WithWatch) client.Client, mutate func(*Config), objects ...client.Object) *testEnv {
+	t.Helper()
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, hibernatorv1alpha1.AddToScheme(scheme))
@@ -153,7 +164,7 @@ func newTestEnvWithCache(t *testing.T, funcs interceptor.Funcs, wrapCache func(c
 
 	bus := NewMemoryStreamBus()
 	cache := newSpyViewCache()
-	srv, err := New(Config{
+	cfg := Config{
 		Client:            cached,
 		APIReader:         apiReader,
 		Auth:              mw,
@@ -163,7 +174,11 @@ func newTestEnvWithCache(t *testing.T, funcs interceptor.Funcs, wrapCache func(c
 		Clock:             clk,
 		Logger:            logr.Discard(),
 		KeepAliveInterval: 50 * time.Millisecond,
-	})
+	}
+	if mutate != nil {
+		mutate(&cfg)
+	}
+	srv, err := New(cfg)
 	require.NoError(t, err)
 
 	t.Cleanup(func() {

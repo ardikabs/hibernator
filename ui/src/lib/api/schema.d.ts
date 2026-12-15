@@ -138,8 +138,9 @@ export interface paths {
          * @description Computes a stateless, best-effort AWS On-Demand compute cost savings projection from
          *     the plan's RestoreData and schedule. Works in both Active (using the last captured
          *     restore snapshot) and Hibernated (live snapshot + current-cycle progress) phases.
-         *     Executors that do not expose billable compute parameters (e.g. karpenter,
-         *     workloadscaler, eks, noop) are reported as `unsupported`.
+         *     Only executors that expose billable footprints are estimated: `ec2`, `rds`, `eks`
+         *     and `karpenter`, plus `noop` when its restore entries carry synthetic cost units.
+         *     Every other executor, for example `workloadscaler`, is reported as `unsupported`.
          *     Authorized as Casbin resource `plans`, action `get`, object `<namespace>/<name>`.
          */
         get: operations["GetPlanCostProjection"];
@@ -1112,6 +1113,13 @@ export interface components {
             attributes?: {
                 [key: string]: string;
             };
+            /**
+             * Format: double
+             * @description Spot Advisor discount (0-100) already applied to unitHourlyUSD; omitted for on-demand units.
+             */
+            spotDiscountPct?: number;
+            /** @description Spot unit priced at the on-demand rate because no Spot Advisor entry exists (upper bound). */
+            spotUnavailable?: boolean;
         };
         TargetCostProjection: {
             target: string;
@@ -1143,6 +1151,15 @@ export interface components {
             /** Format: double */
             projectedCycleUSD?: number;
         };
+        /** @description Whether the plan's regions were priced from their own rate data. Region lists name the regions the plan requested, not the region used as a fallback. */
+        PricingData: {
+            /** @enum {string} */
+            status: "ready" | "loading" | "unavailable";
+            loadingRegions?: string[];
+            unavailableRegions?: string[];
+            /** @description Region whose prices stand in for the loading or unavailable ones; omitted when nothing could be priced. */
+            fallbackRegion?: string;
+        };
         PlanCostProjection: {
             currency: string;
             rateCardVersion: string;
@@ -1163,6 +1180,7 @@ export interface components {
             dataFreshness: components["schemas"]["CostDataFreshness"];
             /** Format: date-time */
             capturedAt?: string;
+            pricingData: components["schemas"]["PricingData"];
             targets: components["schemas"]["TargetCostProjection"][];
         };
         PlanCostSummary: {
@@ -1174,6 +1192,8 @@ export interface components {
             estimatedTargets: number;
             totalTargets: number;
             dataFreshness: components["schemas"]["CostDataFreshness"];
+            /** @description True when the plan is priced from a fallback region or not yet priced because its region data is not loaded. */
+            pricingPartial?: boolean;
         };
         FleetCostSummary: {
             currency: string;
@@ -1184,6 +1204,8 @@ export interface components {
             estimatedPlans: number;
             totalPlans: number;
             defaultRegion: string;
+            /** @description True when any plan is priced from a fallback region or not yet priced because its region data is not loaded. */
+            pricingPartial?: boolean;
         };
         /** @enum {string} */
         StatusBoardGroupBy: "none" | "namespace" | "team" | "env" | "phase";
@@ -1879,7 +1901,7 @@ export interface operations {
     GetPlanCostProjection: {
         parameters: {
             query?: {
-                /** @description Optional cloud region override for on-demand pricing projection (e.g. `ap-southeast-1`, `us-east-1`). Defaults to each target's CloudProvider region, then the server default (`us-east-1`). */
+                /** @description Optional cloud region override for on-demand pricing projection (e.g. `ap-southeast-1`, `us-east-1`). Defaults to each target's connector region (CloudProvider or K8SCluster), then the server default region (`--cost-default-region`, `us-east-1` unless changed). */
                 region?: string;
             };
             header?: never;
