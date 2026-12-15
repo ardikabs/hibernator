@@ -1,3 +1,16 @@
+<a name="v1.10.0"></a>
+
+## [v1.10.0](https://github.com/ardikabs/hibernator/compare/v1.9.1...v1.10.0) (2026-12-15)
+
+### ✨ Features
+
+* cost-model specification for cost rate card ([#239](https://github.com/ardikabs/hibernator/issues/239))
+
+### 🐛 Bug Fixes
+
+* **ui:** add info hints to cost savings cards ([#238](https://github.com/ardikabs/hibernator/issues/238))
+
+
 <a name="v1.9.1"></a>
 
 ## [v1.9.1](https://github.com/ardikabs/hibernator/compare/v1.9.0...v1.9.1) (2026-12-14)
