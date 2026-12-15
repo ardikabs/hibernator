@@ -120,6 +120,7 @@ jobs:
           expect_failure "an API server without a trusted UI ServiceAccount" --set apiServer.enabled=true
           expect_failure "a ui.serviceAccount that is not created and has no name" -f "${values}" --set ui.serviceAccount.create=false
           expect_failure "a projected token lifetime below the Kubernetes minimum" -f "${values}" --set ui.apiToken.expirationSeconds=300
+          expect_failure "an unknown cost model mount mode" -f "${values}" --set apiServer.costModel.mountMode=bogus
 
       - name: Run helm-unittest
         id: helm-unittest

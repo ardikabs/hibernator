@@ -1,0 +1,12 @@
+# Cost model mounted with apiServer.costModel.mountMode=initContainer: a cost-model init container copies the rates into an emptyDir volume.
+# The API server runs with an externally deployed UI, so the UI itself stays disabled. Used by
+# `ct lint` and by the render step in .github/workflows/helm.yaml, so a change to the cost model
+# templates is rendered in every mount mode.
+apiServer:
+  enabled: true
+  auth:
+    trustedServiceAccount:
+      name: hibernator-ui
+  costModel:
+    enabled: true
+    mountMode: initContainer
