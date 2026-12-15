@@ -70,6 +70,7 @@ jobs:
     outputs:
       new_release_published: ${{ steps.semantic.outputs.new_release_published }}
       new_release_version: ${{ steps.semantic.outputs.new_release_version }}
+      new_release_patch_version: ${{ steps.semantic.outputs.new_release_patch_version }}
       new_release_git_sha_short: ${{ steps.semantic.outputs.new_release_git_sha_short }}
     steps:
       - name: Checkout
@@ -227,3 +228,23 @@ jobs:
           annotations: ${{ steps.meta-ui.outputs.annotations }}
           cache-from: type=gha,scope=ui
           cache-to: type=gha,mode=max,scope=ui
+
+  # --- Release Helm Chart (Only after a stable minor/major release, never for RCs or patches) ---
+  # The chart follows the app so that appVersion points at a tag and images that exist.
+  # Chart-only changes (scope "charts") are still released by helm.yaml on push.
+  release-chart:
+    name: Release Helm Chart
+    needs: [release, publish-image]
+    if: |
+      needs.release.outputs.new_release_published == 'true' &&
+      !contains(needs.release.outputs.new_release_version, '-') &&
+      needs.release.outputs.new_release_patch_version == '0' &&
+      github.ref_name == 'main'
+    permissions:
+      contents: write
+      packages: write
+      issues: write
+      pull-requests: write
+    uses: ./.github/workflows/helm.yaml
+    with:
+      chained: true

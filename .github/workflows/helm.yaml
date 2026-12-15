@@ -21,6 +21,18 @@ on:
         description: 'Preview the release (version and notes) without tagging or publishing.'
         type: boolean
         default: false
+      chained:
+        description: 'Catch up after an app release: release the unreleased commits that touched charts/ whatever their scope, but only when one of them is a feature or breaking change.'
+        type: boolean
+        default: false
+
+  # Called by release.yaml after a stable app release (see the release-chart job).
+  workflow_call:
+    inputs:
+      chained:
+        description: 'Run as the follow-up of an app release: use main, and release the unreleased commits that touched charts/ whatever their scope, but only when one of them is a feature or breaking change.'
+        type: boolean
+        default: false
 
 jobs:
   chart-test:
@@ -33,6 +45,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6
         with:
+          # Chained runs must see the app release commit and tags, not the SHA the caller started on.
+          ref: ${{ inputs.chained && 'main' || '' }}
           fetch-depth: 0
           token: ${{ secrets.GITHUB_TOKEN }}
 
@@ -116,7 +130,11 @@ jobs:
   chart-release:
     name: Release Helm Chart
     needs: [chart-test]
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    if: github.ref == 'refs/heads/main' && (inputs.chained || github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    # Pushes and app releases can both release the chart: never run two at once.
+    concurrency:
+      group: chart-release
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -127,6 +145,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6
         with:
+          # Chained runs must see the app release commit and tags, not the SHA the caller started on.
+          ref: ${{ inputs.chained && 'main' || '' }}
           fetch-depth: 0
           token: ${{ secrets.GITHUB_TOKEN }}
 
@@ -157,6 +177,10 @@ jobs:
         uses: cycjimmy/semantic-release-action@v6
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Pushes release only commits scoped "charts" (chart-only changes). After an app
+          # release, also release the commits that changed the chart alongside the app code,
+          # as long as at least one of them is a feature or breaking change (no patch-only release).
+          SCOPE_FILTER_PATHS: ${{ inputs.chained && 'charts/' || '' }}
         with:
           semantic_version: 24
           dry_run: ${{ inputs.dry_run || false }}
