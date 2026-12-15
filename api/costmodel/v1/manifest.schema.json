@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/ardikabs/hibernator/api/costmodel/v1/manifest.schema.json",
+  "title": "Hibernator Cost Model Manifest (v1)",
+  "description": "Metadata manifest describing a curated, pre-built Hibernator cost model directory (manifest.json).",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "version",
+    "generatedAt",
+    "providers"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": {
+      "type": "string",
+      "const": "v1",
+      "description": "Cost model schema version identifier."
+    },
+    "version": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Release or snapshot version identifier (typically YYYY-MM-DD)."
+    },
+    "generatedAt": {
+      "type": "string",
+      "format": "date-time",
+      "description": "RFC 3339 timestamp when this cost model snapshot was built."
+    },
+    "providers": {
+      "type": "object",
+      "description": "Per-provider cost model inventory keyed by cloud provider identifier (e.g. \"aws\").",
+      "minProperties": 1,
+      "additionalProperties": {
+        "$ref": "#/$defs/providerManifest"
+      }
+    }
+  },
+  "$defs": {
+    "providerManifest": {
+      "type": "object",
+      "required": [
+        "regions",
+        "sources"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "regions": {
+          "type": "array",
+          "description": "Sorted list of region codes whose rate cards are bundled under <provider>/<region>.json.",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z]{2}(-[a-z]+)+-[0-9]+$",
+            "maxLength": 25
+          }
+        },
+        "sources": {
+          "type": "array",
+          "description": "Upstream pricing datasets incorporated into this provider's rate cards.",
+          "items": {
+            "$ref": "#/$defs/sourceEntry"
+          }
+        }
+      }
+    },
+    "sourceEntry": {
+      "type": "object",
+      "required": [
+        "offer",
+        "url",
+        "publishedAt"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "offer": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Upstream offer identifier (e.g. \"AmazonEC2\", \"AmazonRDS\", \"SpotAdvisor\")."
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Canonical upstream dataset URL."
+        },
+        "version": {
+          "type": "string",
+          "description": "Upstream offer publication version identifier, if provided."
+        },
+        "publishedAt": {
+          "type": "string",
+          "minLength": 10,
+          "description": "Upstream publication date (YYYY-MM-DD) or RFC 3339 timestamp."
+        }
+      }
+    }
+  }
+}

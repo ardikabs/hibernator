@@ -16,28 +16,47 @@ import (
 	"sort"
 	"strings"
 
+	costmodelv1 "github.com/ardikabs/hibernator/api/costmodel/v1"
 	"github.com/ardikabs/hibernator/internal/cost"
-	"github.com/ardikabs/hibernator/internal/cost/ratesgen"
 )
 
 const (
-	// maxSliceBytes keeps one region's file small enough to read and merge on
-	// every refresh without the catalog's memory growing with the region count.
-	maxSliceBytes = 2097152
+	OfferEC2  = "AmazonEC2"
+	OfferRDS  = "AmazonRDS"
+	OfferSpot = "SpotAdvisor"
 
-	// maxSliceSlackBytes is the headroom Load grants over what Save may write, so
-	// formatting differences in a hand-edited or older file do not lock it out.
+	// maxSliceBytes keeps one region's file bounded when reading from disk.
+	maxSliceBytes = costmodelv1.MaxSliceBytes
+
+	// maxSliceSlackBytes is the headroom Load grants over the nominal slice budget
+	// so minor formatting differences do not lock a file out.
 	maxSliceSlackBytes = 64 * 1024
 
-	providerDir = "aws"
-	sliceExt    = ".json"
+	// maxManifestBytes bounds manifest.json reads from disk (4 MiB).
+	maxManifestBytes = 4 * 1024 * 1024
+
+	manifestFile = "manifest.json"
+	providerDir  = "aws"
+	sliceExt     = ".json"
 )
 
-// Store keeps one rate-card slice per region as <Dir>/aws/<region>.json. Each
-// slice is a cost.RateCard holding exactly one region, so a region refreshes,
-// fails and rolls back independently of the others.
+// ValidRegion reports whether region is safe to use in a file path.
+func ValidRegion(region string) bool {
+	return costmodelv1.ValidRegion(region)
+}
+
+// Store reads a curated, pre-built cost model directory laid out as:
+//
+//	<Dir>/
+//	  manifest.json
+//	  aws/
+//	    <region>.json
 type Store struct {
 	Dir string
+}
+
+func (s Store) manifestPath() string {
+	return filepath.Join(s.Dir, manifestFile)
 }
 
 func (s Store) providerPath() string {
@@ -48,69 +67,35 @@ func (s Store) slicePath(region string) string {
 	return filepath.Join(s.providerPath(), region+sliceExt)
 }
 
-// Save writes the slice atomically: a reader (or a crash) sees either the
-// previous file or the new one, never a partial write.
-func (s Store) Save(region string, slice cost.RateCard) error {
-	if !ValidRegion(region) {
-		return fmt.Errorf("invalid region %q", region)
-	}
+// LoadManifest reads <Dir>/manifest.json bounded to 4 MiB. A missing manifest is
+// not an error (ok is false), whereas invalid JSON or an unsupported
+// schemaVersion returns an error.
+func (s Store) LoadManifest() (manifest cost.Manifest, ok bool, err error) {
 	if s.Dir == "" {
-		return errors.New("rate store directory is not set")
+		return cost.Manifest{}, false, errors.New("rate store directory is not set")
 	}
-	if err := checkSliceRegion(region, slice); err != nil {
-		return err
+
+	raw, err := readBounded(s.manifestPath(), maxManifestBytes)
+	if errors.Is(err, fs.ErrNotExist) {
+		return cost.Manifest{}, false, nil
 	}
-	body, err := ratesgen.MarshalCard(slice, maxSliceBytes)
 	if err != nil {
-		return fmt.Errorf("save slice %s: %w", region, err)
+		return cost.Manifest{}, false, fmt.Errorf("load manifest: %w", err)
 	}
 
-	dir := s.providerPath()
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("save slice %s: %w", region, err)
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		return cost.Manifest{}, false, fmt.Errorf("load manifest: %w", err)
 	}
-
-	// Same directory as the target so the rename never crosses a filesystem,
-	// which would turn it into a non-atomic copy. The leading dot and .tmp
-	// suffix keep it out of Regions() while it is being written.
-	tmp, err := os.CreateTemp(dir, "."+region+"-*.tmp")
-	if err != nil {
-		return fmt.Errorf("save slice %s: %w", region, err)
+	if manifest.SchemaVersion != cost.CostModelSchemaVersion {
+		return cost.Manifest{}, false, fmt.Errorf("load manifest: unsupported schemaVersion %q (expected %q)",
+			manifest.SchemaVersion, cost.CostModelSchemaVersion)
 	}
-	committed := false
-	defer func() {
-		if !committed {
-			tmp.Close()
-			os.Remove(tmp.Name())
-		}
-	}()
-
-	if _, err := tmp.Write(body); err != nil {
-		return fmt.Errorf("save slice %s: %w", region, err)
-	}
-	// Flush before the rename so a power loss cannot leave the new name
-	// pointing at empty data.
-	if err := tmp.Sync(); err != nil {
-		return fmt.Errorf("save slice %s: %w", region, err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("save slice %s: %w", region, err)
-	}
-	// CreateTemp makes 0600; the file is not secret and other processes
-	// (a sidecar, an operator) may need to read it.
-	if err := os.Chmod(tmp.Name(), 0o644); err != nil {
-		return fmt.Errorf("save slice %s: %w", region, err)
-	}
-	if err := os.Rename(tmp.Name(), s.slicePath(region)); err != nil {
-		return fmt.Errorf("save slice %s: %w", region, err)
-	}
-	committed = true
-	return nil
+	return manifest, true, nil
 }
 
-// Load returns the stored slice. A missing file is not an error (ok is false),
-// but a file that cannot be used is, so a corrupt slice is reported rather than
-// silently treated as "no data yet".
+// Load returns the stored slice for region. A missing file is not an error
+// (ok is false), but an unreadable, oversized, incompatible, or corrupt slice
+// returns an error rather than being silently treated as missing.
 func (s Store) Load(region string) (slice cost.RateCard, ok bool, err error) {
 	if !ValidRegion(region) {
 		return cost.RateCard{}, false, fmt.Errorf("invalid region %q", region)
@@ -131,6 +116,10 @@ func (s Store) Load(region string) (slice cost.RateCard, ok bool, err error) {
 	if err := json.Unmarshal(raw, &card); err != nil {
 		return cost.RateCard{}, false, fmt.Errorf("load slice %s: %w", region, err)
 	}
+	if card.SchemaVersion != "" && card.SchemaVersion != cost.CostModelSchemaVersion {
+		return cost.RateCard{}, false, fmt.Errorf("load slice %s: unsupported schemaVersion %q (expected %q)",
+			region, card.SchemaVersion, cost.CostModelSchemaVersion)
+	}
 	// A slice filed under the wrong name would otherwise be merged as if it were
 	// this region and shadow its rates.
 	if err := checkSliceRegion(region, card); err != nil {
@@ -139,59 +128,13 @@ func (s Store) Load(region string) (slice cost.RateCard, ok bool, err error) {
 	return card, true, nil
 }
 
-// Has reports whether a slice file exists, without reading it. A stat error other
-// than "missing" (permissions, a path component that is not a directory) comes back
-// as an error, so a caller does not mistake an unreadable directory for a deleted
-// file.
-func (s Store) Has(region string) (bool, error) {
-	if !ValidRegion(region) {
-		return false, fmt.Errorf("invalid region %q", region)
-	}
-	if s.Dir == "" {
-		return false, errors.New("rate store directory is not set")
-	}
-	_, err := os.Stat(s.slicePath(region))
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("stat slice %s: %w", region, err)
-	}
-	return true, nil
-}
-
-// readBounded reads a file of at most limit bytes. The directory is writable by
-// anything sharing the volume, so a stray or hostile huge file must not be pulled
-// into memory: the size is checked before reading, and the read itself is capped
-// in case the file grows between the check and the read.
-func readBounded(path string, limit int64) ([]byte, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-
-	info, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if info.Size() > limit {
-		return nil, fmt.Errorf("file too large (%d bytes, limit %d)", info.Size(), limit)
-	}
-	raw, err := io.ReadAll(io.LimitReader(f, limit+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(raw)) > limit {
-		return nil, fmt.Errorf("file too large (over %d bytes)", limit)
-	}
-	return raw, nil
-}
-
 // Regions lists the regions that have a slice file, sorted. Names that are not
-// valid regions are skipped, not reported, because the directory may be shared
-// with temp files or stray files an operator dropped there.
+// valid regions are skipped rather than reported so stray or temporary files in
+// the mounted directory are ignored.
 func (s Store) Regions() ([]string, error) {
+	if s.Dir == "" {
+		return nil, errors.New("rate store directory is not set")
+	}
 	entries, err := os.ReadDir(s.providerPath())
 	if errors.Is(err, fs.ErrNotExist) {
 		return []string{}, nil
@@ -214,9 +157,34 @@ func (s Store) Regions() ([]string, error) {
 	return regions, nil
 }
 
+// readBounded reads a file of at most limit bytes. Size is checked before
+// reading, and the read itself is capped in case the file grows mid-read.
+func readBounded(path string, limit int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if info.Size() > limit {
+		return nil, fmt.Errorf("file too large (%d bytes, limit %d)", info.Size(), limit)
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(raw)) > limit {
+		return nil, fmt.Errorf("file too large (over %d bytes)", limit)
+	}
+	return raw, nil
+}
+
 // checkSliceRegion enforces the slice invariant: data for the named region and
-// no other. Merging trusts this, so every slice crossing the store boundary
-// (written or read) passes through here.
+// no other. Every slice crossing the store boundary passes through here.
 func checkSliceRegion(region string, slice cost.RateCard) error {
 	found := false
 	for name, svc := range slice.Services {

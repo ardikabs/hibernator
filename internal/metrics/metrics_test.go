@@ -161,10 +161,7 @@ func TestMetricsRegistration(t *testing.T) {
 		APIAuthzDecisionsTotal,
 		APIRBACPolicyValid,
 		APIRBACReloadTotal,
-		CostRatesDownloadTotal,
-		CostRatesDownloadBytes,
 		CostRatesPanicsTotal,
-		CostRatesLastSuccessTimestamp,
 	}
 
 	for _, c := range collectors {
@@ -210,30 +207,13 @@ func TestAPIRBACMetrics_Labels(t *testing.T) {
 }
 
 func TestCostRatesMetrics_Labels(t *testing.T) {
-	for _, result := range []string{"success", "failure", "persist_failed"} {
-		counter, err := CostRatesDownloadTotal.GetMetricWithLabelValues("eu-west-1", result)
+	for _, routine := range []string{"price", "set_slice"} {
+		panics, err := CostRatesPanicsTotal.GetMetricWithLabelValues(routine)
 		if err != nil {
-			t.Fatalf("CostRatesDownloadTotal(%s): %v", result, err)
+			t.Fatalf("CostRatesPanicsTotal(%s): %v", routine, err)
 		}
-		counter.Inc()
+		panics.Inc()
 	}
-	if _, err := CostRatesDownloadTotal.GetMetricWithLabelValues("eu-west-1"); err == nil {
-		t.Error("CostRatesDownloadTotal must take region and result")
-	}
-
-	gauge, err := CostRatesLastSuccessTimestamp.GetMetricWithLabelValues("eu-west-1")
-	if err != nil {
-		t.Fatalf("CostRatesLastSuccessTimestamp: %v", err)
-	}
-	gauge.Set(1)
-
-	CostRatesDownloadBytes.Add(10)
-
-	panics, err := CostRatesPanicsTotal.GetMetricWithLabelValues("sync")
-	if err != nil {
-		t.Fatalf("CostRatesPanicsTotal: %v", err)
-	}
-	panics.Inc()
 	if _, err := CostRatesPanicsTotal.GetMetricWithLabelValues(); err == nil {
 		t.Error("CostRatesPanicsTotal must take the routine label")
 	}

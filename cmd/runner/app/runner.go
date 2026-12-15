@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"sort"
 	"time"
 
@@ -25,6 +26,7 @@ import (
 	"github.com/ardikabs/hibernator/cmd/runner/telemetry"
 	"github.com/ardikabs/hibernator/internal/executor"
 	"github.com/ardikabs/hibernator/internal/restore"
+	"github.com/ardikabs/hibernator/pkg/httpclient"
 )
 
 var scheme = runtime.NewScheme()
@@ -45,7 +47,7 @@ type runner struct {
 }
 
 // newRunner creates a new runner instance.
-func newRunner(ctx context.Context, log logr.Logger, cfg *Config) (*runner, error) {
+func newRunner(ctx context.Context, log logr.Logger, cfg *Config, httpClients *httpclient.Factory) (*runner, error) {
 	r := &runner{
 		cfg:      cfg,
 		log:      log,
@@ -61,6 +63,7 @@ func newRunner(ctx context.Context, log logr.Logger, cfg *Config) (*runner, erro
 		ExecutionID:          cfg.ExecutionID,
 		TokenPath:            cfg.TokenPath,
 		UseTLS:               cfg.UseTLS,
+		HTTPClient:           newStreamingWebhookHTTPClient(httpClients, log.WithName("streaming-webhook-http")),
 	}
 
 	telemetryMgr, err := telemetry.NewManager(ctx, r.log, telemetryCfg)
@@ -93,6 +96,21 @@ func newRunner(ctx context.Context, log logr.Logger, cfg *Config) (*runner, erro
 	factory.registerTo(r.registry, r.log)
 
 	return r, nil
+}
+
+// newStreamingWebhookHTTPClient builds the client used for HTTP callback
+// telemetry from the runner to the control plane. Passing the base logger (not
+// the dual-write telemetry sink) ensures retry diagnostics never recurse into
+// the failing webhook transport.
+func newStreamingWebhookHTTPClient(httpClients *httpclient.Factory, log logr.Logger) *http.Client {
+	return httpClients.New(httpclient.Config{
+		Name:         "streaming-webhook",
+		Timeout:      30 * time.Second,
+		RetryMax:     3,
+		RetryWaitMin: 500 * time.Millisecond,
+		RetryWaitMax: 5 * time.Second,
+		Log:          log,
+	})
 }
 
 // close cleans up runner resources.

@@ -24,8 +24,16 @@ import (
 
 	hibernatorv1alpha1 "github.com/ardikabs/hibernator/api/v1alpha1"
 	"github.com/ardikabs/hibernator/internal/notification/sink"
+	"github.com/ardikabs/hibernator/pkg/httpclient"
 	"github.com/ardikabs/hibernator/pkg/ratelimit"
 )
+
+// newTestClient returns a no-retry factory client so sink tests never sleep on
+// backoff and never touch a default client.
+func newTestClient() *http.Client {
+	return httpclient.NewFactory(logr.Discard(), httpclient.Config{}).
+		New(httpclient.Config{NoRetry: true, Timeout: 5 * time.Second})
+}
 
 // stubRenderer implements sink.Renderer for tests.
 type stubRenderer struct {
@@ -63,7 +71,7 @@ func testPayload() sink.Payload {
 }
 
 func TestSinkType(t *testing.T) {
-	s := New(&stubRenderer{defaultText: "rendered:slack"})
+	s := New(&stubRenderer{defaultText: "rendered:slack"}, WithHTTPClient(newTestClient()))
 	assert.Equal(t, "slack", s.Type())
 }
 
@@ -774,4 +782,10 @@ func TestSendRateLimiting_BurstLoad(t *testing.T) {
 	t.Logf("Burst: %d requests completed fast (~%v)", burstSize, fastestBurstAvg)
 	t.Logf("Remaining %d requests waited (~%v)", numRequests-burstSize, slowestAvg)
 	t.Logf("Total time: %.3fs", totalDuration.Seconds())
+}
+
+func TestSlack_New_PanicsWithoutClient(t *testing.T) {
+	assert.PanicsWithValue(t,
+		"slack sink: an HTTP client is required (use WithHTTPClient)",
+		func() { New(&stubRenderer{defaultText: "x"}) })
 }

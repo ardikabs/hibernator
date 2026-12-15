@@ -36,15 +36,19 @@ type Release struct {
 type Checker struct {
 	client  *http.Client
 	current string
+	apiURL  string
 }
 
-// NewChecker creates a new version checker
-func NewChecker() *Checker {
+// NewChecker creates a new version checker using an HTTP client from the
+// central httpclient factory. It panics if client is nil.
+func NewChecker(client *http.Client) *Checker {
+	if client == nil {
+		panic("version: NewChecker requires an HTTP client from the central client factory")
+	}
 	return &Checker{
-		client: &http.Client{
-			Timeout: httpTimeout,
-		},
+		client:  client,
 		current: version.GetVersion(),
+		apiURL:  githubAPIURL,
 	}
 }
 
@@ -81,7 +85,11 @@ func (c *Checker) CheckForUpdate(ctx context.Context) (string, bool) {
 
 // fetchReleases fetches releases from GitHub API
 func (c *Checker) fetchReleases(ctx context.Context) ([]Release, error) {
-	req, err := http.NewRequestWithContext(ctx, "GET", githubAPIURL, nil)
+	url := c.apiURL
+	if url == "" {
+		url = githubAPIURL
+	}
+	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
 		return nil, err
 	}

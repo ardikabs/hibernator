@@ -264,7 +264,7 @@ func TestServerNew_WithoutPricerStartsLoading(t *testing.T) {
 			Quantity: 1,
 		}, "ap-southeast-1")
 		assert.False(t, res.Matched)
-		assert.Equal(t, "loading", res.RegionDataStatus)
+		assert.Equal(t, cost.PricingStatusLoading, res.RegionDataStatus)
 	})
 
 	t.Run("a plan with restore data projects as unmatched", func(t *testing.T) {

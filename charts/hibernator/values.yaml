@@ -262,29 +262,35 @@ apiServer:
   # apiServer.port -- Controller container port that hibernator-api binds to (named http-api).
   port: 8090
 
-  # apiServer.costDefaultRegion -- Default AWS region used for best-effort cost projections when a target's connector does not specify one.
-  # It is always downloaded, because it backs every fallback price while another region's data loads, and it is the region used for connectors that have none. Setting it to the region your plans run in avoids downloading `us-east-1` (over 0.5 GB).
+  # apiServer.costDefaultRegion -- Default AWS region used for best-effort cost projections when a target's connector does not specify one, or when the connector's region is absent from the cost model.
   costDefaultRegion: "us-east-1"
 
-  # apiServer.costRates -- Official AWS prices behind the cost projections. The controller downloads them from AWS at runtime and keeps one small file per region in a directory. A region is downloaded once and then used as stored; delete its file (`aws/<region>.json`) to download it again.
-  # It needs outbound HTTPS to `pricing.us-east-1.amazonaws.com` and `spot-bid-advisor.s3.amazonaws.com`; behind a proxy, set `HTTPS_PROXY` and `NO_PROXY` through `extraEnv`. Without outbound access the UI shows "Pricing data is unavailable".
-  costRates:
-    # apiServer.costRates.download -- Download cost rates from AWS. Set to false to stop all downloads of AWS prices (for example on clusters that block egress). Cost projection then shows "Pricing data is unavailable" unless the cost-rates directory already holds data.
-    download: true
+  # apiServer.costModel -- Pre-built curated cost model data (manifest.json + per-region aws/<region>.json) read from local disk at startup.
+  # The controller never downloads pricing data from AWS at runtime.
+  costModel:
+    # apiServer.costModel.enabled -- Pass --cost-rates-dir and mount the curated cost model volume when apiServer.enabled=true.
+    enabled: true
 
-    # apiServer.costRates.dir -- Directory the cost rate files are written to and read from, mounted as the `cost-rates` volume.
-    # The container root filesystem is read-only, so this must be a mounted volume; the controller's default (next to its binary) is not writable.
-    dir: /var/cache/hibernator/cost-rates
+    # apiServer.costModel.dir -- Directory where the cost model is mounted inside the controller container.
+    dir: /var/lib/hibernator/cost-model
 
-    # apiServer.costRates.emptyDirSizeLimit -- Size limit of the emptyDir that backs apiServer.costRates.dir. The files are small per-region slices; the raw AWS downloads are streamed and never stored.
-    emptyDirSizeLimit: 256Mi
+    # apiServer.costModel.mountMode -- How the cost model OCI image is mounted into the controller pod:
+    # - "initContainer": (K8s < 1.35) copies /rates from the cost-model image into an emptyDir volume.
+    # - "imageVolume": (K8s 1.35+ / containerd 2.2+ KEP-4639) mounts the OCI image directly as a read-only image volume.
+    # - "none": skip mounting a volume (provide the directory via another mechanism).
+    mountMode: initContainer
 
-    # apiServer.costRates.persistence -- Keep the cost rate files across pod restarts.
-    # Without a persistent volume every pod restart downloads the rates again, about 0.7 GB for two regions.
-    persistence:
-      # apiServer.costRates.persistence.existingClaim -- Name of an existing PersistentVolumeClaim to use instead of the emptyDir.
-      # A ReadWriteOnce claim can be mounted by one node only, so it works with a single controller replica; with more replicas use a ReadWriteMany claim or leave this empty.
-      existingClaim: ""
+    # apiServer.costModel.image -- OCI image holding the pre-built cost model under /rates.
+    image:
+      # apiServer.costModel.image.repository -- Container/OCI image repository for hibernator-cost-model.
+      repository: ghcr.io/ardikabs/hibernator-cost-model
+      # apiServer.costModel.image.tag -- Container/OCI image tag for hibernator-cost-model. Uses the floating "v1" tag by default; pin a dated snapshot such as "v1-20261215" for deterministic GitOps deployments.
+      tag: "v1"
+      # apiServer.costModel.image.pullPolicy -- Image pull policy for hibernator-cost-model.
+      pullPolicy: Always
+
+    # apiServer.costModel.emptyDirSizeLimit -- Size limit of the emptyDir volume used when apiServer.costModel.mountMode is "initContainer".
+    emptyDirSizeLimit: 32Mi
 
   # apiServer.service -- Kubernetes Service configuration for hibernator-api.
   service:

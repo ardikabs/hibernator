@@ -25,6 +25,7 @@ func TestClientTypes(t *testing.T) {
 }
 
 func TestClientConfig(t *testing.T) {
+	hc := testHTTPClient()
 	cfg := ClientConfig{
 		Type:        ClientTypeGRPC,
 		GRPCAddress: "localhost:9443",
@@ -32,7 +33,7 @@ func TestClientConfig(t *testing.T) {
 		ExecutionID: "exec-123",
 		TokenPath:   "/var/run/secrets/token",
 		UseTLS:      true,
-		Timeout:     30 * time.Second,
+		HTTPClient:  hc,
 		Log:         logr.Discard(),
 	}
 
@@ -47,6 +48,9 @@ func TestClientConfig(t *testing.T) {
 	}
 	if !cfg.UseTLS {
 		t.Error("expected TLS enabled")
+	}
+	if cfg.HTTPClient != hc {
+		t.Error("HTTPClient mismatch")
 	}
 }
 
@@ -71,7 +75,7 @@ func TestNewClient_Webhook(t *testing.T) {
 		Type:        ClientTypeWebhook,
 		WebhookURL:  "http://localhost:8080",
 		ExecutionID: "exec-123",
-		Timeout:     10 * time.Second,
+		HTTPClient:  testHTTPClient(10 * time.Second),
 		Log:         logr.Discard(),
 	}
 	client, err := NewClient(cfg)
@@ -89,6 +93,7 @@ func TestNewClient_Auto(t *testing.T) {
 		GRPCAddress: "localhost:9443",
 		WebhookURL:  "http://localhost:8080",
 		ExecutionID: "exec-123",
+		HTTPClient:  testHTTPClient(),
 		Log:         logr.Discard(),
 	}
 	client, err := NewClient(cfg)
@@ -105,6 +110,7 @@ func TestNewAutoClient(t *testing.T) {
 		GRPCAddress: "localhost:9443",
 		WebhookURL:  "http://localhost:8080",
 		ExecutionID: "exec-123",
+		HTTPClient:  testHTTPClient(),
 		Log:         logr.Discard(),
 	}
 	client := NewAutoClient(cfg)
@@ -117,6 +123,35 @@ func TestNewAutoClient(t *testing.T) {
 	if client.webhookClient == nil {
 		t.Error("nil webhook client")
 	}
+}
+
+func TestNewAutoClient_NoWebhookURL_AllowsNilHTTPClient(t *testing.T) {
+	cfg := ClientConfig{
+		GRPCAddress: "localhost:9443",
+		ExecutionID: "exec-123",
+		Log:         logr.Discard(),
+	}
+	client := NewAutoClient(cfg)
+	if client == nil {
+		t.Fatal("nil auto client")
+	}
+	if client.webhookClient != nil {
+		t.Error("expected nil webhook client when neither WebhookURL nor HTTPClient is set")
+	}
+}
+
+func TestNewAutoClient_WebhookURLWithoutHTTPClient_Panics(t *testing.T) {
+	defer func() {
+		if r := recover(); r == nil {
+			t.Fatal("expected panic when WebhookURL is configured without HTTPClient")
+		}
+	}()
+
+	NewAutoClient(ClientConfig{
+		WebhookURL:  "http://localhost:8080",
+		ExecutionID: "exec-123",
+		Log:         logr.Discard(),
+	})
 }
 
 func TestGRPCClientOptions(t *testing.T) {
@@ -136,17 +171,18 @@ func TestGRPCClientOptions(t *testing.T) {
 }
 
 func TestWebhookClientOptions(t *testing.T) {
+	hc := testHTTPClient(30 * time.Second)
 	opts := WebhookClientOptions{
 		BaseURL:     "http://localhost:8080",
 		ExecutionID: "exec-123",
 		TokenPath:   "/var/run/secrets/token",
-		Timeout:     30 * time.Second,
+		HTTPClient:  hc,
 		Log:         logr.Discard(),
 	}
 	if opts.BaseURL != "http://localhost:8080" {
 		t.Error("base URL mismatch")
 	}
-	if opts.Timeout != 30*time.Second {
-		t.Error("timeout mismatch")
+	if opts.HTTPClient != hc {
+		t.Error("HTTPClient mismatch")
 	}
 }

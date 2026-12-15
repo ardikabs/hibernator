@@ -19,6 +19,7 @@ import (
 	"k8s.io/client-go/rest"
 
 	"github.com/ardikabs/hibernator/pkg/awsutil"
+	"github.com/ardikabs/hibernator/pkg/httpclient"
 )
 
 // eksTokenSource manages EKS authentication tokens with caching and expiration.
@@ -155,7 +156,9 @@ func (rt *eksTokenRoundTripper) RoundTrip(req *http.Request) (*http.Response, er
 func wrapTokenTransport(restConfig *rest.Config, source *eksTokenSource) {
 	wrap := func(rt http.RoundTripper) http.RoundTripper {
 		if rt == nil {
-			rt = http.DefaultTransport
+			// A nil base gets a private clone rather than the process-wide
+			// default transport, keeping proxy/dial tuning without sharing it.
+			rt = httpclient.BaseTransport()
 		}
 		return &eksTokenRoundTripper{base: rt, source: source}
 	}

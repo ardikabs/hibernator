@@ -13,7 +13,6 @@ Licensed under the Apache License, Version 2.0.
 package costtest
 
 import (
-	"math"
 	"testing"
 
 	"github.com/ardikabs/hibernator/internal/cost"
@@ -95,7 +94,7 @@ func fixtureSlice(region string) cost.RateCard {
 		out := make(map[string]float64, len(in))
 		for sku, price := range in {
 			// Rounded so 0.100 * 1.2 is 0.12, not 0.12000000000000001.
-			out[sku] = math.Round(price*factor*mult*1e4) / 1e4
+			out[sku] = cost.RoundFloat(price*factor*mult, 4)
 		}
 		return map[string]map[string]float64{region: out}
 	}

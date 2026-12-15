@@ -2,9 +2,13 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
@@ -13,6 +17,7 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	authv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -31,8 +36,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/recorder"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
+	hibernatorv1alpha1 "github.com/ardikabs/hibernator/api/v1alpha1"
 	"github.com/ardikabs/hibernator/internal/api/auth"
 	"github.com/ardikabs/hibernator/internal/api/server"
+	v1 "github.com/ardikabs/hibernator/internal/api/v1"
+	"github.com/ardikabs/hibernator/internal/cost"
 	"github.com/ardikabs/hibernator/internal/cost/catalog"
 	"github.com/ardikabs/hibernator/internal/jobresources"
 	"github.com/ardikabs/hibernator/internal/metrics"
@@ -238,23 +246,14 @@ func TestSetupAPIServer(t *testing.T) {
 			APITrustedSAName:      "hibernator-ui",
 			APIBindAddress:        "127.0.0.1:0",
 			CostRatesDir:          ratesDir,
-			CostRatesDownload:     true,
 		}, clk, logr.Discard())
 		require.NoError(t, err)
 		defer cleanup()
 
-		require.Len(t, mgr.added, 2)
+		require.Len(t, mgr.added, 1)
 		apiSrv, ok := mgr.added[0].(*server.Server)
 		require.True(t, ok, "the API server must be added directly, not wrapped; got %T", mgr.added[0])
 		assert.False(t, apiSrv.NeedLeaderElection())
-
-		// Every replica serves projections, so every replica needs the runner that fills its catalog.
-		ratesRunner, ok := mgr.added[1].(*catalog.Runner)
-		require.True(t, ok, "the cost rates runner must be added directly; got %T", mgr.added[1])
-		assert.False(t, ratesRunner.NeedLeaderElection())
-		assert.True(t, ratesRunner.Download)
-		assert.Equal(t, "us-east-1", ratesRunner.DefaultRegion, "a blank flag falls back to the baseline region")
-		assert.Equal(t, ratesDir, ratesRunner.Store.Dir)
 
 		// Readiness is gated on the API listener, not on /api/v1/healthz.
 		check, ok := mgr.readyz["api-server"]
@@ -287,6 +286,129 @@ func TestSetupAPIServer(t *testing.T) {
 		}
 	})
 
+	t.Run("loads curated cost model from CostRatesDir and degrades cleanly when empty", func(t *testing.T) {
+		origReviewer := newTokenReviewer
+		newTokenReviewer = func(ctrl.Manager) (auth.TokenReviewer, error) {
+			return stubAuthenticatedReviewer{}, nil
+		}
+		t.Cleanup(func() { newTokenReviewer = origReviewer })
+
+		rbacCM := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "hibernator-system", Name: "hibernator-rbac-cm"},
+			Data:       map[string]string{auth.ConfigMapPolicyCSVKey: "p, role:admin, *, *, */*, allow\ng, user:alice, role:admin"},
+		}
+		plan := &hibernatorv1alpha1.HibernatePlan{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "nightly"},
+			Spec: hibernatorv1alpha1.HibernatePlanSpec{
+				Schedule: hibernatorv1alpha1.Schedule{OffHours: []hibernatorv1alpha1.OffHourWindow{{Start: "20:00", End: "06:00", DaysOfWeek: []string{"MON"}}}},
+				Targets:  []hibernatorv1alpha1.Target{{Name: "ec2", Type: "ec2", ConnectorRef: hibernatorv1alpha1.ConnectorRef{Kind: "CloudProvider", Name: "aws"}}},
+			},
+		}
+		cp := &hibernatorv1alpha1.CloudProvider{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "aws"},
+			Spec:       hibernatorv1alpha1.CloudProviderSpec{Type: hibernatorv1alpha1.CloudProviderAWS, AWS: &hibernatorv1alpha1.AWSConfig{Region: "us-east-1"}},
+		}
+
+		restoreCM := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "hibernator-restore-nightly"},
+			Data: map[string]string{
+				"ec2.json": `{"executor":"ec2","isLive":true,"state":{"i-1":{"instanceId":"i-1","wasRunning":true,"instanceType":"m6i.large"}}}`,
+			},
+		}
+
+		// Case 1: valid pre-built cost model directory on disk.
+		ratesDir := t.TempDir()
+		require.NoError(t, os.MkdirAll(filepath.Join(ratesDir, "aws"), 0o755))
+		manifestBytes, err := json.Marshal(cost.Manifest{
+			SchemaVersion: cost.CostModelSchemaVersion,
+			Version:       "2026-12-15",
+			GeneratedAt:   "2026-12-15T12:00:00Z",
+			Providers: map[string]cost.ProviderManifest{
+				"aws": {Regions: []string{"us-east-1"}},
+			},
+		})
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(ratesDir, "manifest.json"), manifestBytes, 0o644))
+
+		cardBytes, err := json.Marshal(cost.RateCard{
+			SchemaVersion: cost.CostModelSchemaVersion,
+			Provider:      "aws",
+			Version:       "2026-12-15",
+			Currency:      "USD",
+			DefaultRegion: "us-east-1",
+			Services: map[string]cost.ServiceRates{
+				"ec2": {
+					VariantDimensions: []string{"os"},
+					VariantDefaults:   map[string]string{"os": "linux"},
+					Variants: map[string]map[string]map[string]float64{
+						"os=linux": {"us-east-1": {"m6i.large": 0.096}},
+					},
+				},
+			},
+			Source: &cost.RateCardSource{Entries: []cost.SourceEntry{
+				{Offer: catalog.OfferEC2, URL: "https://pricing.example/ec2", Version: "e1", PublishedAt: "2026-12-15T00:00:00Z"},
+			}},
+		})
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(ratesDir, "aws", "us-east-1.json"), cardBytes, 0o644))
+
+		newProjReq := func() *http.Request {
+			r := httptest.NewRequest(http.MethodGet, "/api/v1/plans/team-a/nightly/cost-projection", nil)
+			r.Header.Set("Authorization", "Bearer test-token")
+			r.Header.Set(auth.HeaderUser, "user:alice")
+			return r
+		}
+
+		mgr := newAPISpyManager()
+		mgr.client = fakeclient.NewClientBuilder().WithScheme(scheme).WithObjects(rbacCM, plan, cp, restoreCM).Build()
+		_, cleanup, err := setupAPIServer(context.Background(), mgr, Options{
+			EnableAPIServer:       true,
+			APITrustedSANamespace: "hibernator-system",
+			APITrustedSAName:      "hibernator-ui",
+			APIBindAddress:        "127.0.0.1:0",
+			CostRatesDir:          ratesDir,
+		}, clk, logr.Discard())
+		require.NoError(t, err)
+		defer cleanup()
+
+		apiSrv := mgr.added[0].(*server.Server)
+		rec := httptest.NewRecorder()
+		apiSrv.Handler().ServeHTTP(rec, newProjReq())
+		require.Equal(t, http.StatusOK, rec.Code)
+
+		var proj v1.PlanCostProjection
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &proj))
+		assert.Equal(t, []string{"us-east-1"}, proj.SupportedRegions)
+		assert.Equal(t, "2026-12-15", proj.RateCardVersion)
+		assert.Equal(t, 1, proj.EstimatedTargets)
+		assert.Equal(t, 0.096, proj.HourlySavingsUSD)
+		assert.Equal(t, v1.PricingDataStatusReady, proj.PricingData.Status)
+
+		// Case 2: empty/missing directory starts cleanly and reports unavailable (not loading).
+		emptyMgr := newAPISpyManager()
+		emptyMgr.client = fakeclient.NewClientBuilder().WithScheme(scheme).WithObjects(rbacCM, plan, cp, restoreCM).Build()
+		_, emptyCleanup, err := setupAPIServer(context.Background(), emptyMgr, Options{
+			EnableAPIServer:       true,
+			APITrustedSANamespace: "hibernator-system",
+			APITrustedSAName:      "hibernator-ui",
+			APIBindAddress:        "127.0.0.1:0",
+			CostRatesDir:          filepath.Join(t.TempDir(), "missing"),
+		}, clk, logr.Discard())
+		require.NoError(t, err)
+		defer emptyCleanup()
+
+		emptySrv := emptyMgr.added[0].(*server.Server)
+		emptyRec := httptest.NewRecorder()
+		emptySrv.Handler().ServeHTTP(emptyRec, newProjReq())
+		require.Equal(t, http.StatusOK, emptyRec.Code)
+
+		var emptyProj v1.PlanCostProjection
+		require.NoError(t, json.Unmarshal(emptyRec.Body.Bytes(), &emptyProj))
+		assert.Empty(t, emptyProj.SupportedRegions)
+		assert.Equal(t, 0, emptyProj.EstimatedTargets)
+		assert.Equal(t, v1.PricingDataStatusUnavailable, emptyProj.PricingData.Status)
+	})
+
 	t.Run("a misconfigured trusted ServiceAccount refuses to start before registering anything", func(t *testing.T) {
 		restore := stubTokenReviewer(t)
 		defer restore()
@@ -313,6 +435,18 @@ func TestSetupAPIServer(t *testing.T) {
 			assert.Empty(t, mgr.added, name)
 		}
 	})
+}
+
+type stubAuthenticatedReviewer struct{}
+
+func (stubAuthenticatedReviewer) Create(_ context.Context, tr *authv1.TokenReview, _ metav1.CreateOptions) (*authv1.TokenReview, error) {
+	out := tr.DeepCopy()
+	out.Status = authv1.TokenReviewStatus{
+		Authenticated: true,
+		User:          authv1.UserInfo{Username: "system:serviceaccount:hibernator-system:hibernator-ui"},
+		Audiences:     []string{auth.DefaultKubernetesAudience},
+	}
+	return out, nil
 }
 
 // stubTokenReviewer replaces the in-cluster TokenReview client with a fake clientset.
@@ -431,27 +565,32 @@ func TestApp_CostRatesFlagsDefaults(t *testing.T) {
 
 		assert.True(t, filepath.IsAbs(opts.CostRatesDir), "the default must not depend on the working directory: %s", opts.CostRatesDir)
 		assert.Equal(t, "cost-rates", filepath.Base(opts.CostRatesDir))
-		assert.True(t, opts.CostRatesDownload)
 		assert.Equal(t, "us-east-1", opts.CostDefaultRegion)
 	})
 
 	t.Run("env overrides", func(t *testing.T) {
 		t.Setenv("COST_RATES_DIR", "/var/lib/hibernator/rates")
-		t.Setenv("COST_RATES_DOWNLOAD", "false")
 
 		opts := parse(t)
 
 		assert.Equal(t, "/var/lib/hibernator/rates", opts.CostRatesDir)
-		assert.False(t, opts.CostRatesDownload)
 	})
 
 	t.Run("flags override env", func(t *testing.T) {
-		t.Setenv("COST_RATES_DOWNLOAD", "false")
+		t.Setenv("COST_RATES_DIR", "/var/lib/hibernator/rates")
 
-		opts := parse(t, "--cost-rates-dir=/data/rates", "--cost-rates-download=true")
+		opts := parse(t, "--cost-rates-dir=/data/rates")
 
 		assert.Equal(t, "/data/rates", opts.CostRatesDir)
-		assert.True(t, opts.CostRatesDownload)
+	})
+
+	t.Run("removed cost-rates-download flag is rejected", func(t *testing.T) {
+		fs := flag.NewFlagSet("test-removed-cost-download", flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		var opts Options
+		var showVersion bool
+		registerFlags(fs, &opts, &showVersion)
+		assert.Error(t, fs.Parse([]string{"--cost-rates-download=false"}))
 	})
 
 	t.Run("an invalid default region degrades to the baseline instead of stopping startup", func(t *testing.T) {
@@ -473,12 +612,8 @@ func TestApp_CostRatesFlagsDefaults(t *testing.T) {
 			require.NoError(t, err, "a bad pricing flag must not abort startup: %q", region)
 			cleanup()
 
-			require.Len(t, mgr.added, 2, "the API server and the runner are still registered: %q", region)
-			ratesRunner, ok := mgr.added[1].(*catalog.Runner)
-			require.True(t, ok, "got %T", mgr.added[1])
-			assert.Equal(t, "us-east-1", ratesRunner.DefaultRegion, region)
-			assert.Equal(t, "us-east-1", ratesRunner.Catalog.DefaultRegion(), region)
-			assert.Equal(t, ratesDir, ratesRunner.Store.Dir)
+			require.Len(t, mgr.added, 1, "the API server is still registered: %q", region)
+			assert.IsType(t, &server.Server{}, mgr.added[0])
 
 			require.Len(t, sink.errors, 1, region)
 			assert.Contains(t, sink.errors[0].Error(), "--cost-default-region")

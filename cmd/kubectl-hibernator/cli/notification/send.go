@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"strings"
 	"time"
@@ -31,6 +32,7 @@ import (
 	slacksink "github.com/ardikabs/hibernator/internal/notification/sink/slack"
 	telegramsink "github.com/ardikabs/hibernator/internal/notification/sink/telegram"
 	webhooksink "github.com/ardikabs/hibernator/internal/notification/sink/webhook"
+	"github.com/ardikabs/hibernator/pkg/httpclient"
 )
 
 type sendOptions struct {
@@ -249,7 +251,17 @@ func executeSend(ctx context.Context, opts *sendOptions, sinkType, sinkName stri
 		Level: slog.LevelDebug,
 	}))
 	tmplEngine := notification.NewTemplateEngine(logger)
-	sinkInstance, err := createSinkInstance(sinkType, tmplEngine)
+	if opts.root == nil || opts.root.HTTPClients == nil {
+		panic("notification send: RootOptions.HTTPClients is required")
+	}
+	// NoRetry and NoTimeout keep the one-shot, ctx-bounded behaviour of a test send.
+	httpClient := opts.root.HTTPClients.New(httpclient.Config{
+		Name:    "notification-send",
+		NoRetry: true,
+		Timeout: httpclient.NoTimeout,
+		Log:     logger,
+	})
+	sinkInstance, err := createSinkInstance(sinkType, tmplEngine, httpClient)
 	if err != nil {
 		return err
 	}
@@ -656,14 +668,14 @@ func previousPhaseForEvent(event, currentPhase string) string {
 	}
 }
 
-func createSinkInstance(sinkType string, renderer sink.Renderer) (sink.Sink, error) {
+func createSinkInstance(sinkType string, renderer sink.Renderer, httpClient *http.Client) (sink.Sink, error) {
 	switch hibernatorv1alpha1.NotificationSinkType(sinkType) {
 	case hibernatorv1alpha1.SinkSlack:
-		return slacksink.New(renderer), nil
+		return slacksink.New(renderer, slacksink.WithHTTPClient(httpClient)), nil
 	case hibernatorv1alpha1.SinkTelegram:
-		return telegramsink.New(renderer), nil
+		return telegramsink.New(renderer, telegramsink.WithHTTPClient(httpClient)), nil
 	case hibernatorv1alpha1.SinkWebhook:
-		return webhooksink.New(renderer), nil
+		return webhooksink.New(renderer, webhooksink.WithHTTPClient(httpClient)), nil
 	default:
 		return nil, fmt.Errorf("unsupported sink type %q", sinkType)
 	}

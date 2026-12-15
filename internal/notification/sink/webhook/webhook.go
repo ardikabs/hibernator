@@ -41,10 +41,17 @@ type Sink struct {
 // renderer may be nil — it is only used when the Secret config sets
 // enable_renderer=true. When nil and enable_renderer is requested, the
 // "rendered" field is silently omitted.
+//
+// There is no default HTTP client: the caller must supply one via WithHTTPClient.
+// New panics without one, because a silent fallback to a retry-less default
+// client is exactly what the central httpclient factory exists to prevent.
 func New(renderer sink.Renderer, opts ...Option) *Sink {
-	s := &Sink{renderer: renderer, client: http.DefaultClient}
+	s := &Sink{renderer: renderer}
 	for _, opt := range opts {
 		opt(s)
+	}
+	if s.client == nil {
+		panic("webhook sink: an HTTP client is required (use WithHTTPClient)")
 	}
 	return s
 }

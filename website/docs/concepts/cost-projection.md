@@ -84,164 +84,124 @@ While a plan is **Hibernated** and its snapshot is live, the panel adds two figu
 
 ## Where the Prices Come From
 
-Every rate comes from an official AWS source. Nothing is bundled with Hibernator, and no price is typed in by hand:
+Every rate comes from an official AWS source, packaged offline in CI rather than downloaded at runtime. Hibernator reads a curated, pre-built cost model (`schemaVersion: v1`) from local disk (`--cost-rates-dir`) and never contacts AWS pricing endpoints at runtime.
 
-- The **AWS Price List** bulk files for Amazon EC2 and Amazon RDS, from `pricing.us-east-1.amazonaws.com`.
-- The **AWS Spot Instance Advisor** data file, from `spot-bid-advisor.s3.amazonaws.com`.
+The cost model is produced by the dedicated `hibernator-cost-model` repository and published as a dated OCI image (`ghcr.io/ardikabs/hibernator-cost-model:v1-YYYYMMDD`, plus the floating `:v1` tag) built during CI from:
 
-The controller downloads them on its own, in the background, and never while serving a request:
+- The **AWS Price List** bulk files for Amazon EC2 and Amazon RDS.
+- The **AWS Spot Instance Advisor** data file.
 
-- **Only the regions you use.** The wanted regions are the regions of your plans' targets plus the default region, which backs every stand-in price (see [What You See While Data Loads](#what-you-see-while-data-loads)). The list is re-evaluated at startup and every 5 minutes, so a plan that uses a new region is picked up within a few minutes. A region that no plan uses any more is no longer used, and its file stays on disk.
-- **One download at a time**, the default region first, then the others in name order. A request never waits for a download.
-- **Small files on disk.** The large price lists are streamed through a parser and never stored. What stays on disk is one small file per region, `<cost-rates-dir>/aws/<region>.json`, holding that region's rates and where they came from. A region's file is at most 2 MiB.
-- **Downloaded once, then used as stored.** A region's rates are downloaded when it has no file, and from then on the stored file is used as it is. The controller does not check AWS for newer prices and never downloads a region again by itself. To refresh a region, see [Refreshing the rates](#refreshing-the-rates).
-- **Failures never remove data.** A failed download is retried with a growing wait, from 1 minute up to 1 hour. A region that already has data keeps serving its last good rates meanwhile. A download whose result looks wrong, such as one that loses more than 10% of the instance types of the region's previous data, is rejected the same way.
-- **Spot data is optional.** If the Spot Advisor file cannot be downloaded, the region is still built, without Spot discounts. It stays without them until it is refreshed.
+At startup, each controller replica loads all valid region files from `--cost-rates-dir` read-only into memory. Inside the directory (and under `/rates` in the OCI image), the layout is:
 
-The footer of the cost panel shows the rate card version, which is the publication date of the newest source file in use, for example `rate card 2026-12-14`.
+```text
+<cost-rates-dir>/
+  manifest.json
+  aws/
+    <region>.json
+```
 
-### Refreshing the rates
+The footer of the cost panel shows the rate card version recorded in the loaded data, for example `rate card 2026-12-14`.
 
-Stored rates are never refreshed automatically, so refreshing is something you do on purpose:
+### Upgrading the cost model
 
-- **One region:** delete its file, `<cost-rates-dir>/aws/<region>.json`.
-- **All regions:** delete the files in `<cost-rates-dir>/aws/`, or the whole directory.
+Because prices are loaded once at startup from the mounted OCI image, refreshing rates is a standard Helm/image upgrade:
 
-The controller notices the missing file at its next pass, within a few minutes, and downloads the region again. No restart is needed. Until the new download finishes, the old rates keep being used, and if the download fails they stay in use and the download is retried with the growing wait described above.
+1. Bump `apiServer.costModel.image.tag` to the newer `ghcr.io/ardikabs/hibernator-cost-model` release tag.
+2. Roll the controller `Deployment` (e.g., via `helm upgrade`).
 
-With the chart's default `emptyDir`, a pod restart loses the files, so restarting the pod refreshes every region. That is the simplest way to refresh in the default setup. With a PersistentVolumeClaim the files survive restarts, so delete them on the volume.
+For air-gapped clusters, mirror `ghcr.io/ardikabs/hibernator-cost-model:<tag>` to your private container registry alongside the operator images and set `apiServer.costModel.image.repository` accordingly.
 
-## What You See While Data Loads
+## Graceful Degradation
 
-When the controller starts, or when a plan first uses a region, its rates are not on disk yet. The estimate never blocks, and the panel says what it is doing instead of showing a silent number.
+Pricing is best-effort: a missing cost model or an absent region never prevents the controller from starting or reconcilers from running.
 
-| Situation | What the panel shows |
-|-----------|----------------------|
-| The region's data is still downloading and the default region is ready | `Pricing data for ap-southeast-3 is still loading — showing us-east-1 prices.` The prices are the default region's, so treat the total as a stand-in. |
-| Downloading the region's data failed and nothing older is on disk, default region ready | `Pricing data for ap-southeast-3 is unavailable — showing us-east-1 prices.` |
-| Nothing can be priced yet and data is still downloading | `Pricing data is loading. No estimate yet.` |
-| Nothing can be priced and downloading failed | `Pricing data is unavailable. No estimate yet.` |
+| Situation | What the UI shows |
+|-----------|-------------------|
+| No cost model is mounted, or no region files could be loaded | Plan detail page: `Pricing data is unavailable. No estimate yet.`<br>Status Board KPI: `Pricing data unavailable` (with `—` instead of `$0`). |
+| A target's region is absent from the cost model, while the default region is loaded | `Pricing data for <region> is unavailable — showing us-east-1 prices.` The target shows `Fallback (us-east-1)` as its price source and a `fallback: us-east-1` region label. |
 
-With several regions the notice lists them, separated by commas. A target priced from the stand-in shows `Fallback (us-east-1)` as its price source and its region shows a `fallback: us-east-1` label.
-
-On the status board, the **Est. monthly savings** card shows `—` instead of `$0` until a plan is priced, and reads **Awaiting pricing data** while the cause is region data that has not loaded. While any plan is on stand-in prices its hint adds: `Some plans use fallback region prices while their region data loads.`
-
-The **Pricing region** selector lists only regions whose data has loaded.
+The **Pricing region** selector lists only regions present in the loaded cost model.
 
 ## Requirements and Configuration
 
-### Network
+Because the cost model is delivered as an OCI image, the controller needs **zero outbound internet access** at runtime and keeps its read-only root filesystem.
 
-The controller needs **outbound HTTPS** to:
+### Kubernetes delivery options
 
-- `pricing.us-east-1.amazonaws.com`
-- `spot-bid-advisor.s3.amazonaws.com`
+In the Helm chart, `apiServer.costModel.mountMode` controls how `ghcr.io/ardikabs/hibernator-cost-model` is mounted at `apiServer.costModel.dir` (default `/var/lib/hibernator/cost-model`):
 
-Behind an egress proxy, set `HTTPS_PROXY` and `NO_PROXY` on the controller container. With the Helm chart, use `extraEnv`:
-
-```yaml
-extraEnv:
-  - name: HTTPS_PROXY
-    value: http://proxy.example.com:3128
-  - name: NO_PROXY
-    value: kubernetes.default.svc,.cluster.local
-```
-
-Keep destinations that must not go through the proxy, such as the Kubernetes API server, in `NO_PROXY`.
-
-The controller also needs permission to list `HibernatePlan`, `CloudProvider` and `K8SCluster` resources to find the regions you use. The Helm chart already grants it.
-
-### Download size
-
-Rates are downloaded per region. The sizes below were measured on 2026-12-15 from the files' `Content-Length`:
-
-| Download | Size |
-|----------|------|
-| `us-east-1`, EC2 price list | 485 MB |
-| `us-east-1`, RDS price list | 32 MB |
-| `ap-southeast-3`, EC2 price list | 145 MB |
-| `ap-southeast-3`, RDS price list | 12 MB |
-| Spot Advisor file (all regions, fetched once per round) | 1.2 MB |
-
-The files are streamed and never stored, but they still cross the network: the first start needs **several hundred MB of traffic per region**. With the default region `us-east-1` and one more region such as `ap-southeast-3`, that is roughly 0.7 GB. Until a region has finished, the panel shows the loading notices above.
-
-What a controller downloads depends on the default region. The wanted regions are the regions of your plans' targets plus the default region (`--cost-default-region`, `us-east-1` unless you change it; Helm `apiServer.costDefaultRegion`). `us-east-1` is therefore not downloaded unless it is the default region or a plan uses it. For example, with the default set to `ap-southeast-3` and every plan in that region, a replica downloads about 158 MB (EC2 145 MB, RDS 12 MB and the Spot Advisor file of about 1.2 MB). With `us-east-1` as the default it downloads about 517 MB plus the Spot Advisor file. Each extra region adds its own EC2 and RDS files, and every replica downloads its own copy. If your plans run in one region, set the default region to it.
+| `mountMode` | Kubernetes requirement | How it works |
+|-------------|------------------------|--------------|
+| `initContainer` *(default)* | All supported Kubernetes versions (< 1.35 fallback) | An init container (`cost-model-init`) copies `/rates` from `ghcr.io/ardikabs/hibernator-cost-model` into an `emptyDir` (`emptyDirSizeLimit: 32Mi`), which is mounted read-only into the controller container. |
+| `imageVolume` | Kubernetes 1.35+ / containerd 2.2+ (KEP-4639) | Mounts the OCI image directly as a read-only Kubernetes `image` volume (`subPath: rates`) with zero init container and no `emptyDir`. |
+| `none` | Any | Disables chart-managed volume mounting so you can supply your own volume at `apiServer.costModel.dir` or run without a cost model. |
 
 ### Flags and Helm values
 
 | Flag | Environment variable | Default | Helm value |
 |------|----------------------|---------|------------|
 | `--cost-default-region` | `COST_DEFAULT_REGION` | `us-east-1` | `apiServer.costDefaultRegion` |
-| `--cost-rates-dir` | `COST_RATES_DIR` | `cost-rates` next to the controller binary | `apiServer.costRates.dir`, `/var/cache/hibernator/cost-rates` |
-| `--cost-rates-download` | `COST_RATES_DOWNLOAD` | `true` | `apiServer.costRates.download` |
+| `--cost-rates-dir` | `COST_RATES_DIR` | `cost-rates` next to the controller binary | `apiServer.costModel.dir` (`/var/lib/hibernator/cost-model`) |
 
-- `--cost-default-region` should look like an AWS region code. A value that does not is logged as an error and `us-east-1` is used instead; the controller still starts, because pricing is best effort.
-- `--cost-rates-download=false` is an off switch: nothing is fetched, only files already in the directory are used, and a region without a file reports pricing as unavailable. It is for clusters that block egress; see [Known Limitations](#known-limitations) for what that means for pricing.
-
-The chart mounts the directory as the `cost-rates` volume, because the container's root filesystem is read-only:
+- `--cost-default-region` should be a valid AWS region code. An invalid value is logged as an error and `us-east-1` is used instead; the controller still starts because pricing is best effort.
+- `--cost-rates-dir` is passed automatically by the chart when `apiServer.enabled=true` and `apiServer.costModel.enabled=true`. Set `apiServer.costModel.enabled=false` to disable mounting and flag injection altogether.
 
 | Helm value | Default | Purpose |
 |------------|---------|---------|
-| `apiServer.costRates.emptyDirSizeLimit` | `256Mi` | Size limit of the `emptyDir` behind the directory. The files are small, so this is ample. |
-| `apiServer.costRates.persistence.existingClaim` | empty | Name of a PersistentVolumeClaim to use instead of the `emptyDir`. |
+| `apiServer.costModel.enabled` | `true` | Pass `--cost-rates-dir` and mount the cost model volume when `apiServer.enabled=true`. |
+| `apiServer.costModel.dir` | `/var/lib/hibernator/cost-model` | Directory where the cost model is mounted inside the controller container. |
+| `apiServer.costModel.mountMode` | `initContainer` | Volume delivery mode: `initContainer`, `imageVolume`, or `none`. |
+| `apiServer.costModel.image.repository` | `ghcr.io/ardikabs/hibernator-cost-model` | OCI image repository for the curated cost model. |
+| `apiServer.costModel.image.tag` | `"v1"` | OCI image tag for the curated cost model (`"v1"` floating, or pin `"v1-YYYYMMDD"`). |
+| `apiServer.costModel.image.pullPolicy` | `IfNotPresent` | Image pull policy for the cost model image. |
+| `apiServer.costModel.emptyDirSizeLimit` | `32Mi` | Size limit of the `emptyDir` volume when `mountMode` is `initContainer`. |
+
+Example using native OCI Image Volumes on Kubernetes 1.35+:
 
 ```yaml
 apiServer:
   enabled: true
   costDefaultRegion: us-east-1
-  costRates:
-    persistence:
-      existingClaim: hibernator-cost-rates
+  costModel:
+    mountMode: imageVolume
+    image:
+      tag: "v1-20261215"
 ```
-
-### Persistence and replicas
-
-| Storage | Behaviour |
-|---------|-----------|
-| `emptyDir` (default) | Nothing to provision, but the files disappear when the pod restarts or is rescheduled, so every restart downloads the rates again (about 0.7 GB for two regions) and the panel shows the loading notices until it is done. |
-| PersistentVolumeClaim | The files survive restarts, so the estimate is available at once after a restart. A `ReadWriteOnce` claim can be mounted on one node only, so it fits a single replica; with more replicas use a `ReadWriteMany` claim, or keep the `emptyDir`. |
-
-Every controller replica serves the API, so every replica keeps its own copy and replicas do not coordinate. With the chart's default of 3 replicas on `emptyDir`, each replica downloads the data itself, three times the traffic above.
 
 ## Operations
 
 ### Is it working
 
-1. Open a plan that has hibernated at least once. If the panel shows no loading or unavailable notice and its footer names a rate card date, the plan's region is priced.
-2. Look at the controller logs. Downloads are logged by the `cost-rates` logger:
+1. Open a plan that has hibernated at least once. If the panel shows no unavailable notice and its footer names a rate card date, the plan's region is priced.
+2. Look at the controller logs under the `cost-model` logger:
 
     | Message | Meaning |
     |---------|---------|
-    | `rate slice updated` | A region was downloaded and is ready (`region`, `withSpot`). |
-    | `rate download failed` | A download failed (`region`, `failures`, `retryIn`). |
-    | `spot advisor download failed, building rates without spot discounts` | Spot discounts are missing from the data built in this round. |
-    | `listing wanted rate regions failed, reusing the previous list` | The controller could not list plans or connectors. |
+    | `loaded cost model from disk` | Startup load succeeded (`regions`, `version`, `dir`). |
+    | `cost model directory is not set; pricing unavailable` | `--cost-rates-dir` was empty; pricing is disabled. |
+    | `failed to load cost model manifest; pricing unavailable` | `manifest.json` could not be parsed or has an unsupported `schemaVersion`. |
+    | `failed to list cost model regions; pricing unavailable` | `<dir>/aws` could not be read. |
+    | `skipping unreadable cost model slice` | A specific `aws/<region>.json` file could not be read or exceeded size bounds (`region`). |
+    | `skipping rejected cost model slice` | A slice had an invalid `schemaVersion` or failed validation (`region`). |
 
-3. Check the metrics on the controller's metrics endpoint (see the [metrics reference](../reference/metrics.md) for the endpoint). Each replica reports its own.
+3. Check the metrics on the controller's metrics endpoint (see the [metrics reference](../reference/metrics.md) for the endpoint):
 
     | Metric | Type | Labels | Meaning |
     |--------|------|--------|---------|
-    | `hibernator_cost_rates_download_total` | counter | `region`, `result` (`success`, `failure` or `persist_failed`) | Region downloads, by outcome. `persist_failed` means the rates were fetched and are served from memory, but could not be written to the cache directory. |
-    | `hibernator_cost_rates_download_bytes_total` | counter | none | Response bytes read from AWS, after decompression. It covers the price lists and the Spot Advisor file. |
-    | `hibernator_cost_rates_last_success_timestamp_seconds` | gauge | `region` | Unix time of the last successful download of a region by this replica. It is not set for a region that was only loaded from a file, and it does not advance by itself because rates are not refreshed automatically. |
-    | `hibernator_cost_rates_panics_total` | counter | `routine` | Panics recovered in the pricing path. The controller keeps running; any non-zero value is a bug to report. |
+    | `hibernator_cost_rates_panics_total` | counter | `routine` | Panics recovered in the pricing path (`price`, `set_slice`). The controller keeps running; any non-zero value is a bug to report. |
 
 ### Common situations
 
 | What you see | Likely cause |
 |--------------|--------------|
-| Loading notice right after install or restart | The first download of a region takes a while. Watch `hibernator_cost_rates_download_bytes_total` grow. |
-| `... is unavailable` notice | The download failed and no data exists for the region. Read the `rate download failed` log for the reason, typically blocked egress or an unreachable proxy. The retry happens on its own after `retryIn`. |
-| A new region is not priced yet | The region list is re-evaluated every 5 minutes, then the download runs. |
-| A region stays on old data | Rates are not refreshed automatically, see [Refreshing the rates](#refreshing-the-rates). If you deleted its file and it is still on old data, look for `rate download failed` on that region: the old data keeps being served while the download is retried. |
+| `Pricing data is unavailable. No estimate yet.` | No cost model directory was mounted, `manifest.json` has an unsupported `schemaVersion`, or `aws/` contains no valid region slices. Check the `cost-model` logs and verify `apiServer.costModel.enabled` and `mountMode`. |
+| `Pricing data for <region> is unavailable — showing us-east-1 prices.` | The target's region is not included in the mounted cost model tag, or its slice failed validation at startup. |
+| Pod fails to start with `mountMode: imageVolume` | The cluster or container runtime does not support KEP-4639 OCI Image Volumes (requires Kubernetes 1.35+ / containerd 2.2+). Switch `apiServer.costModel.mountMode` to `initContainer`. |
 
 ## Known Limitations
 
-!!! warning "Pricing depends on the runtime download from AWS"
-    Cost projection prices only from rates the controller downloads from AWS while it runs. If it cannot reach `pricing.us-east-1.amazonaws.com` and `spot-bid-advisor.s3.amazonaws.com`, the UI shows `Pricing data is unavailable. No estimate yet.` There is no offline mode and no way to seed the rates by hand. Only files that are already in the cost rates directory, for example on a persistent volume, keep being used. This is by design, because cost projection is a best-effort feature.
-
-!!! note "Prices are frozen at download time"
-    A region's prices are the ones AWS published when the region was downloaded. AWS publishes a new price-list version roughly monthly, and the controller does not look for it, so the prices drift until you [refresh the region](#refreshing-the-rates). Instance types AWS published after the download show as unmatched, and their units make a target **Partial**, until the region is refreshed. A region built while the Spot Advisor was unreachable has no Spot discounts until it is refreshed.
+!!! note "Prices are fixed to the mounted cost model tag"
+    Prices reflect the AWS Price List and Spot Advisor snapshot captured when the mounted `ghcr.io/ardikabs/hibernator-cost-model` tag was built. AWS updates list prices periodically, and the controller does not check AWS at runtime. Instance types or pricing updates published after that release show as unmatched (making targets **Partial**) until you upgrade `apiServer.costModel.image.tag`.
 
 !!! note "Discounts and non-compute costs are not modelled"
     Reserved Instances, Savings Plans, Enterprise discounts and other negotiated or commitment pricing are not modelled, so a plan covered by them can have its savings **overstated**. Storage, snapshots, data transfer and other non-compute costs are not included. EKS control plane fees are not included either: hibernation does not stop them.

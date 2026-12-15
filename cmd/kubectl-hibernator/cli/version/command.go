@@ -15,6 +15,7 @@ import (
 	"github.com/ardikabs/hibernator/cmd/kubectl-hibernator/common"
 	"github.com/ardikabs/hibernator/cmd/kubectl-hibernator/output"
 	"github.com/ardikabs/hibernator/internal/version"
+	"github.com/ardikabs/hibernator/pkg/httpclient"
 )
 
 // versionJSON is the machine-readable version output for --json.
@@ -47,8 +48,18 @@ kubectl hibernator version --json`,
 			}
 			out.Info("kubectl-hibernator: %s", version.GetVersion())
 
-			// Check for updates (silently ignore errors)
-			checker := NewChecker()
+			// Check for updates (silently ignore errors). Update check is best-effort
+			// on CLI invocation, so use a short timeout and NoRetry to avoid hanging
+			// when offline or degraded.
+			if opts.HTTPClients == nil {
+				panic("version: RootOptions.HTTPClients is required")
+			}
+			httpClient := opts.HTTPClients.New(httpclient.Config{
+				Name:    "version-check",
+				Timeout: httpTimeout,
+				NoRetry: true,
+			})
+			checker := NewChecker(httpClient)
 			if newVersion, hasUpdate := checker.CheckForUpdate(ctx); hasUpdate {
 				out.Info("")
 				out.Info(FormatUpdateMessage(newVersion))

@@ -43,22 +43,14 @@ const (
 
 const daysPerMonth = 30.0
 
-// Pricing data states reported on PlanProjection. The loading and unavailable
-// values equal PriceResult.RegionDataStatus so the pricer's word passes through.
-const (
-	PricingStatusReady       = "ready"
-	PricingStatusLoading     = "loading"
-	PricingStatusUnavailable = "unavailable"
-)
-
 // PricingData tells the caller whether the plan's regions were priced from their
 // own rate data. Region lists hold the regions the plan REQUESTED, not the
 // region a unit was priced from: on fallback that is the default region and
 // would name the wrong one.
 type PricingData struct {
-	Status             string   `json:"status"`
-	LoadingRegions     []string `json:"loadingRegions,omitempty"`
-	UnavailableRegions []string `json:"unavailableRegions,omitempty"`
+	Status             PricingStatus `json:"status"`
+	LoadingRegions     []string      `json:"loadingRegions,omitempty"`
+	UnavailableRegions []string      `json:"unavailableRegions,omitempty"`
 	// FallbackRegion is the region standing in for the missing ones; empty when
 	// nothing could be priced at all.
 	FallbackRegion string `json:"fallbackRegion,omitempty"`
@@ -110,7 +102,7 @@ type TargetProjection struct {
 	// regionData and regionDataFallback aggregate the units' RegionDataStatus
 	// and fallback region for PricingData. Unexported so they never reach the
 	// unit or target JSON.
-	regionData         string
+	regionData         PricingStatus
 	regionDataFallback string
 }
 
@@ -229,6 +221,77 @@ func (p *Projector) Currency() string { return p.pricer.Currency() }
 // DefaultRegion returns the configured default pricing region (e.g. "us-east-1").
 func (p *Projector) DefaultRegion() string { return p.pricer.DefaultRegion() }
 
+// projectedTargets holds the aggregated per-target results shared between
+// ProjectPlan and ProjectPlanSummary.
+type projectedTargets struct {
+	targets          []TargetProjection
+	estimatedTargets int
+	totalHourly      float64
+	freshness        DataFreshness
+	latestCaptured   *time.Time
+	primaryRegion    string
+	pricingData      PricingData
+}
+
+func (p *Projector) projectTargets(
+	plan *hibernatorv1alpha1.HibernatePlan,
+	cm *corev1.ConfigMap,
+	connectors ConnectorLookup,
+	regionOverride string,
+) projectedTargets {
+	res := projectedTargets{
+		targets:   make([]TargetProjection, 0, len(plan.Spec.Targets)),
+		freshness: DataFreshnessNone,
+	}
+
+	var (
+		hasLive         bool
+		hasLastCaptured bool
+	)
+
+	for _, target := range plan.Spec.Targets {
+		tp, targetFreshness, targetCaptured := p.projectTarget(
+			plan.Namespace,
+			target,
+			cm,
+			connectors,
+			regionOverride,
+		)
+		res.targets = append(res.targets, tp)
+
+		// Only count a target as estimated when at least one unit matched the rate card
+		// (HourlySavingsUSD > 0). Targets whose SKUs are all unknown report status="partial"
+		// with $0 so they do not inflate EstimatedTargets or show a misleading "$0/mo" badge.
+		if (tp.Status == TargetStatusEstimated || tp.Status == TargetStatusPartial) && tp.HourlySavingsUSD > 0 {
+			res.estimatedTargets++
+			res.totalHourly += tp.HourlySavingsUSD
+			if res.primaryRegion == "" && tp.Region != "" {
+				res.primaryRegion = tp.Region
+			}
+		}
+		switch targetFreshness {
+		case DataFreshnessLive:
+			hasLive = true
+		case DataFreshnessLastCaptured:
+			hasLastCaptured = true
+		}
+		if targetCaptured != nil && (res.latestCaptured == nil || targetCaptured.After(*res.latestCaptured)) {
+			tCopy := *targetCaptured
+			res.latestCaptured = &tCopy
+		}
+	}
+
+	switch {
+	case hasLive:
+		res.freshness = DataFreshnessLive
+	case hasLastCaptured:
+		res.freshness = DataFreshnessLastCaptured
+	}
+	res.pricingData = aggregatePricingData(res.targets)
+
+	return res
+}
+
 // ProjectPlan computes a full best-effort cost projection for plan.
 // Works in both Active (last captured snapshot) and Hibernated (live snapshot) phases.
 func (p *Projector) ProjectPlan(
@@ -254,71 +317,31 @@ func (p *Projector) ProjectPlan(
 	}
 
 	proj.TotalTargets = len(plan.Spec.Targets)
-	monthlyFactor := daysPerMonth / 7.0
-
-	var (
-		hasLive         bool
-		hasLastCaptured bool
-		latestCaptured  *time.Time
-		totalHourly     float64
-	)
-
-	for _, target := range plan.Spec.Targets {
-		tp, targetFreshness, targetCaptured := p.projectTarget(
-			plan.Namespace,
-			target,
-			cm,
-			connectors,
-			proj.AppliedRegionOverride,
-		)
-		proj.Targets = append(proj.Targets, tp)
-
-		// Only count a target as estimated when at least one unit matched the rate card
-		// (HourlySavingsUSD > 0). Targets whose SKUs are all unknown report status="partial"
-		// with $0 so they do not inflate EstimatedTargets or show a misleading "$0/mo" badge.
-		if (tp.Status == TargetStatusEstimated || tp.Status == TargetStatusPartial) && tp.HourlySavingsUSD > 0 {
-			proj.EstimatedTargets++
-			totalHourly += tp.HourlySavingsUSD
-		}
-		switch targetFreshness {
-		case DataFreshnessLive:
-			hasLive = true
-		case DataFreshnessLastCaptured:
-			hasLastCaptured = true
-		}
-		if targetCaptured != nil && (latestCaptured == nil || targetCaptured.After(*latestCaptured)) {
-			tCopy := *targetCaptured
-			latestCaptured = &tCopy
-		}
-	}
+	agg := p.projectTargets(plan, cm, connectors, proj.AppliedRegionOverride)
+	proj.Targets = agg.targets
+	proj.EstimatedTargets = agg.estimatedTargets
+	proj.DataFreshness = agg.freshness
+	proj.CapturedAt = agg.latestCaptured
+	proj.PricingData = agg.pricingData
 
 	weeklyOffHours := computeScheduledOffHoursPerWeek(plan.Spec.Schedule, now)
-	proj.ScheduledOffHoursPerWeek = roundFloat(weeklyOffHours, 2)
+	monthlyFactor := daysPerMonth / 7.0
+	proj.ScheduledOffHoursPerWeek = RoundFloat(weeklyOffHours, 2)
 	for i := range proj.Targets {
 		if proj.Targets[i].HourlySavingsUSD > 0 {
-			proj.Targets[i].ProjectedWeeklyUSD = roundFloat(proj.Targets[i].HourlySavingsUSD*weeklyOffHours, 2)
-			proj.Targets[i].ProjectedMonthlyUSD = roundFloat(proj.Targets[i].HourlySavingsUSD*weeklyOffHours*monthlyFactor, 2)
+			proj.Targets[i].ProjectedWeeklyUSD = RoundFloat(proj.Targets[i].HourlySavingsUSD*weeklyOffHours, 2)
+			proj.Targets[i].ProjectedMonthlyUSD = RoundFloat(proj.Targets[i].HourlySavingsUSD*weeklyOffHours*monthlyFactor, 2)
 		}
 	}
 
-	switch {
-	case hasLive:
-		proj.DataFreshness = DataFreshnessLive
-	case hasLastCaptured:
-		proj.DataFreshness = DataFreshnessLastCaptured
-	default:
-		proj.DataFreshness = DataFreshnessNone
-	}
-	proj.CapturedAt = latestCaptured
-	proj.PricingData = aggregatePricingData(proj.Targets)
-	proj.HourlySavingsUSD = roundFloat(totalHourly, 4)
-	proj.ProjectedWeeklyUSD = roundFloat(totalHourly*weeklyOffHours, 2)
-	proj.ProjectedMonthlyUSD = roundFloat(totalHourly*weeklyOffHours*monthlyFactor, 2)
+	proj.HourlySavingsUSD = RoundFloat(agg.totalHourly, 4)
+	proj.ProjectedWeeklyUSD = RoundFloat(agg.totalHourly*weeklyOffHours, 2)
+	proj.ProjectedMonthlyUSD = RoundFloat(agg.totalHourly*weeklyOffHours*monthlyFactor, 2)
 
 	if plan.Status.Phase == hibernatorv1alpha1.PhaseHibernated &&
 		proj.DataFreshness == DataFreshnessLive &&
-		totalHourly > 0 {
-		proj.CurrentCycle = computeCycleProgress(plan, activeExceptions, totalHourly, now)
+		agg.totalHourly > 0 {
+		proj.CurrentCycle = computeCycleProgress(plan, activeExceptions, agg.totalHourly, now)
 	}
 
 	return proj
@@ -338,55 +361,22 @@ func (p *Projector) ProjectPlanSummary(
 		return nil
 	}
 
-	var (
-		hasLive          bool
-		hasLastCaptured  bool
-		estimatedTargets int
-		totalHourly      float64
-		primaryRegion    string
-		targets          = make([]TargetProjection, 0, len(plan.Spec.Targets))
-	)
-
-	for _, target := range plan.Spec.Targets {
-		tp, targetFreshness, _ := p.projectTarget(plan.Namespace, target, cm, connectors, "")
-		targets = append(targets, tp)
-		if (tp.Status == TargetStatusEstimated || tp.Status == TargetStatusPartial) && tp.HourlySavingsUSD > 0 {
-			estimatedTargets++
-			totalHourly += tp.HourlySavingsUSD
-			if primaryRegion == "" && tp.Region != "" {
-				primaryRegion = tp.Region
-			}
-		}
-		switch targetFreshness {
-		case DataFreshnessLive:
-			hasLive = true
-		case DataFreshnessLastCaptured:
-			hasLastCaptured = true
-		}
-	}
-
-	freshness := DataFreshnessNone
-	switch {
-	case hasLive:
-		freshness = DataFreshnessLive
-	case hasLastCaptured:
-		freshness = DataFreshnessLastCaptured
-	}
+	agg := p.projectTargets(plan, cm, connectors, "")
 
 	var projectedMonthly float64
-	if totalHourly > 0 {
+	if agg.totalHourly > 0 {
 		weeklyOffHours := computeScheduledOffHoursPerWeek(plan.Spec.Schedule, now)
-		projectedMonthly = roundFloat(totalHourly*weeklyOffHours*(daysPerMonth/7.0), 2)
+		projectedMonthly = RoundFloat(agg.totalHourly*weeklyOffHours*(daysPerMonth/7.0), 2)
 	}
 
 	return &PlanSummary{
-		HourlySavingsUSD:    roundFloat(totalHourly, 4),
+		HourlySavingsUSD:    RoundFloat(agg.totalHourly, 4),
 		ProjectedMonthlyUSD: projectedMonthly,
-		Region:              primaryRegion,
-		EstimatedTargets:    estimatedTargets,
+		Region:              agg.primaryRegion,
+		EstimatedTargets:    agg.estimatedTargets,
 		TotalTargets:        len(plan.Spec.Targets),
-		DataFreshness:       freshness,
-		PricingPartial:      aggregatePricingData(targets).Status != PricingStatusReady,
+		DataFreshness:       agg.freshness,
+		PricingPartial:      agg.pricingData.Status != PricingStatusReady,
 	}
 }
 
@@ -524,7 +514,7 @@ func (p *Projector) projectTarget(
 		matchedCount   int
 		unmatchedCount int
 		fallbackRegion string
-		regionData     string
+		regionData     PricingStatus
 		regionDataFB   string
 	)
 
@@ -549,7 +539,7 @@ func (p *Projector) projectTarget(
 		totalUnitHourly := 0.0
 		if pr.Matched {
 			matchedCount++
-			totalUnitHourly = roundFloat(pr.HourlyUSD*float64(qty), 4)
+			totalUnitHourly = RoundFloat(pr.HourlyUSD*float64(qty), 4)
 			targetHourly += pr.HourlyUSD * float64(qty)
 			if pr.FallbackRegion != "" && fallbackRegion == "" {
 				fallbackRegion = pr.FallbackRegion
@@ -577,7 +567,7 @@ func (p *Projector) projectTarget(
 	tp.FallbackRegion = fallbackRegion
 	tp.regionData = regionData
 	tp.regionDataFallback = regionDataFB
-	tp.HourlySavingsUSD = roundFloat(targetHourly, 4)
+	tp.HourlySavingsUSD = RoundFloat(targetHourly, 4)
 
 	switch {
 	case matchedCount > 0 && unmatchedCount == 0:
@@ -734,8 +724,8 @@ func computeCycleProgress(
 
 	cp := &CycleProgress{
 		HibernatedSince: hibernatedSince.UTC(),
-		ElapsedHours:    roundFloat(elapsed, 2),
-		SavedSoFarUSD:   roundFloat(hourlySavingsUSD*elapsed, 2),
+		ElapsedHours:    RoundFloat(elapsed, 2),
+		SavedSoFarUSD:   RoundFloat(hourlySavingsUSD*elapsed, 2),
 	}
 
 	if len(plan.Spec.Schedule.OffHours) > 0 {
@@ -748,8 +738,8 @@ func computeCycleProgress(
 			if totalHours < elapsed {
 				totalHours = elapsed
 			}
-			roundedHours := roundFloat(totalHours, 2)
-			projectedUSD := roundFloat(hourlySavingsUSD*totalHours, 2)
+			roundedHours := RoundFloat(totalHours, 2)
+			projectedUSD := RoundFloat(hourlySavingsUSD*totalHours, 2)
 			cp.ProjectedCycleHours = &roundedHours
 			cp.ProjectedCycleUSD = &projectedUSD
 		}

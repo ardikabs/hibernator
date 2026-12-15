@@ -14,13 +14,22 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/types"
 
 	hibernatorv1alpha1 "github.com/ardikabs/hibernator/api/v1alpha1"
 	"github.com/ardikabs/hibernator/internal/notification/sink"
+	"github.com/ardikabs/hibernator/pkg/httpclient"
 )
+
+// newTestClient returns a no-retry factory client so sink tests never sleep on
+// backoff and never touch a default client.
+func newTestClient() *http.Client {
+	return httpclient.NewFactory(logr.Discard(), httpclient.Config{}).
+		New(httpclient.Config{NoRetry: true, Timeout: 5 * time.Second})
+}
 
 type stubRenderer struct {
 	renderFunc func(ctx context.Context, payload sink.Payload, opts ...sink.RenderOption) string
@@ -50,7 +59,7 @@ func testPayload() sink.Payload {
 }
 
 func TestSinkType(t *testing.T) {
-	s := New(nil)
+	s := New(nil, WithHTTPClient(newTestClient()))
 	assert.Equal(t, "webhook", s.Type())
 }
 
@@ -168,7 +177,7 @@ func TestSendWithCustomHeaders(t *testing.T) {
 
 func TestSendMissingURL(t *testing.T) {
 	cfg, _ := json.Marshal(config{})
-	s := New(nil)
+	s := New(nil, WithHTTPClient(newTestClient()))
 
 	_, err := s.Send(context.Background(), testPayload(), sink.SendOptions{Config: cfg})
 
@@ -177,7 +186,7 @@ func TestSendMissingURL(t *testing.T) {
 }
 
 func TestSendInvalidConfig(t *testing.T) {
-	s := New(nil)
+	s := New(nil, WithHTTPClient(newTestClient()))
 	_, err := s.Send(context.Background(), testPayload(), sink.SendOptions{Config: []byte("not json")})
 
 	require.Error(t, err)
@@ -346,4 +355,10 @@ func TestSendWithoutTargetExecution_OmitsField(t *testing.T) {
 	_, err := s.Send(context.Background(), p, sink.SendOptions{Config: cfg})
 	require.NoError(t, err)
 	assert.Nil(t, receivedBody.Context.TargetExecution)
+}
+
+func TestWebhook_New_PanicsWithoutClient(t *testing.T) {
+	assert.PanicsWithValue(t,
+		"webhook sink: an HTTP client is required (use WithHTTPClient)",
+		func() { New(nil) })
 }

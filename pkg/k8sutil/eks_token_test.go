@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 	"testing"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"k8s.io/client-go/rest"
 
 	"github.com/ardikabs/hibernator/pkg/awsutil"
 )
@@ -297,4 +299,21 @@ func TestTokenExpiration_RefreshesNearBuffer(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestWrapTokenTransport_NilBaseUsesPrivateTransport(t *testing.T) {
+	restCfg := &rest.Config{}
+	source := &eksTokenSource{clusterName: "test-cluster", region: "us-east-1"}
+
+	wrapTokenTransport(restCfg, source)
+	require.NotNil(t, restCfg.WrapTransport)
+
+	wrapped := restCfg.WrapTransport(nil)
+	tokenRT, ok := wrapped.(*eksTokenRoundTripper)
+	require.True(t, ok, "expected *eksTokenRoundTripper, got %T", wrapped)
+
+	base, ok := tokenRT.base.(*http.Transport)
+	require.True(t, ok, "nil base must fall back to an *http.Transport, got %T", tokenRT.base)
+	assert.NotSame(t, http.DefaultTransport, base,
+		"the fallback must be a private clone, not the process-wide default")
 }

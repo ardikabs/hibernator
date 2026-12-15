@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { FleetCostSummary } from "@/lib/api/types";
 import { FleetSavingsMetric } from "../fleet-savings-metric";
 
-const PARTIAL_SENTENCE = "Some plans use fallback region prices while their region data loads.";
+const PARTIAL_SENTENCE = "Some plans use fallback region prices because their region is not in the loaded cost model.";
 
 const fleet: FleetCostSummary = {
   currency: "USD",
@@ -38,7 +38,7 @@ describe("FleetSavingsMetric", () => {
     );
 
     expect(html).toContain("—");
-    expect(html).toContain("Awaiting pricing data");
+    expect(html).toContain("Pricing data unavailable");
     expect(html).not.toMatch(/\$0/);
     expect(html).toContain(PARTIAL_SENTENCE);
   });

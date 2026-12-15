@@ -40,8 +40,7 @@ func mustMarshalRestoreData(t *testing.T, data restore.Data) string {
 }
 
 func TestResolveTargetRegion_K8SCluster(t *testing.T) {
-	pricer, err := NewStaticPricer(RateCard{}, "us-east-1")
-	require.NoError(t, err)
+	pricer := NewStaticPricer(RateCard{}, "us-east-1")
 	proj := NewProjector(pricer, newTestRegistry())
 
 	connectors := ConnectorLookup{
@@ -87,8 +86,7 @@ type spotFlagPricer struct {
 func (f spotFlagPricer) PriceUnit(executor.CostUnit, string) PriceResult { return f.result }
 
 func TestProjectTarget_SpotFieldsPropagate(t *testing.T) {
-	base, err := NewStaticPricer(RateCard{}, "us-east-1")
-	require.NoError(t, err)
+	base := NewStaticPricer(RateCard{}, "us-east-1")
 
 	cases := []struct {
 		name        string
@@ -139,8 +137,7 @@ func TestProjectTarget_SpotFieldsPropagate(t *testing.T) {
 }
 
 func TestResolveRegion_PrecedenceMatchesProjector(t *testing.T) {
-	pricer, err := NewStaticPricer(RateCard{}, "us-east-1")
-	require.NoError(t, err)
+	pricer := NewStaticPricer(RateCard{}, "us-east-1")
 	proj := NewProjector(pricer, newTestRegistry())
 
 	connectors := ConnectorLookup{
@@ -244,23 +241,22 @@ func pricingDataPlan(t *testing.T, targets map[string]string) (*hibernatorv1alph
 }
 
 func TestProjectPlan_PricingData(t *testing.T) {
-	base, err := NewStaticPricer(RateCard{}, "us-east-1")
-	require.NoError(t, err)
+	base := NewStaticPricer(RateCard{}, "us-east-1")
 
 	ready := PriceResult{HourlyUSD: 0.10, Matched: true, Source: PriceSourceExactRegion}
 	loading := PriceResult{
 		HourlyUSD: 0.20, Matched: true, Source: PriceSourceDefaultFallback,
-		ResolvedRegion: "us-east-1", FallbackRegion: "us-east-1", RegionDataStatus: "loading",
+		ResolvedRegion: "us-east-1", FallbackRegion: "us-east-1", RegionDataStatus: PricingStatusLoading,
 	}
 	unavailable := loading
-	unavailable.RegionDataStatus = "unavailable"
-	nothingLoaded := PriceResult{Source: PriceSourceUnknown, RegionDataStatus: "loading"}
+	unavailable.RegionDataStatus = PricingStatusUnavailable
+	nothingLoaded := PriceResult{Source: PriceSourceUnknown, RegionDataStatus: PricingStatusLoading}
 
 	cases := []struct {
 		name            string
 		targets         map[string]string // target name -> requested region
 		results         map[string]PriceResult
-		wantStatus      string
+		wantStatus      PricingStatus
 		wantLoading     []string
 		wantUnavailable []string
 		wantFallback    string
@@ -270,14 +266,14 @@ func TestProjectPlan_PricingData(t *testing.T) {
 			name:       "all ready",
 			targets:    map[string]string{"a": "eu-west-1", "b": "ap-southeast-1"},
 			results:    map[string]PriceResult{"eu-west-1": ready, "ap-southeast-1": ready},
-			wantStatus: "ready",
+			wantStatus: PricingStatusReady,
 			wantHourly: 0.20,
 		},
 		{
 			name:         "one region loading names the requested region, not the fallback",
 			targets:      map[string]string{"a": "eu-west-1", "b": "us-east-1"},
 			results:      map[string]PriceResult{"eu-west-1": loading, "us-east-1": ready},
-			wantStatus:   "loading",
+			wantStatus:   PricingStatusLoading,
 			wantLoading:  []string{"eu-west-1"},
 			wantFallback: "us-east-1",
 			wantHourly:   0.30,
@@ -286,7 +282,7 @@ func TestProjectPlan_PricingData(t *testing.T) {
 			name:            "unavailable wins over loading and both lists are filled",
 			targets:         map[string]string{"a": "eu-west-1", "b": "ap-southeast-1", "c": "us-east-1"},
 			results:         map[string]PriceResult{"eu-west-1": loading, "ap-southeast-1": unavailable, "us-east-1": ready},
-			wantStatus:      "unavailable",
+			wantStatus:      PricingStatusUnavailable,
 			wantLoading:     []string{"eu-west-1"},
 			wantUnavailable: []string{"ap-southeast-1"},
 			wantFallback:    "us-east-1",
@@ -296,7 +292,7 @@ func TestProjectPlan_PricingData(t *testing.T) {
 			name:         "regions are unique and sorted",
 			targets:      map[string]string{"a": "eu-west-1", "b": "ap-southeast-1", "c": "eu-west-1"},
 			results:      map[string]PriceResult{"eu-west-1": loading, "ap-southeast-1": loading},
-			wantStatus:   "loading",
+			wantStatus:   PricingStatusLoading,
 			wantLoading:  []string{"ap-southeast-1", "eu-west-1"},
 			wantFallback: "us-east-1",
 			wantHourly:   0.60,
@@ -305,7 +301,7 @@ func TestProjectPlan_PricingData(t *testing.T) {
 			name:        "nothing loaded: no fallback region and no priced amount",
 			targets:     map[string]string{"a": "eu-west-1"},
 			results:     map[string]PriceResult{"eu-west-1": nothingLoaded},
-			wantStatus:  "loading",
+			wantStatus:  PricingStatusLoading,
 			wantLoading: []string{"eu-west-1"},
 		},
 	}
@@ -326,23 +322,22 @@ func TestProjectPlan_PricingData(t *testing.T) {
 
 			sum := SummarizePlan(res)
 			require.NotNil(t, sum)
-			assert.Equal(t, tc.wantStatus != "ready", sum.PricingPartial)
+			assert.Equal(t, tc.wantStatus != PricingStatusReady, sum.PricingPartial)
 			live := p.ProjectPlanSummary(plan, cm, lookup, now)
 			require.NotNil(t, live)
-			assert.Equal(t, tc.wantStatus != "ready", live.PricingPartial)
+			assert.Equal(t, sum, live)
 		})
 	}
 }
 
 func TestProjectPlan_PricingDataReadyWithoutTargets(t *testing.T) {
-	base, err := NewStaticPricer(RateCard{}, "us-east-1")
-	require.NoError(t, err)
+	base := NewStaticPricer(RateCard{}, "us-east-1")
 	p := NewProjector(base, newTestRegistry())
 
 	res := p.ProjectPlan(&hibernatorv1alpha1.HibernatePlan{}, nil, ConnectorLookup{}, nil, time.Now(), "")
-	assert.Equal(t, "ready", res.PricingData.Status)
+	assert.Equal(t, PricingStatusReady, res.PricingData.Status)
 	assert.Empty(t, res.PricingData.LoadingRegions)
 
 	nilPlan := p.ProjectPlan(nil, nil, ConnectorLookup{}, nil, time.Now(), "")
-	assert.Equal(t, "ready", nilPlan.PricingData.Status)
+	assert.Equal(t, PricingStatusReady, nilPlan.PricingData.Status)
 }

@@ -6,10 +6,16 @@ Licensed under the Apache License, Version 2.0.
 package catalog
 
 import (
+	"fmt"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/go-logr/logr"
+	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
 
 	"github.com/ardikabs/hibernator/internal/cost"
 	"github.com/ardikabs/hibernator/internal/executor"
@@ -20,7 +26,75 @@ const (
 	regUS = "us-east-1"
 	regEU = "eu-west-1"
 	regAP = "ap-south-1"
+
+	keyLinux = "os=linux"
+	keyMySQL = "engine=mysql,multiAZ=false"
 )
+
+func mustSlice(t *testing.T, region string, base float64, n int) cost.RateCard {
+	t.Helper()
+	linux := map[string]float64{
+		"m5.large":  cost.RoundFloat(base, 4),
+		"m5.xlarge": cost.RoundFloat(base*2, 4),
+	}
+	mysql := map[string]float64{
+		"db.r5.large": cost.RoundFloat(base*3, 4),
+	}
+	for i := 0; i < n; i++ {
+		linux[fmt.Sprintf("m5.s%d", i)] = cost.RoundFloat(base+float64(i)*0.01, 4)
+		mysql[fmt.Sprintf("db.r5.s%d", i)] = cost.RoundFloat(base*2+float64(i)*0.01, 4)
+	}
+	spotPct := 60.0
+	switch region {
+	case regEU:
+		spotPct = 70.0
+	case regAP:
+		spotPct = 80.0
+	}
+	return cost.RateCard{
+		SchemaVersion: cost.CostModelSchemaVersion,
+		Provider:      "aws",
+		Version:       "2026-12-14",
+		Currency:      "USD",
+		DefaultRegion: region,
+		Services: map[string]cost.ServiceRates{
+			"ec2": {
+				VariantDimensions: []string{"os"},
+				VariantDefaults:   map[string]string{"os": "linux"},
+				Variants: map[string]map[string]map[string]float64{
+					keyLinux: {region: linux},
+				},
+				SpotDiscountPct: map[string]map[string]map[string]float64{
+					region: {"linux": {"m5.large": spotPct}},
+				},
+			},
+			"rds": {
+				VariantDimensions: []string{"engine", "multiAZ"},
+				VariantDefaults:   map[string]string{"engine": "mysql", "multiAZ": "false"},
+				Variants: map[string]map[string]map[string]float64{
+					keyMySQL: {region: mysql},
+				},
+			},
+		},
+		Source: &cost.RateCardSource{Entries: []cost.SourceEntry{
+			{Offer: OfferEC2, URL: "https://pricing.example/AmazonEC2/" + region + "/index.json", Version: "e1", PublishedAt: "2026-12-14T21:59:58Z"},
+			{Offer: OfferRDS, URL: "https://pricing.example/AmazonRDS/" + region + "/index.json", Version: "r1", PublishedAt: "2026-12-14T21:04:33Z"},
+			{Offer: OfferSpot, URL: "https://spot.example/spot-advisor-data.json", PublishedAt: "2026-12-13"},
+		}},
+	}
+}
+
+func metricValue(t *testing.T, m prometheus.Metric) float64 {
+	t.Helper()
+	var out dto.Metric
+	if err := m.Write(&out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Counter != nil {
+		return out.Counter.GetValue()
+	}
+	return out.Gauge.GetValue()
+}
 
 var (
 	catEC2 = executor.CostUnit{Provider: "aws", Service: "ec2", SKU: "m5.large", Quantity: 1}
@@ -39,14 +113,14 @@ func TestCatalog_NothingLoadedReportsLoading(t *testing.T) {
 	c := NewCatalog(regUS)
 
 	got := c.PriceUnit(catEC2, regEU)
-	want := cost.PriceResult{ResolvedRegion: regEU, Source: cost.PriceSourceUnknown, RegionDataStatus: "loading"}
+	want := cost.PriceResult{ResolvedRegion: regEU, Source: cost.PriceSourceUnknown, RegionDataStatus: StatusLoading}
 	if got != want {
 		t.Errorf("PriceUnit(eu) = %+v, want %+v", got, want)
 	}
 
 	// A blank region means "the default", and that is what the caller must be told is missing.
 	got = c.PriceUnit(catEC2, "  ")
-	want = cost.PriceResult{ResolvedRegion: regUS, Source: cost.PriceSourceUnknown, RegionDataStatus: "loading"}
+	want = cost.PriceResult{ResolvedRegion: regUS, Source: cost.PriceSourceUnknown, RegionDataStatus: StatusLoading}
 	if got != want {
 		t.Errorf("PriceUnit(blank) = %+v, want %+v", got, want)
 	}
@@ -69,7 +143,7 @@ func TestCatalog_NothingLoadedReportsLoading(t *testing.T) {
 
 	c.SetStatus(regUS, StatusUnavailable)
 	got = c.PriceUnit(catEC2, regEU)
-	if got.Matched || got.RegionDataStatus != "unavailable" || got.Source != cost.PriceSourceUnknown {
+	if got.Matched || got.RegionDataStatus != StatusUnavailable || got.Source != cost.PriceSourceUnknown {
 		t.Errorf("after default unavailable = %+v, want unmatched/unavailable", got)
 	}
 }
@@ -85,7 +159,7 @@ func TestCatalog_FallbackToDefaultFlagsLoading(t *testing.T) {
 		FallbackRegion:   regUS,
 		Source:           cost.PriceSourceDefaultFallback,
 		Matched:          true,
-		RegionDataStatus: "loading",
+		RegionDataStatus: StatusLoading,
 	}
 	if got != want {
 		t.Errorf("PriceUnit(eu) = %+v, want %+v", got, want)
@@ -104,7 +178,7 @@ func TestCatalog_FallbackFlagsUnavailableAfterSetStatus(t *testing.T) {
 		FallbackRegion:   regUS,
 		Source:           cost.PriceSourceDefaultFallback,
 		Matched:          true,
-		RegionDataStatus: "unavailable",
+		RegionDataStatus: StatusUnavailable,
 	}
 	if got != want {
 		t.Errorf("PriceUnit(eu) = %+v, want %+v", got, want)
@@ -115,7 +189,7 @@ func TestCatalog_FallbackFlagsUnavailableAfterSetStatus(t *testing.T) {
 
 	// Going back to loading (a retry started) must be reflected too.
 	c.SetStatus(regEU, StatusLoading)
-	if got := c.PriceUnit(catRDS, regEU); got.RegionDataStatus != "loading" {
+	if got := c.PriceUnit(catRDS, regEU); got.RegionDataStatus != StatusLoading {
 		t.Errorf("RegionDataStatus = %q, want loading", got.RegionDataStatus)
 	}
 }
@@ -295,12 +369,12 @@ func TestCatalog_DefaultReadyAfterOtherRegion(t *testing.T) {
 
 	// No default data: a region without data cannot be estimated from anything.
 	got = c.PriceUnit(catEC2, regAP)
-	want = cost.PriceResult{ResolvedRegion: regAP, Source: cost.PriceSourceUnknown, RegionDataStatus: "loading"}
+	want = cost.PriceResult{ResolvedRegion: regAP, Source: cost.PriceSourceUnknown, RegionDataStatus: StatusLoading}
 	if got != want {
 		t.Errorf("PriceUnit(ap) = %+v, want %+v", got, want)
 	}
 	got = c.PriceUnit(catEC2, "")
-	want = cost.PriceResult{ResolvedRegion: regUS, Source: cost.PriceSourceUnknown, RegionDataStatus: "loading"}
+	want = cost.PriceResult{ResolvedRegion: regUS, Source: cost.PriceSourceUnknown, RegionDataStatus: StatusLoading}
 	if got != want {
 		t.Errorf("PriceUnit(blank) = %+v, want %+v", got, want)
 	}
@@ -314,7 +388,7 @@ func TestCatalog_DefaultReadyAfterOtherRegion(t *testing.T) {
 		FallbackRegion:   regUS,
 		Source:           cost.PriceSourceDefaultFallback,
 		Matched:          true,
-		RegionDataStatus: "loading",
+		RegionDataStatus: StatusLoading,
 	}
 	if got != want {
 		t.Errorf("PriceUnit(ap) after default = %+v, want %+v", got, want)
@@ -347,10 +421,24 @@ func TestCatalog_InvalidRegionRejected(t *testing.T) {
 		t.Error("SetSlice(us, empty slice) = nil, want an error")
 	}
 
+	// A slice without valid source metadata must be rejected cleanly.
+	noSource := mustSlice(t, regUS, 0.1, 3)
+	noSource.Source = nil
+	if err := c.SetSlice(regUS, noSource); err == nil {
+		t.Error("SetSlice(us, nil source) = nil, want an error")
+	}
+	badDate := mustSlice(t, regUS, 0.1, 3)
+	badDate.Source = &cost.RateCardSource{Entries: []cost.SourceEntry{
+		{Offer: OfferEC2, URL: "https://ec2", PublishedAt: "not-a-date"},
+	}}
+	if err := c.SetSlice(regUS, badDate); err == nil {
+		t.Error("SetSlice(us, bad publishedAt) = nil, want an error")
+	}
+
 	if got := c.SupportedRegions(); len(got) != 0 {
 		t.Errorf("SupportedRegions = %v, want none after only rejected input", got)
 	}
-	if got := c.PriceUnit(catEC2, regUS); got.Matched || got.RegionDataStatus != "loading" {
+	if got := c.PriceUnit(catEC2, regUS); got.Matched || got.RegionDataStatus != StatusLoading {
 		t.Errorf("PriceUnit = %+v, want unmatched/loading", got)
 	}
 }
@@ -407,7 +495,7 @@ func TestCatalog_ConcurrentReadsDuringSwap(t *testing.T) {
 						t.Errorf("exact eu price = %v, want 0.2", got.HourlyUSD)
 						return
 					}
-				case "loading":
+				case StatusLoading:
 					if got.HourlyUSD != 0.1 || got.FallbackRegion != regUS {
 						t.Errorf("fallback = %+v, want 0.1 from us-east-1", got)
 						return
@@ -508,7 +596,7 @@ func TestCatalog_UnmatchedUnitInDefaultRegionKeepsUnknownShape(t *testing.T) {
 	unit := catEC2
 	unit.SKU = "nope.large"
 	got := c.PriceUnit(unit, regEU)
-	want := cost.PriceResult{ResolvedRegion: regUS, Source: cost.PriceSourceUnknown, RegionDataStatus: "loading"}
+	want := cost.PriceResult{ResolvedRegion: regUS, Source: cost.PriceSourceUnknown, RegionDataStatus: StatusLoading}
 	if got != want {
 		t.Errorf("PriceUnit(unknown sku, eu) = %+v, want %+v", got, want)
 	}
@@ -517,9 +605,34 @@ func TestCatalog_UnmatchedUnitInDefaultRegionKeepsUnknownShape(t *testing.T) {
 	unit = catEC2
 	unit.Service = "s3"
 	got = c.PriceUnit(unit, regEU)
-	want = cost.PriceResult{ResolvedRegion: regUS, Source: cost.PriceSourceUnknown, RegionDataStatus: "unavailable"}
+	want = cost.PriceResult{ResolvedRegion: regUS, Source: cost.PriceSourceUnknown, RegionDataStatus: StatusUnavailable}
 	if got != want {
 		t.Errorf("PriceUnit(unknown service, eu) = %+v, want %+v", got, want)
+	}
+}
+
+func TestCatalog_MarkLoading(t *testing.T) {
+	c := NewCatalog(regUS)
+	setSlice(t, c, regUS, 0.1)
+	c.SetStatus(regEU, StatusUnavailable)
+
+	// MarkLoading never downgrades a ready region or clobbers unavailable.
+	c.MarkLoading(regUS)
+	c.MarkLoading(regEU)
+	c.MarkLoading(regAP)
+	c.MarkLoading("../bad")
+
+	if got := c.Status(regUS); got != StatusReady {
+		t.Errorf("Status(us) = %q, want ready", got)
+	}
+	if got := c.Status(regEU); got != StatusUnavailable {
+		t.Errorf("Status(eu) = %q, want unavailable (must not flap to loading)", got)
+	}
+	if got := c.Status(regAP); got != StatusLoading {
+		t.Errorf("Status(ap) = %q, want loading", got)
+	}
+	if _, recorded := c.snap.Load().status["../bad"]; recorded {
+		t.Error("invalid region must not be recorded in status map")
 	}
 }
 
@@ -536,8 +649,10 @@ func panicCount(t *testing.T, routine string) float64 {
 
 func TestCatalog_PriceUnitPanicReturnsUnavailable(t *testing.T) {
 	c := NewCatalog(regUS)
+	c.newPricer = func(cost.RateCard, string) unitPricer {
+		return panickingPricer{}
+	}
 	setSlice(t, c, regUS, 0.1)
-	c.pricer = panickingPricer{}
 	before := panicCount(t, "price")
 
 	var got cost.PriceResult
@@ -550,7 +665,7 @@ func TestCatalog_PriceUnitPanicReturnsUnavailable(t *testing.T) {
 		got = c.PriceUnit(catEC2, regUS)
 	}()
 
-	want := cost.PriceResult{Source: cost.PriceSourceUnknown, Matched: false, RegionDataStatus: string(StatusUnavailable)}
+	want := cost.PriceResult{Source: cost.PriceSourceUnknown, Matched: false, RegionDataStatus: StatusUnavailable}
 	if got != want {
 		t.Errorf("PriceUnit after panic = %+v, want %+v", got, want)
 	}
@@ -570,8 +685,8 @@ func TestCatalog_SetSlicePanicReturnsError(t *testing.T) {
 	versionBefore := c.RateCardVersion()
 	before := panicCount(t, "set_slice")
 
-	c.merge = func(map[string]cost.RateCard, string) (cost.RateCard, error) {
-		panic("merge exploded")
+	c.newPricer = func(cost.RateCard, string) unitPricer {
+		panic("pricer exploded")
 	}
 	var err error
 	func() {
@@ -583,7 +698,7 @@ func TestCatalog_SetSlicePanicReturnsError(t *testing.T) {
 		err = c.SetSlice(regEU, mustSlice(t, regEU, 0.2, 3))
 	}()
 
-	if err == nil || !strings.Contains(err.Error(), "merge exploded") || !strings.Contains(err.Error(), regEU) {
+	if err == nil || !strings.Contains(err.Error(), "pricer exploded") || !strings.Contains(err.Error(), regEU) {
 		t.Errorf("SetSlice error = %v, want one naming the region and the panic", err)
 	}
 	if d := panicCount(t, "set_slice") - before; d != 1 {
@@ -596,8 +711,154 @@ func TestCatalog_SetSlicePanicReturnsError(t *testing.T) {
 	if c.RateCardVersion() != versionBefore {
 		t.Error("a panicking SetSlice changed the served version")
 	}
-	c.merge = nil
+	c.newPricer = nil
 	if err := c.SetSlice(regEU, mustSlice(t, regEU, 0.2, 3)); err != nil {
 		t.Errorf("SetSlice after a recovered panic = %v, want nil (a lock was left held?)", err)
 	}
+}
+
+func TestCatalog_LoadFromStore(t *testing.T) {
+	t.Run("loads valid directory and seals missing regions as unavailable", func(t *testing.T) {
+		store := newStore(t)
+		manifest := cost.Manifest{
+			SchemaVersion: cost.CostModelSchemaVersion,
+			Version:       "2026-12-15",
+			GeneratedAt:   "2026-12-15T12:00:00Z",
+			Providers: map[string]cost.ProviderManifest{
+				"aws": {Regions: []string{regEU, regUS}},
+			},
+		}
+		writeManifestFile(t, store, marshalJSON(t, manifest))
+		writeSliceFile(t, store, regUS, marshalJSON(t, mustSlice(t, regUS, 0.1, 3)))
+		writeSliceFile(t, store, regEU, marshalJSON(t, mustSlice(t, regEU, 0.2, 3)))
+
+		c := NewCatalog(regUS)
+		c.MarkLoading(regAP) // must be cleared once LoadFromStore seals the catalog
+		loaded := c.LoadFromStore(store, logr.Discard())
+		if loaded != 2 {
+			t.Fatalf("LoadFromStore = %d, want 2", loaded)
+		}
+
+		if got := c.SupportedRegions(); !reflect.DeepEqual(got, []string{regEU, regUS}) {
+			t.Errorf("SupportedRegions = %v, want [%s %s]", got, regEU, regUS)
+		}
+		if got := c.Status(regUS); got != StatusReady {
+			t.Errorf("Status(us) = %q, want ready", got)
+		}
+		if got := c.Status(regEU); got != StatusReady {
+			t.Errorf("Status(eu) = %q, want ready", got)
+		}
+		if got := c.Status(regAP); got != StatusUnavailable {
+			t.Errorf("Status(ap) = %q, want unavailable (not stuck in loading)", got)
+		}
+
+		// Exact loaded region prices cleanly.
+		if got := c.PriceUnit(catEC2, regEU); !got.Matched || got.HourlyUSD != 0.2 || got.RegionDataStatus != "" {
+			t.Errorf("PriceUnit(eu) = %+v, want matched 0.2 with empty status", got)
+		}
+		// Unloaded region falls back to default with StatusUnavailable.
+		got := c.PriceUnit(catEC2, regAP)
+		want := cost.PriceResult{
+			HourlyUSD:        0.1,
+			ResolvedRegion:   regUS,
+			FallbackRegion:   regUS,
+			Source:           cost.PriceSourceDefaultFallback,
+			Matched:          true,
+			RegionDataStatus: StatusUnavailable,
+		}
+		if got != want {
+			t.Errorf("PriceUnit(ap) = %+v, want %+v", got, want)
+		}
+	})
+
+	t.Run("missing dir degrades cleanly to unavailable", func(t *testing.T) {
+		store := Store{Dir: filepath.Join(t.TempDir(), "does-not-exist")}
+		c := NewCatalog(regUS)
+		if loaded := c.LoadFromStore(store, logr.Discard()); loaded != 0 {
+			t.Fatalf("LoadFromStore = %d, want 0", loaded)
+		}
+		if got := c.Status(regUS); got != StatusUnavailable {
+			t.Errorf("Status(us) = %q, want unavailable", got)
+		}
+		if got := c.PriceUnit(catEC2, regEU); got.Matched || got.RegionDataStatus != StatusUnavailable {
+			t.Errorf("PriceUnit(eu) = %+v, want unmatched/unavailable", got)
+		}
+	})
+
+	t.Run("empty dir degrades cleanly to unavailable", func(t *testing.T) {
+		c := NewCatalog(regUS)
+		if loaded := c.LoadFromStore(Store{}, logr.Discard()); loaded != 0 {
+			t.Fatalf("LoadFromStore = %d, want 0", loaded)
+		}
+		if got := c.Status(regUS); got != StatusUnavailable {
+			t.Errorf("Status(us) = %q, want unavailable", got)
+		}
+	})
+
+	t.Run("incompatible manifest schemaVersion rejects entire directory", func(t *testing.T) {
+		store := newStore(t)
+		manifest := cost.Manifest{
+			SchemaVersion: "v99",
+			Version:       "2026-12-15",
+			GeneratedAt:   "2026-12-15T12:00:00Z",
+		}
+		writeManifestFile(t, store, marshalJSON(t, manifest))
+		writeSliceFile(t, store, regUS, marshalJSON(t, mustSlice(t, regUS, 0.1, 3)))
+
+		c := NewCatalog(regUS)
+		if loaded := c.LoadFromStore(store, logr.Discard()); loaded != 0 {
+			t.Fatalf("LoadFromStore = %d, want 0", loaded)
+		}
+		if got := c.SupportedRegions(); len(got) != 0 {
+			t.Errorf("SupportedRegions = %v, want empty", got)
+		}
+		if got := c.Status(regUS); got != StatusUnavailable {
+			t.Errorf("Status(us) = %q, want unavailable", got)
+		}
+	})
+
+	t.Run("missing manifest still loads valid region slices", func(t *testing.T) {
+		store := newStore(t)
+		writeSliceFile(t, store, regUS, marshalJSON(t, mustSlice(t, regUS, 0.1, 3)))
+
+		c := NewCatalog(regUS)
+		if loaded := c.LoadFromStore(store, logr.Discard()); loaded != 1 {
+			t.Fatalf("LoadFromStore = %d, want 1", loaded)
+		}
+		if got := c.Status(regUS); got != StatusReady {
+			t.Errorf("Status(us) = %q, want ready", got)
+		}
+		if got := c.Status(regEU); got != StatusUnavailable {
+			t.Errorf("Status(eu) = %q, want unavailable", got)
+		}
+	})
+
+	t.Run("skips corrupt and rejected slices without aborting valid ones", func(t *testing.T) {
+		store := newStore(t)
+		writeManifestFile(t, store, marshalJSON(t, cost.Manifest{
+			SchemaVersion: cost.CostModelSchemaVersion,
+			Version:       "2026-12-15",
+			GeneratedAt:   "2026-12-15T12:00:00Z",
+		}))
+		writeSliceFile(t, store, regUS, marshalJSON(t, mustSlice(t, regUS, 0.1, 3)))
+		writeSliceFile(t, store, regEU, []byte("{corrupt json"))
+
+		noSource := mustSlice(t, regAP, 0.4, 3)
+		noSource.Source = nil
+		writeSliceFile(t, store, regAP, marshalJSON(t, noSource))
+
+		c := NewCatalog(regUS)
+		if loaded := c.LoadFromStore(store, logr.Discard()); loaded != 1 {
+			t.Fatalf("LoadFromStore = %d, want 1", loaded)
+		}
+		if got := c.SupportedRegions(); !reflect.DeepEqual(got, []string{regUS}) {
+			t.Errorf("SupportedRegions = %v, want [%s]", got, regUS)
+		}
+		if got := c.Status(regEU); got != StatusUnavailable {
+			t.Errorf("Status(eu) = %q, want unavailable", got)
+		}
+		if got := c.Status(regAP); got != StatusUnavailable {
+			t.Errorf("Status(ap) = %q, want unavailable", got)
+		}
+	})
 }

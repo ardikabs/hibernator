@@ -26,6 +26,7 @@ import (
 	"github.com/ardikabs/hibernator/cmd/kubectl-hibernator/cli/suspend"
 	"github.com/ardikabs/hibernator/cmd/kubectl-hibernator/cli/version"
 	"github.com/ardikabs/hibernator/cmd/kubectl-hibernator/common"
+	"github.com/ardikabs/hibernator/pkg/httpclient"
 )
 
 var scheme = runtime.NewScheme()
@@ -36,8 +37,15 @@ func init() {
 }
 
 // NewRootCommand creates the root command for kubectl-hibernator.
-func NewRootCommand() *cobra.Command {
-	opts := &common.RootOptions{}
+// httpClients must come from main-level wiring; NewRootCommand panics if nil.
+func NewRootCommand(httpClients *httpclient.Factory) *cobra.Command {
+	if httpClients == nil {
+		panic("cli: NewRootCommand requires an *httpclient.Factory")
+	}
+
+	opts := &common.RootOptions{
+		HTTPClients: httpClients,
+	}
 
 	cmd := &cobra.Command{
 		Use:   "kubectl-hibernator",

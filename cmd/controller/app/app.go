@@ -41,12 +41,14 @@ import (
 	"github.com/ardikabs/hibernator/internal/cost/catalog"
 	"github.com/ardikabs/hibernator/internal/jobresources"
 	"github.com/ardikabs/hibernator/internal/metrics"
+	"github.com/ardikabs/hibernator/internal/notification"
 	"github.com/ardikabs/hibernator/internal/provider"
 	"github.com/ardikabs/hibernator/internal/streaming"
 	"github.com/ardikabs/hibernator/internal/streaming/pubsub"
 	"github.com/ardikabs/hibernator/internal/validationwebhook"
 	"github.com/ardikabs/hibernator/internal/version"
 	"github.com/ardikabs/hibernator/pkg/envutil"
+	"github.com/ardikabs/hibernator/pkg/httpclient"
 )
 
 const (
@@ -97,7 +99,6 @@ type Options struct {
 	RBACConfigMapName       string
 	CostDefaultRegion       string
 	CostRatesDir            string
-	CostRatesDownload       bool
 }
 
 // ParseFlags parses command-line flags and environment variables.
@@ -184,12 +185,9 @@ func registerFlags(fs *flag.FlagSet, opts *Options, showVersion *bool) *zap.Opti
 	fs.StringVar(&opts.CostDefaultRegion, "cost-default-region", envutil.GetString("COST_DEFAULT_REGION", cost.DefaultBaselineRegion),
 		"Default AWS region used for best-effort cost projections when a target's connector does not specify one.")
 	fs.StringVar(&opts.CostRatesDir, "cost-rates-dir", envutil.GetString("COST_RATES_DIR", defaultCostRatesDir()),
-		"Directory holding the cost rate data, one small file per AWS region. It is a cache of official AWS prices "+
-			"that the controller downloads itself, once per region, and then uses as stored. Delete a region's file "+
-			"(aws/<region>.json) or the whole directory to have it downloaded again. "+
+		"Directory holding the curated pre-built cost model (manifest.json and per-region files under aws/<region>.json), "+
+			"mounted from the hibernator-cost-model image volume or initContainer. "+
 			"Defaults to a cost-rates directory next to the controller binary.")
-	fs.BoolVar(&opts.CostRatesDownload, "cost-rates-download", envutil.GetBool("COST_RATES_DOWNLOAD", true),
-		"Download cost rates from AWS. Set to false to turn the download off; only rates already in the cost rates directory are used, and regions without them report pricing as unavailable.")
 
 	zapOpts := &zap.Options{
 		Development: true,
@@ -229,6 +227,11 @@ func Run(opts Options) error {
 	clk := clock.RealClock{}
 	signalCtx := ctrl.SetupSignalHandler()
 
+	// The only place the controller creates the HTTP client factory; every
+	// consumer receives clients derived from it, so none can fall back to a
+	// default client.
+	httpClients := httpclient.NewFactory(ctrl.Log.WithName("http-client"), httpclient.Config{})
+
 	// The API server is set up before streaming so the runner publisher can
 	// bridge onto the API's in-process bus when there is no Valkey.
 	var apiBus server.StreamBus
@@ -242,7 +245,7 @@ func Run(opts Options) error {
 		apiBus = bus
 	}
 
-	if err := setupControllerComponents(mgr, opts, clk); err != nil {
+	if err := setupControllerComponents(mgr, opts, clk, httpClients); err != nil {
 		return err
 	}
 
@@ -318,7 +321,7 @@ func rbacConfigMapRef(opts Options) (namespace, name string) {
 	return namespace, name
 }
 
-func setupControllerComponents(mgr ctrl.Manager, opts Options, clk clock.Clock) error {
+func setupControllerComponents(mgr ctrl.Manager, opts Options, clk clock.Clock, httpClients *httpclient.Factory) error {
 	jobResources := loadJobResources(opts.JobResources, setupLog)
 
 	setupLog.Info("setting up providers")
@@ -330,6 +333,9 @@ func setupControllerComponents(mgr ctrl.Manager, opts Options, clk clock.Clock) 
 		RunnerImage:            opts.RunnerImage,
 		RunnerServiceAccount:   opts.RunnerServiceAccount,
 		JobResources:           jobResources,
+		NotificationOptions: []notification.Option{
+			notification.WithHTTPClientFactory(httpClients),
+		},
 		Probe: provider.ProbeOptions{
 			Resync:        opts.ConnectorResync,
 			MaxConcurrent: opts.ConnectorMaxProbes,
@@ -425,9 +431,10 @@ func setupAPIServer(ctx context.Context, mgr ctrl.Manager, opts Options, clk clo
 		return nil, nil, fmt.Errorf("create auth middleware: %w", err)
 	}
 
-	// Rate data is served from this catalog and filled by the runner registered
-	// below, so the API starts answering before any download has finished.
+	// Load curated pre-built cost model from local disk once at startup. Any
+	// region absent from disk reports StatusUnavailable cleanly.
 	costCatalog := catalog.NewCatalog(costDefaultRegion)
+	costCatalog.LoadFromStore(catalog.Store{Dir: opts.CostRatesDir}, log.WithName("cost-model"))
 
 	apiSrv, err := server.New(server.Config{
 		BindAddr:          opts.APIBindAddress,
@@ -458,21 +465,6 @@ func setupAPIServer(ctx context.Context, mgr ctrl.Manager, opts Options, clk clo
 	if err := mgr.Add(apiSrv); err != nil {
 		cleanup()
 		return nil, nil, fmt.Errorf("register API server with manager: %w", err)
-	}
-	// Every replica serves projections, so each keeps its own catalog filled. The
-	// runner lists plans through the manager's cluster-wide cached client, so its
-	// demand tracking costs no extra API calls.
-	if err := mgr.Add(&catalog.Runner{
-		Catalog:       costCatalog,
-		Store:         catalog.Store{Dir: opts.CostRatesDir},
-		Fetcher:       catalog.NewFetcher(),
-		Regions:       server.NewPlanRegionSource(mgr.GetClient(), costDefaultRegion),
-		DefaultRegion: costDefaultRegion,
-		Download:      opts.CostRatesDownload,
-		Log:           log.WithName("cost-rates"),
-	}); err != nil {
-		cleanup()
-		return nil, nil, fmt.Errorf("register cost rates runner with manager: %w", err)
 	}
 	// The API Service selects controller pods, so readiness must wait for the
 	// API listener; otherwise rollouts route UI traffic to an unbound port.

@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
-	retryhttp "github.com/hashicorp/go-retryablehttp"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 
@@ -18,6 +17,7 @@ import (
 	slacksink "github.com/ardikabs/hibernator/internal/notification/sink/slack"
 	telegramsink "github.com/ardikabs/hibernator/internal/notification/sink/telegram"
 	webhooksink "github.com/ardikabs/hibernator/internal/notification/sink/webhook"
+	"github.com/ardikabs/hibernator/pkg/httpclient"
 	"github.com/ardikabs/hibernator/pkg/ratelimit"
 )
 
@@ -53,6 +53,10 @@ type config struct {
 	// dispatcherConfig is forwarded to NewDispatcher.
 	dispatcherConfig DispatcherConfig
 
+	// httpClientFactory builds the shared sink HTTP client. It is injected by the
+	// binary's wiring so notification never creates a client on its own.
+	httpClientFactory *httpclient.Factory
+
 	// deliveryCallback is invoked after each dispatch attempt for status tracking.
 	deliveryCallback DeliveryCallback
 }
@@ -78,6 +82,14 @@ func DisableDefaultSinks() Option {
 	}
 }
 
+// WithHTTPClientFactory supplies the factory that builds the shared HTTP client
+// of the default sinks. It is required unless DisableDefaultSinks is used.
+func WithHTTPClientFactory(f *httpclient.Factory) Option {
+	return func(cfg *config) {
+		cfg.httpClientFactory = f
+	}
+}
+
 // WithDispatcherConfig overrides the default dispatcher configuration.
 func WithDispatcherConfig(cfg DispatcherConfig) Option {
 	return func(c *config) {
@@ -96,7 +108,8 @@ func WithDeliveryCallback(cb DeliveryCallback) Option {
 // New constructs the notification subsystem instance: sink registry, template engine,
 // and dispatcher. It registers all built-in sink implementations (Slack, Telegram,
 // fake) using a shared retryable HTTP client unless DisableDefaultSinks is specified,
-// builds a TemplateEngine backed by the controller-runtime client, and returns an
+// in which case WithHTTPClientFactory is mandatory (New panics without it, as a
+// wiring error), builds a TemplateEngine backed by the controller-runtime client, and returns an
 // Instance whose Notifier can be distributed to processors.
 //
 // This is the single public entry point that hides all notification internals
@@ -112,6 +125,10 @@ func New(log logr.Logger, cl client.Reader, opts ...Option) Instance {
 	dispatcherOpts := []DispatcherOption{}
 
 	if !cfg.disableDefaultSinks {
+		if cfg.httpClientFactory == nil {
+			panic("notification: WithHTTPClientFactory is required when default sinks are enabled")
+		}
+
 		tmplEngine := NewTemplateEngine(log.WithName("template"))
 
 		// Create shared rate limiter registry for all sinks
@@ -123,7 +140,7 @@ func New(log logr.Logger, cl client.Reader, opts ...Option) Instance {
 		// Create HTTP client with rate limiting transport at the bottom of the chain.
 		// The transport reads the rate limit key from request context and applies
 		// per-key rate limiting based on configs registered by each sink.
-		httpClient := newHTTPClient(log.WithName("http-client"), rateLimitRegistry)
+		httpClient := newSinkClient(cfg.httpClientFactory, log.WithName("http-client"), rateLimitRegistry)
 
 		registry.Register(slacksink.New(tmplEngine,
 			slacksink.WithHTTPClient(httpClient)))
@@ -157,50 +174,45 @@ func New(log logr.Logger, cl client.Reader, opts ...Option) Instance {
 	}
 }
 
-// newHTTPClient builds a retryable http.Client suitable for notification sinks:
-// up to 5 retries, exponential back-off 1 s – 30 s with Retry-After support, stdlib logger suppressed.
+// newSinkClient builds the retryable http.Client shared by the default sinks:
+// up to 10 retries, exponential back-off 1 s - 30 s with Retry-After support.
 //
 // Rate limit handling: Slack may return 429 with Retry-After headers (typically 1-60s).
 // The default backoff respects Retry-After when present, and uses exponential backoff otherwise.
-// With 5 retries and 30s max wait, we can handle most rate limit scenarios.
 //
 // The rateLimitRegistry is used to apply per-key rate limiting at the HTTP transport level.
-// Sinks must inject the rate limit key into the request context using ratelimit.WithKey()
+// Sinks must inject the rate limit key into the request context using ratelimit.WithRateLimit()
 // for rate limiting to be applied.
-func newHTTPClient(log logr.Logger, rateLimitRegistry *ratelimit.Registry) *http.Client {
-	rc := retryhttp.NewClient()
-	rc.RetryMax = 10
-	rc.RetryWaitMin = 1 * time.Second
-	rc.RetryWaitMax = 30 * time.Second
-	rc.Logger = nil
-	// Per-call HTTP timeout: bounds the actual network request independently
-	// of the dispatcher's umbrella timeout. Rate limit waits happen in the
-	// transport *before* this timer starts, so slow throttling does not
-	// starve the call budget.
-	rc.HTTPClient.Timeout = 30 * time.Second
-
-	// Add response hook to log rate limit events for observability
-	rc.ResponseLogHook = func(_ retryhttp.Logger, resp *http.Response) {
-		if resp.StatusCode == http.StatusTooManyRequests {
-			retryAfter := resp.Header.Get("Retry-After")
-			log.V(1).Info("notification sink rate limited (429)",
-				"retry_after", retryAfter,
-				"url", resp.Request.URL.Redacted())
-		}
-	}
-
-	// Wrap the transport with per-key rate limiting.
-	// This ensures every HTTP request (including thread mode's multiple API calls)
-	// is properly rate limited based on the key in the request context.
-	baseTransport := rc.HTTPClient.Transport
-	if baseTransport == nil {
-		baseTransport = http.DefaultTransport
-	}
-	rc.HTTPClient.Transport = ratelimit.NewTransport(
-		baseTransport,
-		rateLimitRegistry,
-		log.WithName("transport"),
-	)
-
-	return rc.StandardClient()
+//
+// The base transport is httpclient.BaseTransport() (a DefaultTransport clone)
+// rather than retryablehttp's pooled cleanhttp transport that the pre-factory
+// client used. That keeps proxy environment variables and the stdlib dial,
+// keep-alive and idle limits; the retry and rate-limit behaviour is unchanged.
+func newSinkClient(factory *httpclient.Factory, log logr.Logger, rateLimitRegistry *ratelimit.Registry) *http.Client {
+	return factory.New(httpclient.Config{
+		Name:         "notification",
+		RetryMax:     10,
+		RetryWaitMin: 1 * time.Second,
+		RetryWaitMax: 30 * time.Second,
+		// Per-call HTTP timeout: bounds the actual network request independently
+		// of the dispatcher's umbrella timeout. Rate limit waits happen in the
+		// transport *before* this timer starts, so slow throttling does not
+		// starve the call budget.
+		Timeout: 30 * time.Second,
+		// Log rate limit events for observability.
+		ResponseHook: func(resp *http.Response) {
+			if resp.StatusCode == http.StatusTooManyRequests {
+				log.V(1).Info("notification sink rate limited (429)",
+					"retry_after", resp.Header.Get("Retry-After"),
+					"url", resp.Request.URL.Redacted())
+			}
+		},
+		// Applied inside the retry loop, so every attempt (including thread
+		// mode's multiple API calls per notification) is rate limited based on
+		// the key in the request context.
+		WrapTransport: func(base http.RoundTripper) http.RoundTripper {
+			return ratelimit.NewTransport(base, rateLimitRegistry, log.WithName("transport"))
+		},
+		Log: log,
+	})
 }

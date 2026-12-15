@@ -19,10 +19,12 @@ import (
 	"text/template"
 	"unicode"
 
+	"github.com/go-logr/logr"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
 	"github.com/ardikabs/hibernator/cmd/kubectl-hibernator/cli"
+	"github.com/ardikabs/hibernator/pkg/httpclient"
 )
 
 const outputFile = "website/docs/user-guides/cli.md"
@@ -53,7 +55,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	rootCmd := cli.NewRootCommand()
+	rootCmd := cli.NewRootCommand(httpclient.NewFactory(logr.Discard(), httpclient.Config{}))
 	validateTree(rootCmd)
 	renderGlobalFlags(&buf, rootCmd)
 	buf.WriteString("## Commands\n\n")

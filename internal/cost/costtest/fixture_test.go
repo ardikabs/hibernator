@@ -62,7 +62,7 @@ func TestFixturePricer(t *testing.T) {
 		assert.Equal(t, cost.PriceSourceDefaultFallback, res.Source)
 		assert.Equal(t, "us-east-1", res.ResolvedRegion)
 		assert.Equal(t, "us-east-1", res.FallbackRegion)
-		assert.Equal(t, "loading", res.RegionDataStatus)
+		assert.Equal(t, cost.PricingStatusLoading, res.RegionDataStatus)
 		assert.InDelta(t, 0.10, res.HourlyUSD, 1e-9)
 	})
 

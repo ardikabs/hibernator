@@ -5,7 +5,7 @@ import { InfoHint } from "./info-hint";
 /**
  * Status Board "Est. monthly savings" KPI. While no plan is priced it shows the
  * same muted placeholder as for plans awaiting snapshots instead of "$0", and
- * says why when the cause is region pricing data still loading.
+ * says why when region pricing data is unavailable.
  */
 export function FleetSavingsMetric({ cost }: { cost: FleetCostSummary }) {
   const priced = cost.estimatedPlans > 0;
@@ -31,7 +31,7 @@ export function FleetSavingsMetric({ cost }: { cost: FleetCostSummary }) {
         {priced
           ? `${cost.estimatedPlans}/${cost.totalPlans} plans estimable`
           : cost.pricingPartial
-            ? "Awaiting pricing data"
+            ? "Pricing data unavailable"
             : "Awaiting snapshots"}
       </div>
     </div>

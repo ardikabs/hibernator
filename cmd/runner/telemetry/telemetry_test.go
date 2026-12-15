@@ -15,6 +15,8 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/ardikabs/hibernator/pkg/httpclient"
 )
 
 type mockStreamingClient struct {
@@ -93,9 +95,11 @@ func TestNewManager_UnknownKind_ReturnsAutoClient(t *testing.T) {
 	defer srv.Close()
 
 	log := logr.Discard()
+	httpClient := httpclient.NewFactory(log, httpclient.Config{}).New(httpclient.Config{NoRetry: true})
 	cfg := Config{
 		GRPCEndpoint:         "",
 		HTTPCallbackEndpoint: srv.URL,
+		HTTPClient:           httpClient,
 	}
 
 	mgr, err := NewManager(context.Background(), log, cfg)

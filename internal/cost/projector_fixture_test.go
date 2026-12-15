@@ -277,7 +277,7 @@ func TestPricingData_NothingLoadedHasNoEstimate(t *testing.T) {
 
 	res := proj.ProjectPlan(plan, cm, connectors, nil, now, "")
 
-	assert.Equal(t, "loading", res.PricingData.Status)
+	assert.Equal(t, cost.PricingStatusLoading, res.PricingData.Status)
 	assert.Equal(t, []string{"eu-west-1"}, res.PricingData.LoadingRegions)
 	assert.Empty(t, res.PricingData.FallbackRegion)
 	assert.Equal(t, 0, res.EstimatedTargets)

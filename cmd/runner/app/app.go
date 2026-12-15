@@ -18,6 +18,7 @@ import (
 
 	"github.com/ardikabs/hibernator/internal/executor"
 	"github.com/ardikabs/hibernator/internal/version"
+	"github.com/ardikabs/hibernator/pkg/httpclient"
 )
 
 // Config holds runner configuration.
@@ -97,6 +98,11 @@ func Run(cfg *Config) error {
 	}
 	log := zapr.NewLogger(zapLog).WithName("runner")
 
+	// The only place the runner creates the HTTP client factory; every
+	// consumer receives clients derived from it, so none can fall back to a
+	// default client.
+	httpClients := httpclient.NewFactory(log.WithName("http-client"), httpclient.Config{})
+
 	// Set up signal handling and context
 	ctx, cancel := context.WithTimeout(context.Background(), cfg.Timeout)
 	defer cancel()
@@ -106,7 +112,7 @@ func Run(cfg *Config) error {
 		return runProbeMode(ctx, log, cfg)
 	}
 
-	r, err := newRunner(ctx, log, cfg)
+	r, err := newRunner(ctx, log, cfg, httpClients)
 	if err != nil {
 		log.Error(err, "failed to initialize runner")
 		return err

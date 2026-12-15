@@ -204,7 +204,7 @@ export function formatConnectorRef(
 
 /** Sentence the Status Board hint gains when any plan is priced from a fallback region. */
 export const FLEET_PRICING_PARTIAL_HINT =
-  "Some plans use fallback region prices while their region data loads.";
+  "Some plans use fallback region prices because their region is not in the loaded cost model.";
 
 function joinRegions(regions: string[]): string {
   return regions.join(", ");

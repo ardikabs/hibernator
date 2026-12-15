@@ -291,46 +291,14 @@ var (
 		[]string{"result"},
 	)
 
-	// CostRatesDownloadTotal counts per-region rate downloads. The region label is
-	// validated against the AWS region pattern before use, so its cardinality is
-	// bounded by the regions that managed plans actually use.
-	CostRatesDownloadTotal = factory.NewCounterVec(
-		prometheus.CounterOpts{
-			Name: "hibernator_cost_rates_download_total",
-			Help: "Total number of AWS rate downloads by region and result (success|failure|persist_failed)",
-		},
-		[]string{"region", "result"},
-	)
-
-	// CostRatesDownloadBytes counts response bytes read from AWS (price lists and
-	// the Spot Advisor), to show how much the runtime catalog downloads.
-	CostRatesDownloadBytes = factory.NewCounter(
-		prometheus.CounterOpts{
-			Name: "hibernator_cost_rates_download_bytes_total",
-			Help: "Total response bytes read from AWS for cost rates, after transparent decompression",
-		},
-	)
-
 	// CostRatesPanicsTotal counts panics recovered on the best-effort pricing
-	// path. The routine label is a fixed set (load, sync, price, set_slice), so a
-	// non-zero rate means a bug to fix, not a condition the process had to survive.
+	// path. The routine label is a fixed set (price, set_slice), so a non-zero
+	// rate means a bug to fix, not a condition the process had to survive.
 	CostRatesPanicsTotal = factory.NewCounterVec(
 		prometheus.CounterOpts{
 			Name: "hibernator_cost_rates_panics_total",
 			Help: "Total number of panics recovered in the cost rates path by routine",
 		},
 		[]string{"routine"},
-	)
-
-	// CostRatesLastSuccessTimestamp records when each region was last downloaded.
-	// Regions are downloaded once and used as stored, so the value does not advance
-	// by itself; a region that never gets a value has not been downloaded by this
-	// replica.
-	CostRatesLastSuccessTimestamp = factory.NewGaugeVec(
-		prometheus.GaugeOpts{
-			Name: "hibernator_cost_rates_last_success_timestamp_seconds",
-			Help: "Unix time of the last successful rate download per region",
-		},
-		[]string{"region"},
 	)
 )
