@@ -8,13 +8,22 @@ package cli
 import (
 	"testing"
 
+	"github.com/go-logr/logr"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/ardikabs/hibernator/pkg/httpclient"
 )
 
+func TestNewRootCommandPanicsOnNilFactory(t *testing.T) {
+	require.Panics(t, func() {
+		NewRootCommand(nil)
+	})
+}
+
 func TestRootCommandRegistersExceptionGroup(t *testing.T) {
-	cmd := NewRootCommand()
+	cmd := NewRootCommand(httpclient.NewFactory(logr.Discard(), httpclient.Config{}))
 
 	var exception *cobra.Command
 	for _, child := range cmd.Commands() {

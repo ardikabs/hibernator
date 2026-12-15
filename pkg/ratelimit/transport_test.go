@@ -10,7 +10,34 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/samber/lo"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
+
+func TestNewTransport_NilBaseIsNotTheDefaultTransport(t *testing.T) {
+	tr := NewTransport(nil, NewRegistry(), logr.Discard())
+
+	base, ok := tr.Base.(*http.Transport)
+	require.True(t, ok, "nil base must fall back to an *http.Transport, got %T", tr.Base)
+	assert.NotSame(t, http.DefaultTransport, base,
+		"the fallback must be a private clone, not the process-wide default")
+}
+
+func TestTransportRoundTrip_NilBaseUsesPrivateTransport(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+
+	tr := &Transport{Registry: NewRegistry(), Log: logr.Discard()}
+	req, err := http.NewRequest(http.MethodGet, srv.URL, nil)
+	require.NoError(t, err)
+
+	resp, err := tr.RoundTrip(req)
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	assert.Equal(t, http.StatusNoContent, resp.StatusCode)
+}
 
 func TestTransportRateLimiting(t *testing.T) {
 	requestCount := 0

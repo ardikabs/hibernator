@@ -10,7 +10,9 @@ import {
 import { useLatestRequest } from "@/lib/hooks/latest-request";
 import {
   aggregateCostUnits,
+  describeSpotPricing,
   describeFreshness,
+  describePricingNotices,
   describePriceSource,
   describeTargetCostStatus,
   formatConnectorRef,
@@ -45,6 +47,9 @@ export function CostProjectionView({
   onRetry,
 }: CostProjectionViewProps) {
   const regions = data?.supportedRegions ?? [];
+  const pricingNotices = data
+    ? describePricingNotices(data.pricingData, data.estimatedTargets)
+    : [];
 
   return (
     <section className="panel" aria-labelledby="cost-projection-heading">
@@ -62,8 +67,8 @@ export function CostProjectionView({
           </div>
           <p className="field__hint" style={{ margin: "0.2rem 0 0" }}>
             {data
-              ? `${data.estimatedTargets} of ${data.totalTargets} target${data.totalTargets === 1 ? "" : "s"} estimable · AWS On-Demand compute (best-effort)`
-              : "Best-effort AWS On-Demand compute projection derived from captured restore data."}
+              ? `${data.estimatedTargets} of ${data.totalTargets} target${data.totalTargets === 1 ? "" : "s"} estimable · best-effort AWS compute estimate`
+              : "Best-effort AWS compute projection derived from captured restore data."}
           </p>
         </div>
 
@@ -113,12 +118,22 @@ export function CostProjectionView({
         </p>
       ) : data ? (
         <div className="stack" style={{ gap: "1rem" }}>
+          {pricingNotices.length > 0 ? (
+            <div className="banner banner--info" role="status">
+              {pricingNotices.map((notice) => (
+                <p key={notice} style={{ margin: 0 }}>
+                  {notice}
+                </p>
+              ))}
+            </div>
+          ) : null}
+
           <div className="summary-strip" aria-label="Cost projection metrics">
             <div className="summary-metric">
               <div className="summary-metric__label summary-metric__label--hinted">
                 <span>Est. hourly savings</span>
                 <InfoHint label="estimated hourly savings">
-                  Compute cost avoided per hour while the plan is hibernated: the AWS On-Demand
+                  Compute cost avoided per hour while the plan is hibernated: the AWS
                   price of every billable resource in the last restore snapshot (instance type ×
                   quantity), priced for the target&apos;s region.
                 </InfoHint>
@@ -261,7 +276,7 @@ export function CostProjectionView({
                             <div className="stack" style={{ gap: "0.25rem" }}>
                               {units.map((unit) => (
                                 <div
-                                  key={`${unit.sku}-${unit.attributeLabel}-${unit.priceSource}`}
+                                  key={`${unit.sku}-${unit.attributeLabel}-${unit.priceSource}-${unit.spotDiscountPct ?? ""}-${unit.spotUnavailable}`}
                                   className="row"
                                   style={{ gap: "0.35rem", flexWrap: "wrap" }}
                                 >
@@ -279,6 +294,14 @@ export function CostProjectionView({
                                   >
                                     {describePriceSource(unit.priceSource, target.fallbackRegion)}
                                   </span>
+                                  {describeSpotPricing(unit) ? (
+                                    <span
+                                      className={unit.spotUnavailable ? "tag tag--warn" : "tag"}
+                                      style={{ fontSize: "0.7rem" }}
+                                    >
+                                      {describeSpotPricing(unit)}
+                                    </span>
+                                  ) : null}
                                 </div>
                               ))}
                             </div>
@@ -320,9 +343,12 @@ export function CostProjectionView({
             }}
           >
             <span className="muted">
-              Rough estimate using AWS On-Demand compute list prices (rate card {data.rateCardVersion}
-              , default {data.defaultRegion}). Excludes storage, snapshots, and RI/Savings Plan
-              discounts.
+              Best-effort estimate. On-demand prices come from the AWS Price List; Spot capacity
+              uses the AWS Spot Instance Advisor average discount where available, otherwise the
+              on-demand price is shown as an upper bound. Excludes storage, snapshots, and
+              RI/Savings Plan discounts (
+              {data.rateCardVersion ? `rate card ${data.rateCardVersion}, ` : ""}default{" "}
+              {data.defaultRegion}).
             </span>
             {data.capturedAt ? (
               <span className="row muted" style={{ gap: "0.35rem" }}>

@@ -161,6 +161,7 @@ func TestMetricsRegistration(t *testing.T) {
 		APIAuthzDecisionsTotal,
 		APIRBACPolicyValid,
 		APIRBACReloadTotal,
+		CostRatesPanicsTotal,
 	}
 
 	for _, c := range collectors {
@@ -203,4 +204,17 @@ func TestAPIRBACMetrics_Labels(t *testing.T) {
 		t.Fatalf("APIRBACReloadTotal GetMetricWithLabelValues failed: c=%v err=%v", rc, err)
 	}
 	rc.Inc()
+}
+
+func TestCostRatesMetrics_Labels(t *testing.T) {
+	for _, routine := range []string{"price", "set_slice"} {
+		panics, err := CostRatesPanicsTotal.GetMetricWithLabelValues(routine)
+		if err != nil {
+			t.Fatalf("CostRatesPanicsTotal(%s): %v", routine, err)
+		}
+		panics.Inc()
+	}
+	if _, err := CostRatesPanicsTotal.GetMetricWithLabelValues(); err == nil {
+		t.Error("CostRatesPanicsTotal must take the routine label")
+	}
 }

@@ -150,6 +150,7 @@ bin/demo-controller \
   "--api-trusted-sa-name=${UI_SERVICE_ACCOUNT}" \
   --rbac-configmap-namespace=hibernator-system \
   --rbac-configmap-name=hibernator-rbac-cm \
+  "--cost-rates-dir=${WORK}/cost-rates" \
   >"${WORK}/controller.log" 2>&1 &
 PIDS+=($!)
 wait_for "hibernator-api" "${WORK}/controller.log" curl -fs "localhost:${API_PORT}/api/v1/healthz"

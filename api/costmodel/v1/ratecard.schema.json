@@ -1,0 +1,151 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/ardikabs/hibernator/api/costmodel/v1/ratecard.schema.json",
+  "title": "Hibernator Cost Model RateCard (v1)",
+  "description": "Per-region rate card slice (<provider>/<region>.json) consumed read-only by Hibernator.",
+  "type": "object",
+  "required": [
+    "provider",
+    "version",
+    "currency",
+    "defaultRegion",
+    "services"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": {
+      "type": "string",
+      "const": "v1",
+      "description": "Cost model schema version identifier. Optional for backward compatibility with test fixtures."
+    },
+    "provider": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Cloud provider identifier (e.g. \"aws\")."
+    },
+    "version": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Rate card version derived from the newest upstream source publication date (YYYY-MM-DD)."
+    },
+    "currency": {
+      "type": "string",
+      "minLength": 1,
+      "description": "ISO currency code for all rates in this card (e.g. \"USD\")."
+    },
+    "defaultRegion": {
+      "type": "string",
+      "pattern": "^[a-z]{2}(-[a-z]+)+-[0-9]+$",
+      "maxLength": 25,
+      "description": "Region represented by this per-region rate card slice."
+    },
+    "services": {
+      "type": "object",
+      "description": "Pricing tables keyed by normalized lowercase service name (e.g. \"ec2\", \"rds\").",
+      "additionalProperties": {
+        "$ref": "#/$defs/serviceRates"
+      }
+    },
+    "source": {
+      "$ref": "#/$defs/rateCardSource"
+    }
+  },
+  "$defs": {
+    "serviceRates": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "variantDimensions": {
+          "type": "array",
+          "description": "Ordered unit attribute names that form the variant lookup key (e.g. [\"engine\", \"multiAZ\"]).",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "variantDefaults": {
+          "type": "object",
+          "description": "Default attribute values applied when a unit omits a dimension.",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "variants": {
+          "type": "object",
+          "description": "Hourly rates indexed [variantKey][region][sku].",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "number",
+                "minimum": 0
+              }
+            }
+          }
+        },
+        "spotDiscountPct": {
+          "type": "object",
+          "description": "Spot Advisor discount percentage (0-100) indexed [region][os][sku].",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100
+              }
+            }
+          }
+        }
+      }
+    },
+    "rateCardSource": {
+      "type": "object",
+      "required": [
+        "entries"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "entries": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/sourceEntry"
+          }
+        }
+      }
+    },
+    "sourceEntry": {
+      "type": "object",
+      "required": [
+        "offer",
+        "url",
+        "publishedAt"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "offer": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Upstream offer identifier (e.g. \"AmazonEC2\", \"AmazonRDS\", \"SpotAdvisor\")."
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Canonical upstream dataset URL."
+        },
+        "version": {
+          "type": "string",
+          "description": "Upstream offer publication version identifier, if provided."
+        },
+        "publishedAt": {
+          "type": "string",
+          "minLength": 10,
+          "description": "Upstream publication date (YYYY-MM-DD) or RFC 3339 timestamp."
+        }
+      }
+    }
+  }
+}

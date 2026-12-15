@@ -6,7 +6,7 @@ import { Combobox } from "@/components/combobox";
 import { FilterBar, FilterField } from "@/components/filter-bar";
 import { FleetSetupState, type FleetSetupStep } from "@/components/fleet-setup-state";
 import { useFleetEvents } from "@/components/fleet-events-context";
-import { InfoHint } from "@/components/info-hint";
+import { FleetSavingsMetric } from "@/components/fleet-savings-metric";
 import { OwnershipBadge } from "@/components/ownership-badge";
 import { PaginationBar } from "@/components/pagination-bar";
 import { PlanActionsMenu } from "@/components/plan-actions-menu";
@@ -330,30 +330,7 @@ export default function StatusBoardPage() {
             <div className="summary-metric__label">Error</div>
             <div className="summary-metric__value">{summary.error}</div>
           </div>
-          {summary.costProjection ? (
-            <div className="summary-metric">
-              <div className="summary-metric__label summary-metric__label--hinted">
-                <span>Est. monthly savings</span>
-                <InfoHint label="estimated monthly savings">
-                  Compute cost avoided per month, summed across plans. Per plan: the AWS On-Demand
-                  hourly price of what was running at its last hibernation, × scheduled off-hours
-                  per week, × 30/7. Only the base schedule counts; exceptions are not reflected.
-                  Excludes storage, snapshots and RI/Savings Plan discounts. Plans without a
-                  captured snapshot are left out.
-                </InfoHint>
-              </div>
-              <div className="summary-metric__value tabular-nums">
-                {summary.costProjection.estimatedPlans > 0
-                  ? formatMonthlyUSD(summary.costProjection.projectedMonthlyUSD)
-                  : "—"}
-              </div>
-              <div className="field__hint" style={{ marginTop: "0.15rem" }}>
-                {summary.costProjection.estimatedPlans > 0
-                  ? `${summary.costProjection.estimatedPlans}/${summary.costProjection.totalPlans} plans estimable`
-                  : "Awaiting snapshots"}
-              </div>
-            </div>
-          ) : null}
+          {summary.costProjection ? <FleetSavingsMetric cost={summary.costProjection} /> : null}
         </section>
       ) : null}
 
@@ -621,7 +598,7 @@ function StatusBoardRow({ item, expanded, onToggle, onActionApplied }: StatusBoa
               item.costSummary.hourlySavingsUSD > 0 ? (
                 <span
                   className="tag tag--ok tabular-nums"
-                  title={`Best-effort AWS On-Demand compute estimate: ${formatHourlyUSD(item.costSummary.hourlySavingsUSD)}${item.costSummary.region ? ` (${item.costSummary.region})` : ""}`}
+                  title={`Best-effort AWS compute estimate: ${formatHourlyUSD(item.costSummary.hourlySavingsUSD)}${item.costSummary.region ? ` (${item.costSummary.region})` : ""}`}
                 >
                   {formatMonthlyUSD(item.costSummary.projectedMonthlyUSD)}
                 </span>

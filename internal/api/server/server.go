@@ -25,6 +25,7 @@ import (
 	"github.com/ardikabs/hibernator/internal/api/auth"
 	v1 "github.com/ardikabs/hibernator/internal/api/v1"
 	"github.com/ardikabs/hibernator/internal/cost"
+	"github.com/ardikabs/hibernator/internal/cost/catalog"
 )
 
 const (
@@ -54,10 +55,14 @@ type Config struct {
 	// startup), healthz must say degraded rather than claim Valkey is disabled.
 	ValkeyConfigured bool
 	// CostProjector computes best-effort cost savings projections. When nil, New
-	// constructs a default projector using the embedded AWS rate card.
+	// builds one over CostPricer.
 	CostProjector *cost.Projector
-	// CostDefaultRegion sets the default pricing region when CostProjector is nil
-	// (defaults to us-east-1).
+	// CostPricer prices the default projector. When nil too, New uses an empty
+	// rate catalog, so every unit is reported unpriced with its region still
+	// loading instead of the server refusing to start.
+	CostPricer cost.Pricer
+	// CostDefaultRegion sets the default pricing region of the empty catalog used
+	// when neither CostProjector nor CostPricer is set (defaults to us-east-1).
 	CostDefaultRegion string
 }
 
@@ -135,11 +140,7 @@ func New(cfg Config) (*Server, error) {
 	}
 	costProjector := cfg.CostProjector
 	if costProjector == nil {
-		pricer, err := cost.NewEmbeddedAWSPricer(cfg.CostDefaultRegion)
-		if err != nil {
-			return nil, fmt.Errorf("initialize default cost pricer: %w", err)
-		}
-		costProjector = cost.NewProjector(pricer, defaultCostExecutorRegistry())
+		costProjector = cost.NewProjector(resolveCostPricer(cfg), defaultCostExecutorRegistry())
 	}
 
 	srv := &Server{
@@ -163,6 +164,17 @@ func New(cfg Config) (*Server, error) {
 	}
 	srv.handler = handler
 	return srv, nil
+}
+
+// resolveCostPricer returns the configured pricer, or an empty catalog when none
+// was given. An empty catalog is a deliberate degraded mode: rates arrive from the
+// background runner after startup, so the server must be able to answer (as
+// "loading") before any rate data exists.
+func resolveCostPricer(cfg Config) cost.Pricer {
+	if cfg.CostPricer != nil {
+		return cfg.CostPricer
+	}
+	return catalog.NewCatalog(cfg.CostDefaultRegion)
 }
 
 // NeedLeaderElection returns false so hibernator-api can scale horizontally across replicas.

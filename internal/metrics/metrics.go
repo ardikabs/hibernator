@@ -290,4 +290,15 @@ var (
 		},
 		[]string{"result"},
 	)
+
+	// CostRatesPanicsTotal counts panics recovered on the best-effort pricing
+	// path. The routine label is a fixed set (price, set_slice), so a non-zero
+	// rate means a bug to fix, not a condition the process had to survive.
+	CostRatesPanicsTotal = factory.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "hibernator_cost_rates_panics_total",
+			Help: "Total number of panics recovered in the cost rates path by routine",
+		},
+		[]string{"routine"},
+	)
 )

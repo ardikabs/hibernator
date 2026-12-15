@@ -43,23 +43,26 @@ type WebhookClientOptions struct {
 	BaseURL     string
 	ExecutionID string
 	TokenPath   string
-	Timeout     time.Duration
-	Log         logr.Logger
+	// HTTPClient is required and must come from the central pkg/httpclient factory.
+	HTTPClient *http.Client
+	Log        logr.Logger
 }
 
 // NewWebhookClient creates a new webhook client for runner-to-controller communication.
+//
+// There is no default HTTP client: opts.HTTPClient must come from the central
+// httpclient factory. NewWebhookClient panics without one so a call site cannot
+// silently fall back to a retry-less default client.
 func NewWebhookClient(opts WebhookClientOptions) *WebhookClient {
+	if opts.HTTPClient == nil {
+		panic("streaming client: NewWebhookClient requires an HTTP client from the central client factory")
+	}
 	if opts.TokenPath == "" {
 		opts.TokenPath = DefaultTokenPath
 	}
-	if opts.Timeout == 0 {
-		opts.Timeout = 30 * time.Second
-	}
 
 	return &WebhookClient{
-		httpClient: &http.Client{
-			Timeout: opts.Timeout,
-		},
+		httpClient:  opts.HTTPClient,
 		baseURL:     opts.BaseURL,
 		executionID: opts.ExecutionID,
 		tokenPath:   opts.TokenPath,

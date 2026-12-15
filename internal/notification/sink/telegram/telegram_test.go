@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
 	"github.com/go-telegram/bot/models"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -21,7 +22,15 @@ import (
 
 	hibernatorv1alpha1 "github.com/ardikabs/hibernator/api/v1alpha1"
 	"github.com/ardikabs/hibernator/internal/notification/sink"
+	"github.com/ardikabs/hibernator/pkg/httpclient"
 )
+
+// newTestClient returns a no-retry factory client so sink tests never sleep on
+// backoff and never touch a default client.
+func newTestClient() *http.Client {
+	return httpclient.NewFactory(logr.Discard(), httpclient.Config{}).
+		New(httpclient.Config{NoRetry: true, Timeout: 5 * time.Second})
+}
 
 // stubRenderer implements sink.Renderer for tests.
 type stubRenderer struct{}
@@ -72,7 +81,7 @@ func parseMultipartField(t *testing.T, r *http.Request, field string) string {
 }
 
 func TestSinkType(t *testing.T) {
-	s := New(&stubRenderer{})
+	s := New(&stubRenderer{}, WithHTTPClient(newTestClient()))
 	assert.Equal(t, "telegram", s.Type())
 }
 
@@ -173,7 +182,7 @@ func TestSendWithChannelUsername(t *testing.T) {
 }
 
 func TestSendMissingChatID(t *testing.T) {
-	s := New(&stubRenderer{})
+	s := New(&stubRenderer{}, WithHTTPClient(newTestClient()))
 	cfg, _ := json.Marshal(config{Token: "token"})
 	_, err := s.Send(context.Background(), testPayload(), sink.SendOptions{Config: cfg})
 
@@ -182,7 +191,7 @@ func TestSendMissingChatID(t *testing.T) {
 }
 
 func TestSendMissingToken(t *testing.T) {
-	s := New(&stubRenderer{})
+	s := New(&stubRenderer{}, WithHTTPClient(newTestClient()))
 	cfg, _ := json.Marshal(config{ChatID: "12345"})
 	_, err := s.Send(context.Background(), testPayload(), sink.SendOptions{Config: cfg})
 
@@ -191,7 +200,7 @@ func TestSendMissingToken(t *testing.T) {
 }
 
 func TestSendInvalidConfig(t *testing.T) {
-	s := New(&stubRenderer{})
+	s := New(&stubRenderer{}, WithHTTPClient(newTestClient()))
 	_, err := s.Send(context.Background(), testPayload(), sink.SendOptions{Config: []byte("not json")})
 
 	require.Error(t, err)
@@ -266,4 +275,10 @@ func TestSendRateLimited(t *testing.T) {
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "Too Many Requests")
+}
+
+func TestTelegram_New_PanicsWithoutClient(t *testing.T) {
+	assert.PanicsWithValue(t,
+		"telegram sink: an HTTP client is required (use WithHTTPClient)",
+		func() { New(&stubRenderer{}) })
 }

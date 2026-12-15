@@ -161,6 +161,20 @@ Metrics for `hibernator-api` Casbin authorization decisions and RBAC ConfigMap r
 
 ---
 
+## Cost Rates Metrics
+
+Metrics for the [cost projection](../concepts/cost-projection.md) pricing path (when `--enable-api-server` is enabled).
+
+| Metric | Type | Labels | Description |
+|--------|------|--------|-------------|
+| `hibernator_cost_rates_panics_total` | Counter | `routine` | Total number of panics recovered in the cost rates path by routine |
+
+**Label values:**
+
+- `routine`: `price`, `set_slice`
+
+---
+
 ## Alerting Examples
 
 ```yaml

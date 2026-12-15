@@ -7,9 +7,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/go-logr/logr"
 	"github.com/spf13/cobra"
 
 	"github.com/ardikabs/hibernator/cmd/kubectl-hibernator/cli"
+	"github.com/ardikabs/hibernator/pkg/httpclient"
 )
 
 func TestPreambleWritten(t *testing.T) {
@@ -140,7 +142,7 @@ func TestRenderFlagTableWithRequired(t *testing.T) {
 }
 
 func TestLiveRootRendersExceptionGroup(t *testing.T) {
-	rootCmd := cli.NewRootCommand()
+	rootCmd := cli.NewRootCommand(httpclient.NewFactory(logr.Discard(), httpclient.Config{}))
 	var buf bytes.Buffer
 	for _, sub := range rootCmd.Commands() {
 		renderCommand(&buf, sub, 1)
@@ -207,7 +209,7 @@ func TestSeeAlsoTitle(t *testing.T) {
 }
 
 func TestLiveRootRendersSeeAlso(t *testing.T) {
-	rootCmd := cli.NewRootCommand()
+	rootCmd := cli.NewRootCommand(httpclient.NewFactory(logr.Discard(), httpclient.Config{}))
 	var buf bytes.Buffer
 	for _, sub := range rootCmd.Commands() {
 		renderCommand(&buf, sub, 1)

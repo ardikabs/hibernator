@@ -275,6 +275,7 @@ func TestAutoClient_Integration(t *testing.T) {
 		WebhookURL:  "http://localhost:9999",
 		TokenPath:   "/var/run/secrets/token",
 		ExecutionID: "exec-123",
+		HTTPClient:  testHTTPClient(500 * time.Millisecond),
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)

@@ -410,8 +410,9 @@ paths:
         Computes a stateless, best-effort AWS On-Demand compute cost savings projection from
         the plan's RestoreData and schedule. Works in both Active (using the last captured
         restore snapshot) and Hibernated (live snapshot + current-cycle progress) phases.
-        Executors that do not expose billable compute parameters (e.g. karpenter,
-        workloadscaler, eks, noop) are reported as `unsupported`.
+        Only executors that expose billable footprints are estimated: `ec2`, `rds`, `eks`
+        and `karpenter`, plus `noop` when its restore entries carry synthetic cost units.
+        Every other executor, for example `workloadscaler`, is reported as `unsupported`.
         Authorized as Casbin resource `plans`, action `get`, object `<namespace>/<name>`.
       operationId: GetPlanCostProjection
       parameters:
@@ -428,7 +429,7 @@ paths:
         - name: region
           in: query
           required: false
-          description: Optional cloud region override for on-demand pricing projection (e.g. `ap-southeast-1`, `us-east-1`). Defaults to each target's CloudProvider region, then the server default (`us-east-1`).
+          description: Optional cloud region override for on-demand pricing projection (e.g. `ap-southeast-1`, `us-east-1`). Defaults to each target's connector region (CloudProvider or K8SCluster), then the server default region (`--cost-default-region`, `us-east-1` unless changed).
           schema:
             type: string
       responses:
@@ -2716,6 +2717,13 @@ components:
           type: object
           additionalProperties:
             type: string
+        spotDiscountPct:
+          type: number
+          format: double
+          description: Spot Advisor discount (0-100) already applied to unitHourlyUSD; omitted for on-demand units.
+        spotUnavailable:
+          type: boolean
+          description: Spot unit priced at the on-demand rate because no Spot Advisor entry exists (upper bound).
 
     TargetCostProjection:
       type: object
@@ -2781,6 +2789,32 @@ components:
           type: number
           format: double
 
+    PricingData:
+      type: object
+      description: >-
+        Whether the plan's regions were priced from their own rate data. Region
+        lists name the regions the plan requested, not the region used as a fallback.
+      required:
+        - status
+      properties:
+        status:
+          type: string
+          enum:
+            - ready
+            - loading
+            - unavailable
+        loadingRegions:
+          type: array
+          items:
+            type: string
+        unavailableRegions:
+          type: array
+          items:
+            type: string
+        fallbackRegion:
+          type: string
+          description: Region whose prices stand in for the loading or unavailable ones; omitted when nothing could be priced.
+
     PlanCostProjection:
       type: object
       required:
@@ -2795,6 +2829,7 @@ components:
         - estimatedTargets
         - totalTargets
         - dataFreshness
+        - pricingData
         - targets
       properties:
         currency:
@@ -2832,6 +2867,8 @@ components:
         capturedAt:
           type: string
           format: date-time
+        pricingData:
+          $ref: "#/components/schemas/PricingData"
         targets:
           type: array
           items:
@@ -2860,6 +2897,9 @@ components:
           type: integer
         dataFreshness:
           $ref: "#/components/schemas/CostDataFreshness"
+        pricingPartial:
+          type: boolean
+          description: True when the plan is priced from a fallback region or not yet priced because its region data is not loaded.
 
     FleetCostSummary:
       type: object
@@ -2885,6 +2925,9 @@ components:
           type: integer
         defaultRegion:
           type: string
+        pricingPartial:
+          type: boolean
+          description: True when any plan is priced from a fallback region or not yet priced because its region data is not loaded.
 
     StatusBoardGroupBy:
       type: string

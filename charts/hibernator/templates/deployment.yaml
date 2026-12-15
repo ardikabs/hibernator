@@ -5,7 +5,13 @@
 {{- if .Values.apiServer.enabled }}
 {{- /* Resolving the trusted ServiceAccount fails when none can be determined. */ -}}
 {{- $_ := include "hibernator.apiServer.trustedSAName" . }}
+{{- if .Values.apiServer.costModel.enabled }}
+{{- if not (has .Values.apiServer.costModel.mountMode (list "initContainer" "imageVolume" "none")) }}
+{{- fail (printf "invalid apiServer.costModel.mountMode %q: must be one of initContainer, imageVolume, none" .Values.apiServer.costModel.mountMode) }}
 {{- end }}
+{{- end }}
+{{- end }}
+{{- $costModelMount := and .Values.apiServer.enabled .Values.apiServer.costModel.enabled (ne .Values.apiServer.costModel.mountMode "none") }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -40,6 +46,26 @@ spec:
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
 
+      {{- if and $costModelMount (eq .Values.apiServer.costModel.mountMode "initContainer") }}
+      initContainers:
+        - name: cost-model-init
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          image: "{{ .Values.apiServer.costModel.image.repository }}:{{ .Values.apiServer.costModel.image.tag }}"
+          imagePullPolicy: {{ .Values.apiServer.costModel.image.pullPolicy }}
+          args:
+            - /rates
+            - /out
+          volumeMounts:
+            - name: cost-model
+              mountPath: /out
+      {{- end }}
+
       containers:
         - name: controller
           securityContext:
@@ -72,6 +98,9 @@ spec:
             - --api-trusted-sa-name={{ include "hibernator.apiServer.trustedSAName" . }}
             {{- if .Values.apiServer.costDefaultRegion }}
             - --cost-default-region={{ .Values.apiServer.costDefaultRegion }}
+            {{- end }}
+            {{- if .Values.apiServer.costModel.enabled }}
+            - --cost-rates-dir={{ .Values.apiServer.costModel.dir }}
             {{- end }}
             {{- end }}
 
@@ -150,6 +179,14 @@ spec:
               readOnly: true
             - name: tmp
               mountPath: /tmp
+            {{- if $costModelMount }}
+            - name: cost-model
+              mountPath: {{ .Values.apiServer.costModel.dir }}
+              {{- if eq .Values.apiServer.costModel.mountMode "imageVolume" }}
+              subPath: rates
+              {{- end }}
+              readOnly: true
+            {{- end }}
 
       volumes:
         - name: webhook-certs
@@ -158,6 +195,17 @@ spec:
             optional: true
         - name: tmp
           emptyDir: {}
+        {{- if $costModelMount }}
+        - name: cost-model
+          {{- if eq .Values.apiServer.costModel.mountMode "imageVolume" }}
+          image:
+            reference: "{{ .Values.apiServer.costModel.image.repository }}:{{ .Values.apiServer.costModel.image.tag }}"
+            pullPolicy: {{ .Values.apiServer.costModel.image.pullPolicy }}
+          {{- else }}
+          emptyDir:
+            sizeLimit: {{ .Values.apiServer.costModel.emptyDirSizeLimit | quote }}
+          {{- end }}
+        {{- end }}
 
       {{- with .Values.nodeSelector }}
       nodeSelector:

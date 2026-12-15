@@ -12,6 +12,7 @@ import (
 	"github.com/ardikabs/hibernator/internal/notification"
 	statusmanager "github.com/ardikabs/hibernator/internal/provider/status"
 	"github.com/ardikabs/hibernator/internal/wellknown"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -31,6 +32,31 @@ func (s *revertState) Handle(ctx context.Context) (StateResult, error) {
 	if plan.Annotations[wellknown.AnnotationRevert] != "true" {
 		log.V(1).Info("revert annotation not present, skipping")
 		return StateResult{}, nil
+	}
+
+	// The annotation comes from the informer snapshot, which can lag behind a Patch
+	// the worker made itself: wakingUpState.OnError removes the annotation when a
+	// revert wakeup fails, and a snapshot read before that Patch landed puts it
+	// back. Only the API server knows whether the annotation is still pending, and
+	// OperationTrigger no longer guards this path (setError clears it).
+	// APIReader is nil only in tests that do not wire it; production always sets it.
+	if s.APIReader != nil {
+		live := &hibernatorv1alpha1.HibernatePlan{}
+		if err := s.APIReader.Get(ctx, s.Key, live); err != nil {
+			if apierrors.IsNotFound(err) {
+				log.V(1).Info("plan no longer exists, nothing to revert")
+				return StateResult{}, nil
+			}
+			// Not a PlanError, so state.OnError requeues; never revert on unverified data.
+			return StateResult{}, err
+		}
+		if live.Annotations[wellknown.AnnotationRevert] != "true" {
+			// Drop it from the in-memory plan only: it is already gone server-side, and
+			// this stops the gate re-firing until a fresh snapshot arrives.
+			log.Info("stale informer snapshot restored an annotation the worker had already consumed, skipping revert")
+			delete(plan.Annotations, wellknown.AnnotationRevert)
+			return StateResult{}, nil
+		}
 	}
 
 	log.Info("reverting plan from error state")

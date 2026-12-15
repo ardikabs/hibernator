@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"testing"
 
 	"github.com/go-logr/logr"
@@ -32,6 +33,7 @@ import (
 
 	"github.com/ardikabs/hibernator/internal/executor"
 	"github.com/ardikabs/hibernator/internal/restore"
+	"github.com/ardikabs/hibernator/pkg/httpclient"
 )
 
 // ----------------------------------------------------------------------------
@@ -325,4 +327,12 @@ func TestRunner_Wakeup_ExcludesMarkedResources(t *testing.T) {
 		"excluded entries must be normalized away before the executor runs")
 	assert.Equal(t, map[string]string{"drop": executor.SkipReasonExcluded}, fakeExec.receivedRestore.Skipped)
 	assert.Contains(t, result.Message, "skipped 1 excluded resource(s)")
+}
+
+func TestNewStreamingWebhookHTTPClient(t *testing.T) {
+	factory := httpclient.NewFactory(logr.Discard(), httpclient.Config{})
+	hc := newStreamingWebhookHTTPClient(factory, logr.Discard())
+	require.NotNil(t, hc)
+	require.NotNil(t, hc.Transport)
+	assert.NotSame(t, http.DefaultTransport, hc.Transport)
 }

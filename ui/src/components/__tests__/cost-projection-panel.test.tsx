@@ -24,6 +24,7 @@ const sampleProjection: PlanCostProjection = {
   totalTargets: 3,
   dataFreshness: "live",
   capturedAt: "2026-12-11T20:00:00Z",
+  pricingData: { status: "ready" },
   targets: [
     {
       target: "app-ec2",
@@ -136,6 +137,45 @@ describe("CostProjectionView", () => {
     expect(html).not.toContain("Connector default");
   });
 
+  it("labels spot units with their discount or an on-demand fallback", () => {
+    const spotUnit = {
+      service: "ec2",
+      sku: "m6i.large",
+      quantity: 1,
+      unitHourlyUSD: 0.04,
+      totalHourlyUSD: 0.04,
+      priceSource: "exact-region" as const,
+      matched: true,
+      attributes: { os: "linux", capacityType: "spot" },
+    };
+    const html = renderToStaticMarkup(
+      <CostProjectionView
+        planTimezone="UTC"
+        loading={false}
+        data={{
+          ...sampleProjection,
+          targets: [
+            {
+              ...sampleProjection.targets[0],
+              units: [
+                { ...spotUnit, resourceKey: "i-1", spotDiscountPct: 59 },
+                { ...spotUnit, resourceKey: "i-2", sku: "c6i.large", spotUnavailable: true },
+              ],
+            },
+          ],
+        }}
+        error={null}
+        selectedRegion=""
+        onRegionChange={() => {}}
+      />,
+    );
+
+    expect(html).toContain("Spot \u221259%");
+    expect(html).toContain("AWS Spot Instance Advisor average discount");
+    expect(html).not.toContain("AWS On-Demand compute");
+    expect(html).toContain("On-demand price (spot data unavailable)");
+  });
+
   it("renders awaiting snapshot state when no restore data exists", () => {
     const html = renderToStaticMarkup(
       <CostProjectionView
@@ -171,5 +211,93 @@ describe("CostProjectionView", () => {
     expect(html).toContain("Awaiting first hibernation");
     expect(html).toContain("No snapshot");
     expect(html).toContain("awaiting first hibernation restore snapshot");
+  });
+
+  describe("pricing data notices", () => {
+    const render = (data: PlanCostProjection) =>
+      renderToStaticMarkup(
+        <CostProjectionView
+          planTimezone="UTC"
+          loading={false}
+          data={data}
+          error={null}
+          selectedRegion=""
+          onRegionChange={() => {}}
+        />,
+      );
+
+    it("shows no pricing notice when pricing data is ready", () => {
+      const html = render(sampleProjection);
+      expect(html).not.toContain("Pricing data");
+    });
+
+    it("tells which regions are loading and which prices stand in, in a status region", () => {
+      const html = render({
+        ...sampleProjection,
+        pricingData: { status: "loading", loadingRegions: ["eu-west-1", "ap-southeast-1"], fallbackRegion: "us-east-1" },
+      });
+
+      expect(html).toContain(
+        "Pricing data for eu-west-1, ap-southeast-1 is still loading \u2014 showing us-east-1 prices.",
+      );
+      const notice = html.match(/<div[^>]*role="status"[^>]*>([\s\S]*?)<\/div>/);
+      expect(notice?.[1]).toContain("Pricing data for eu-west-1, ap-southeast-1");
+      // The fallback-priced figures still show.
+      expect(html).toContain("~$313/mo");
+    });
+
+    it("shows an unavailable notice before a loading one", () => {
+      const html = render({
+        ...sampleProjection,
+        pricingData: {
+          status: "unavailable",
+          loadingRegions: ["eu-west-1"],
+          unavailableRegions: ["ap-southeast-1"],
+          fallbackRegion: "us-east-1",
+        },
+      });
+
+      const unavailable = html.indexOf(
+        "Pricing data for ap-southeast-1 is unavailable \u2014 showing us-east-1 prices.",
+      );
+      const loading = html.indexOf(
+        "Pricing data for eu-west-1 is still loading \u2014 showing us-east-1 prices.",
+      );
+      expect(unavailable).toBeGreaterThan(-1);
+      expect(loading).toBeGreaterThan(unavailable);
+    });
+
+    it.each([
+      ["loading", "Pricing data is loading. No estimate yet."],
+      ["unavailable", "Pricing data is unavailable. No estimate yet."],
+    ] as const)("says there is no estimate yet when nothing is priced (%s)", (status, text) => {
+      const html = render({
+        ...sampleProjection,
+        estimatedTargets: 0,
+        hourlySavingsUSD: 0,
+        projectedWeeklyUSD: 0,
+        projectedMonthlyUSD: 0,
+        currentCycle: undefined,
+        pricingData: { status, loadingRegions: ["eu-west-1"], unavailableRegions: ["eu-west-1"] },
+        targets: [
+          {
+            target: "app-ec2",
+            executor: "ec2",
+            status: "partial",
+            region: "eu-west-1",
+            hourlySavingsUSD: 0,
+            projectedWeeklyUSD: 0,
+            projectedMonthlyUSD: 0,
+          },
+        ],
+      });
+
+      expect(html).toContain(text);
+      expect(html).toContain('role="status"');
+      expect(html).not.toContain("showing");
+      // No savings figure and no zero amount.
+      expect(html).not.toMatch(/\$0/);
+      expect(html).not.toContain("~$");
+    });
   });
 });

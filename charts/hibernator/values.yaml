@@ -262,8 +262,35 @@ apiServer:
   # apiServer.port -- Controller container port that hibernator-api binds to (named http-api).
   port: 8090
 
-  # apiServer.costDefaultRegion -- Default AWS region used for best-effort cost projections when a target's connector does not specify one.
+  # apiServer.costDefaultRegion -- Default AWS region used for best-effort cost projections when a target's connector does not specify one, or when the connector's region is absent from the cost model.
   costDefaultRegion: "us-east-1"
+
+  # apiServer.costModel -- Pre-built curated cost model data (manifest.json + per-region aws/<region>.json) read from local disk at startup.
+  # The controller never downloads pricing data from AWS at runtime.
+  costModel:
+    # apiServer.costModel.enabled -- Pass --cost-rates-dir and mount the curated cost model volume when apiServer.enabled=true.
+    enabled: true
+
+    # apiServer.costModel.dir -- Directory where the cost model is mounted inside the controller container.
+    dir: /var/lib/hibernator/cost-model
+
+    # apiServer.costModel.mountMode -- How the cost model OCI image is mounted into the controller pod:
+    # - "initContainer": (K8s < 1.35) copies /rates from the cost-model image into an emptyDir volume.
+    # - "imageVolume": (K8s 1.35+ / containerd 2.2+ KEP-4639) mounts the OCI image directly as a read-only image volume.
+    # - "none": skip mounting a volume (provide the directory via another mechanism).
+    mountMode: initContainer
+
+    # apiServer.costModel.image -- OCI image holding the pre-built cost model under /rates.
+    image:
+      # apiServer.costModel.image.repository -- Container/OCI image repository for hibernator-cost-model.
+      repository: ghcr.io/ardikabs/hibernator-cost-model
+      # apiServer.costModel.image.tag -- Container/OCI image tag for hibernator-cost-model. Uses the floating "v1" tag by default; pin a dated snapshot such as "v1-20261215" for deterministic GitOps deployments.
+      tag: "v1"
+      # apiServer.costModel.image.pullPolicy -- Image pull policy for hibernator-cost-model.
+      pullPolicy: Always
+
+    # apiServer.costModel.emptyDirSizeLimit -- Size limit of the emptyDir volume used when apiServer.costModel.mountMode is "initContainer".
+    emptyDirSizeLimit: 32Mi
 
   # apiServer.service -- Kubernetes Service configuration for hibernator-api.
   service:

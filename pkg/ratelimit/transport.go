@@ -8,9 +8,12 @@ package ratelimit
 import (
 	"context"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/go-logr/logr"
+
+	"github.com/ardikabs/hibernator/pkg/httpclient"
 )
 
 // contextKey is the type for context keys to avoid collisions
@@ -73,7 +76,7 @@ func getRateLimitEntry(ctx context.Context) *rateLimitEntry {
 // It wraps an underlying transport and waits for rate limit tokens before
 // allowing requests to proceed.
 type Transport struct {
-	// Base is the underlying RoundTripper. If nil, uses http.DefaultTransport.
+	// Base is the underlying RoundTripper. If nil, uses httpclient.BaseTransport().
 	Base http.RoundTripper
 
 	// Registry holds the rate limiters per key.
@@ -81,6 +84,9 @@ type Transport struct {
 
 	// Log is used for logging rate limit events.
 	Log logr.Logger
+
+	fallbackOnce sync.Once
+	fallback     http.RoundTripper
 }
 
 // redactKey masks the middle portion of a key, showing only first 3 and last 3 characters.
@@ -105,10 +111,13 @@ func redactKey(key string) string {
 // It reads rate limit configuration from the request context, registers it
 // with the registry, and waits for a token before forwarding the request.
 func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
-	// Use default transport if base not provided
+	// A nil base gets a private transport rather than the process-wide default
+	// transport, so this package never shares it. It is built once
+	// per Transport: a fresh one per request would leak idle connections.
 	base := t.Base
 	if base == nil {
-		base = http.DefaultTransport
+		t.fallbackOnce.Do(func() { t.fallback = httpclient.BaseTransport() })
+		base = t.fallback
 	}
 
 	log := t.Log.WithValues(
@@ -155,11 +164,11 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 // NewTransport creates a new rate-limiting HTTP transport.
-// It wraps the provided base transport (or http.DefaultTransport if nil) with
-// per-key rate limiting using the provided registry.
+// It wraps the provided base transport (or httpclient.BaseTransport() if nil)
+// with per-key rate limiting using the provided registry.
 func NewTransport(base http.RoundTripper, registry *Registry, log logr.Logger) *Transport {
 	if base == nil {
-		base = http.DefaultTransport
+		base = httpclient.BaseTransport()
 	}
 	return &Transport{
 		Base:     base,

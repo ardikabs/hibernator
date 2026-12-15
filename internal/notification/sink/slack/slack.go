@@ -46,15 +46,17 @@ type Sink struct {
 // New creates a new Slack sink.
 // renderer is a required first-class parameter — Slack always needs template
 // rendering to produce formatted messages.
-// By default it uses http.DefaultClient. In production the caller should supply a
-// shared retryable client via WithHTTPClient (see notification.NewHTTPClient).
+// There is no default HTTP client: the caller must supply one via WithHTTPClient
+// (production: the retryable client built by notification.New from the central
+// httpclient factory). New panics without one, because a silent fallback to a
+// retry-less default client is exactly what the central factory exists to prevent.
 func New(renderer sink.Renderer, opts ...Option) *Sink {
-	s := &Sink{
-		renderer: renderer,
-		client:   http.DefaultClient,
-	}
+	s := &Sink{renderer: renderer}
 	for _, opt := range opts {
 		opt(s)
+	}
+	if s.client == nil {
+		panic("slack sink: an HTTP client is required (use WithHTTPClient)")
 	}
 	return s
 }

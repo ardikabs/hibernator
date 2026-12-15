@@ -71,6 +71,7 @@ nav:
       - Executors: concepts/executors.md
       - Schedule Exceptions: concepts/schedule-exceptions.md
       - Connectors: concepts/connectors.md
+      - Cost Projection: concepts/cost-projection.md
   - User Guides:
       - Overview: user-guides/index.md
       - Core Operations:

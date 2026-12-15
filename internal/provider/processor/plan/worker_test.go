@@ -16,11 +16,18 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/clock"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/ardikabs/hibernator/internal/message"
 	"github.com/ardikabs/hibernator/internal/provider/processor/plan/state"
+	"github.com/ardikabs/hibernator/internal/restore"
+	"github.com/ardikabs/hibernator/internal/wellknown"
 	"github.com/ardikabs/hibernator/pkg/keyedworker"
 )
 
@@ -100,6 +107,63 @@ func TestWorker_MergeIncoming_NilCachedPlan_AcceptsIncoming(t *testing.T) {
 	w.mergeIncoming(incoming)
 
 	assert.Same(t, incoming, w.cachedCtx)
+}
+
+// A failed revert wakeup consumes the revert annotation and leaves the plan in
+// Error with an empty OperationTrigger. A stale informer snapshot delivered
+// afterwards still carries the annotation; it must not start a second revert.
+func TestWorker_StaleRevertAnnotationAfterFailedRevertDoesNotRestartRevert(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, hibernatorv1alpha1.AddToScheme(scheme))
+	require.NoError(t, batchv1.AddToScheme(scheme))
+	require.NoError(t, corev1.AddToScheme(scheme))
+
+	newPlan := func(annotated bool) *hibernatorv1alpha1.HibernatePlan {
+		p := &hibernatorv1alpha1.HibernatePlan{
+			ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: "default"},
+			Spec: hibernatorv1alpha1.HibernatePlanSpec{
+				Targets: []hibernatorv1alpha1.Target{{Name: "db", Type: "rds"}},
+			},
+		}
+		p.Status.Phase = hibernatorv1alpha1.PhaseError
+		p.Status.CurrentCycleID = "cycle-001"
+		if annotated {
+			p.Annotations = map[string]string{wellknown.AnnotationRevert: "true"}
+		}
+		return p
+	}
+
+	// The API server no longer has the annotation.
+	c := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(newPlan(false)).
+		WithStatusSubresource(&hibernatorv1alpha1.HibernatePlan{}).
+		Build()
+
+	w := newTestWorker(clocktesting.NewFakeClock(time.Now()))
+	w.Client = c
+	w.APIReader = c
+	w.Scheme = scheme
+	w.RestoreManager = restore.NewManager(c, logr.Discard())
+	w.Resources = new(message.ControllerResources)
+
+	require.NoError(t, w.RestoreManager.Save(context.Background(), "default", "p", "db", &restore.Data{
+		Target:   "db",
+		Executor: "rds",
+		IsLive:   true,
+	}))
+
+	// Worker state after the failed revert wakeup: Error, no trigger, no annotation.
+	w.cachedCtx = &message.PlanContext{Plan: newPlan(false)}
+
+	// Stale snapshot still carrying the consumed annotation.
+	w.mergeIncoming(&message.PlanContext{Plan: newPlan(true)})
+	w.handle(context.Background(), w.cachedCtx, false)
+
+	assert.Equal(t, hibernatorv1alpha1.PhaseError, w.cachedCtx.Plan.Status.Phase)
+	assert.Empty(t, w.cachedCtx.Plan.Status.OperationTrigger)
+	assert.Zero(t, w.Statuses.PlanStatuses.(*captureUpdater[*hibernatorv1alpha1.HibernatePlan]).Len(),
+		"no WakingUp transition may be queued")
 }
 
 func TestWorker_TrackConsecutiveJobMiss_IncrementsThenThresholds(t *testing.T) {

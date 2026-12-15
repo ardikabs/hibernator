@@ -18,20 +18,33 @@ import (
 	"github.com/go-logr/logr"
 
 	streamingv1alpha1 "github.com/ardikabs/hibernator/api/streaming/v1alpha1"
+	"github.com/ardikabs/hibernator/pkg/httpclient"
 )
 
+func testHTTPClient(timeout ...time.Duration) *http.Client {
+	cfg := httpclient.Config{NoRetry: true}
+	if len(timeout) > 0 {
+		cfg.Timeout = timeout[0]
+	}
+	return httpclient.NewFactory(logr.Discard(), httpclient.Config{}).New(cfg)
+}
+
 func TestNewWebhookClient(t *testing.T) {
+	hc := testHTTPClient(60 * time.Second)
 	opts := WebhookClientOptions{
 		BaseURL:     "http://localhost:8080",
 		ExecutionID: "exec-123",
 		TokenPath:   "/custom/token",
-		Timeout:     60 * time.Second,
+		HTTPClient:  hc,
 		Log:         logr.Discard(),
 	}
 
 	client := NewWebhookClient(opts)
 	if client == nil {
 		t.Fatal("expected non-nil client")
+	}
+	if client.httpClient != hc {
+		t.Error("expected injected httpClient to be used")
 	}
 	if client.baseURL != opts.BaseURL {
 		t.Errorf("baseURL = %s, want %s", client.baseURL, opts.BaseURL)
@@ -44,10 +57,26 @@ func TestNewWebhookClient(t *testing.T) {
 	}
 }
 
+func TestNewWebhookClient_PanicsWithoutHTTPClient(t *testing.T) {
+	defer func() {
+		if r := recover(); r == nil {
+			t.Fatal("expected panic when HTTPClient is nil")
+		}
+	}()
+
+	NewWebhookClient(WebhookClientOptions{
+		BaseURL:     "http://localhost:8080",
+		ExecutionID: "exec-123",
+		Log:         logr.Discard(),
+	})
+}
+
 func TestNewWebhookClient_Defaults(t *testing.T) {
+	hc := testHTTPClient()
 	opts := WebhookClientOptions{
 		BaseURL:     "http://localhost:8080",
 		ExecutionID: "exec-123",
+		HTTPClient:  hc,
 		Log:         logr.Discard(),
 	}
 
@@ -55,8 +84,8 @@ func TestNewWebhookClient_Defaults(t *testing.T) {
 	if client.tokenPath != DefaultTokenPath {
 		t.Errorf("tokenPath = %s, want %s", client.tokenPath, DefaultTokenPath)
 	}
-	if client.httpClient.Timeout != 30*time.Second {
-		t.Errorf("timeout = %v, want 30s", client.httpClient.Timeout)
+	if client.httpClient != hc {
+		t.Error("expected injected httpClient to be used")
 	}
 }
 
@@ -73,6 +102,7 @@ func TestWebhookClient_Connect_Success(t *testing.T) {
 	opts := WebhookClientOptions{
 		BaseURL:     server.URL,
 		ExecutionID: "exec-123",
+		HTTPClient:  testHTTPClient(),
 		Log:         logr.Discard(),
 	}
 	client := NewWebhookClient(opts)
@@ -92,6 +122,7 @@ func TestWebhookClient_Connect_Failure(t *testing.T) {
 	opts := WebhookClientOptions{
 		BaseURL:     server.URL,
 		ExecutionID: "exec-123",
+		HTTPClient:  testHTTPClient(),
 		Log:         logr.Discard(),
 	}
 	client := NewWebhookClient(opts)
@@ -120,6 +151,7 @@ func TestWebhookClient_Log_WithServer(t *testing.T) {
 		BaseURL:     server.URL,
 		ExecutionID: "exec-123",
 		TokenPath:   tokenPath,
+		HTTPClient:  testHTTPClient(),
 		Log:         logr.Discard(),
 	}
 	client := NewWebhookClient(opts)
@@ -135,6 +167,7 @@ func TestWebhookClient_HeartbeatLifecycle(t *testing.T) {
 	opts := WebhookClientOptions{
 		BaseURL:     "http://localhost:8080",
 		ExecutionID: "exec-123",
+		HTTPClient:  testHTTPClient(),
 		Log:         logr.Discard(),
 	}
 	client := NewWebhookClient(opts)
@@ -159,6 +192,7 @@ func TestWebhookClient_Close(t *testing.T) {
 	opts := WebhookClientOptions{
 		BaseURL:     "http://localhost:8080",
 		ExecutionID: "exec-123",
+		HTTPClient:  testHTTPClient(),
 		Log:         logr.Discard(),
 	}
 	client := NewWebhookClient(opts)
@@ -183,6 +217,7 @@ func TestWebhookClient_ReadToken(t *testing.T) {
 		BaseURL:     "http://localhost:8080",
 		ExecutionID: "exec-123",
 		TokenPath:   tokenPath,
+		HTTPClient:  testHTTPClient(),
 		Log:         logr.Discard(),
 	}
 	client := NewWebhookClient(opts)
@@ -201,6 +236,7 @@ func TestWebhookClient_ReadToken_NotFound(t *testing.T) {
 		BaseURL:     "http://localhost:8080",
 		ExecutionID: "exec-123",
 		TokenPath:   "/nonexistent/path",
+		HTTPClient:  testHTTPClient(),
 		Log:         logr.Discard(),
 	}
 	client := NewWebhookClient(opts)
@@ -233,6 +269,7 @@ func TestWebhookClient_ReportProgress_WithServer(t *testing.T) {
 		BaseURL:     server.URL,
 		ExecutionID: "exec-123",
 		TokenPath:   tokenPath,
+		HTTPClient:  testHTTPClient(),
 		Log:         logr.Discard(),
 	}
 	client := NewWebhookClient(opts)
@@ -262,6 +299,7 @@ func TestWebhookClient_ReportProgress_NotAcknowledged(t *testing.T) {
 		BaseURL:     server.URL,
 		ExecutionID: "exec-123",
 		TokenPath:   tokenPath,
+		HTTPClient:  testHTTPClient(),
 		Log:         logr.Discard(),
 	}
 	client := NewWebhookClient(opts)
@@ -297,6 +335,7 @@ func TestWebhookClient_ReportCompletion_WithServer(t *testing.T) {
 		BaseURL:     server.URL,
 		ExecutionID: "exec-123",
 		TokenPath:   tokenPath,
+		HTTPClient:  testHTTPClient(),
 		Log:         logr.Discard(),
 	}
 	client := NewWebhookClient(opts)
@@ -321,6 +360,7 @@ func TestWebhookClient_DoRequest_Unauthorized(t *testing.T) {
 		BaseURL:     server.URL,
 		ExecutionID: "exec-123",
 		TokenPath:   tokenPath,
+		HTTPClient:  testHTTPClient(),
 		Log:         logr.Discard(),
 	}
 	client := NewWebhookClient(opts)
@@ -348,6 +388,7 @@ func TestWebhookClient_DoRequest_Forbidden(t *testing.T) {
 		BaseURL:     server.URL,
 		ExecutionID: "exec-123",
 		TokenPath:   tokenPath,
+		HTTPClient:  testHTTPClient(),
 		Log:         logr.Discard(),
 	}
 	client := NewWebhookClient(opts)
@@ -375,6 +416,7 @@ func TestWebhookClient_DoRequest_ServerError(t *testing.T) {
 		BaseURL:     server.URL,
 		ExecutionID: "exec-123",
 		TokenPath:   tokenPath,
+		HTTPClient:  testHTTPClient(),
 		Log:         logr.Discard(),
 	}
 	client := NewWebhookClient(opts)
@@ -386,11 +428,12 @@ func TestWebhookClient_DoRequest_ServerError(t *testing.T) {
 }
 
 func TestWebhookClientOptions_Struct(t *testing.T) {
+	hc := testHTTPClient(45 * time.Second)
 	opts := WebhookClientOptions{
 		BaseURL:     "http://example.com",
 		ExecutionID: "exec-test",
 		TokenPath:   "/path/to/token",
-		Timeout:     45 * time.Second,
+		HTTPClient:  hc,
 		Log:         logr.Discard(),
 	}
 
@@ -403,7 +446,7 @@ func TestWebhookClientOptions_Struct(t *testing.T) {
 	if opts.TokenPath != "/path/to/token" {
 		t.Error("TokenPath mismatch")
 	}
-	if opts.Timeout != 45*time.Second {
-		t.Error("Timeout mismatch")
+	if opts.HTTPClient != hc {
+		t.Error("HTTPClient mismatch")
 	}
 }

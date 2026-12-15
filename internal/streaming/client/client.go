@@ -10,6 +10,7 @@ package client
 
 import (
 	"context"
+	"net/http"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -80,8 +81,10 @@ type ClientConfig struct {
 	// UseTLS enables TLS for gRPC connections.
 	UseTLS bool
 
-	// Timeout is the HTTP client timeout for webhook requests.
-	Timeout time.Duration
+	// HTTPClient is the HTTP client for webhook requests, built from the central
+	// pkg/httpclient factory. Required for ClientTypeWebhook (and the default
+	// fallback) and whenever WebhookURL is set on ClientTypeAuto.
+	HTTPClient *http.Client
 
 	// Log is the logger to use.
 	Log logr.Logger
@@ -112,7 +115,7 @@ func NewClient(cfg ClientConfig) (StreamingClient, error) {
 			BaseURL:     cfg.WebhookURL,
 			ExecutionID: cfg.ExecutionID,
 			TokenPath:   cfg.TokenPath,
-			Timeout:     cfg.Timeout,
+			HTTPClient:  cfg.HTTPClient,
 			Log:         cfg.Log,
 		}), nil
 
@@ -125,7 +128,7 @@ func NewClient(cfg ClientConfig) (StreamingClient, error) {
 			BaseURL:     cfg.WebhookURL,
 			ExecutionID: cfg.ExecutionID,
 			TokenPath:   cfg.TokenPath,
-			Timeout:     cfg.Timeout,
+			HTTPClient:  cfg.HTTPClient,
 			Log:         cfg.Log,
 		}), nil
 	}
@@ -142,7 +145,20 @@ type AutoClient struct {
 }
 
 // NewAutoClient creates a client that auto-selects the best transport.
+// When cfg.WebhookURL is set, cfg.HTTPClient must be provided from the central
+// httpclient factory (otherwise NewWebhookClient panics immediately).
 func NewAutoClient(cfg ClientConfig) *AutoClient {
+	var webhookClient *WebhookClient
+	if cfg.WebhookURL != "" || cfg.HTTPClient != nil {
+		webhookClient = NewWebhookClient(WebhookClientOptions{
+			BaseURL:     cfg.WebhookURL,
+			ExecutionID: cfg.ExecutionID,
+			TokenPath:   cfg.TokenPath,
+			HTTPClient:  cfg.HTTPClient,
+			Log:         cfg.Log,
+		})
+	}
+
 	return &AutoClient{
 		grpcClient: NewGRPCClient(GRPCClientOptions{
 			Address:     cfg.GRPCAddress,
@@ -157,15 +173,9 @@ func NewAutoClient(cfg ClientConfig) *AutoClient {
 			TokenPath:   cfg.TokenPath,
 			Log:         cfg.Log,
 		}),
-		webhookClient: NewWebhookClient(WebhookClientOptions{
-			BaseURL:     cfg.WebhookURL,
-			ExecutionID: cfg.ExecutionID,
-			TokenPath:   cfg.TokenPath,
-			Timeout:     cfg.Timeout,
-			Log:         cfg.Log,
-		}),
-		cfg: cfg,
-		log: cfg.Log.WithName("auto-client"),
+		webhookClient: webhookClient,
+		cfg:           cfg,
+		log:           cfg.Log.WithName("auto-client"),
 	}
 }
 

@@ -168,7 +168,15 @@ apiServer:
 | apiServer.auth.trustedServiceAccount | object | This chart's Web UI ServiceAccount | The only ServiceAccount allowed to name end users in request headers. Any other ServiceAccount authenticates as itself, as `sa:<namespace>/<name>`. |
 | apiServer.auth.trustedServiceAccount.name | string | `""` | Name of the trusted ServiceAccount. Defaults to the Web UI ServiceAccount; set it to use an externally deployed UI. |
 | apiServer.auth.trustedServiceAccount.namespace | string | `""` | Namespace of the trusted ServiceAccount. Defaults to the release namespace. |
-| apiServer.costDefaultRegion | string | `"us-east-1"` | Default AWS region used for best-effort cost projections when a target's connector does not specify one. |
+| apiServer.costDefaultRegion | string | `"us-east-1"` | Default AWS region used for best-effort cost projections when a target's connector does not specify one, or when the connector's region is absent from the cost model. |
+| apiServer.costModel | object | `{"dir":"/var/lib/hibernator/cost-model","emptyDirSizeLimit":"32Mi","enabled":true,"image":{"pullPolicy":"Always","repository":"ghcr.io/ardikabs/hibernator-cost-model","tag":"v1"},"mountMode":"initContainer"}` | Pre-built curated cost model data (manifest.json + per-region aws/<region>.json) read from local disk at startup. The controller never downloads pricing data from AWS at runtime. |
+| apiServer.costModel.dir | string | `"/var/lib/hibernator/cost-model"` | Directory where the cost model is mounted inside the controller container. |
+| apiServer.costModel.emptyDirSizeLimit | string | `"32Mi"` | Size limit of the emptyDir volume used when apiServer.costModel.mountMode is "initContainer". |
+| apiServer.costModel.image | object | `{"pullPolicy":"Always","repository":"ghcr.io/ardikabs/hibernator-cost-model","tag":"v1"}` | OCI image holding the pre-built cost model under /rates. |
+| apiServer.costModel.image.pullPolicy | string | `"Always"` | Image pull policy for hibernator-cost-model. |
+| apiServer.costModel.image.repository | string | `"ghcr.io/ardikabs/hibernator-cost-model"` | Container/OCI image repository for hibernator-cost-model. |
+| apiServer.costModel.image.tag | string | `"v1"` | Container/OCI image tag for hibernator-cost-model. Uses the floating "v1" tag by default; pin a dated snapshot such as "v1-20261215" for deterministic GitOps deployments. |
+| apiServer.costModel.mountMode | string | `"initContainer"` | How the cost model OCI image is mounted into the controller pod: - "initContainer": (K8s < 1.35) copies /rates from the cost-model image into an emptyDir volume. - "imageVolume": (K8s 1.35+ / containerd 2.2+ KEP-4639) mounts the OCI image directly as a read-only image volume. - "none": skip mounting a volume (provide the directory via another mechanism). |
 | apiServer.enabled | bool | `false` | Serve hibernator-api from the controller pods and create its Service and Casbin policy ConfigMap. It needs the UI ServiceAccount to trust (see apiServer.auth.trustedServiceAccount); rendering fails when that cannot be determined. |
 | apiServer.port | int | `8090` | Controller container port that hibernator-api binds to (named http-api). |
 | apiServer.rbacPolicy | object | See values.yaml | Casbin RBAC policy ConfigMap configuration (hot-reloaded by hibernator-api). |

@@ -335,3 +335,7 @@ spec:
 
 !!! tip "Deterministic testing"
     Set `randomDelaySeconds: 0` for consistent, repeatable test runs without timing variance.
+
+## Cost Projection
+
+A regular NoOp run changes no real resources, so there is nothing to price and its target shows no estimate. It contributes [cost projection](../concepts/cost-projection.md) data only when its restore entries carry synthetic cost units, which are meant for demos and local testing.

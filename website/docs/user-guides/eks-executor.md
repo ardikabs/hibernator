@@ -219,6 +219,23 @@ spec:
 2. AWS provisions new nodes matching the node group configuration
 3. The Kubernetes scheduler places pods onto the new nodes
 
+## Cost Projection
+
+Hibernator uses the state saved at shutdown to estimate the compute cost this target avoids while it is hibernated, as described in [Cost Projection](../concepts/cost-projection.md).
+
+**What the executor records for pricing**, for each node group that was scaled down:
+
+- Its desired size, instance types, capacity type (on-demand or Spot) and operating system. The operating system is Windows when the node group uses a Windows AMI type, Linux otherwise.
+- For a node group with several instance types, or one that takes its instance type from a launch template, the number of nodes per instance type, read from the `node.kubernetes.io/instance-type` label of the group's nodes at shutdown.
+
+Each instance type is priced at its on-demand rate, or at the Spot Advisor discount for a Spot node group, in the connector's region. A node group that was already at zero contributes nothing.
+
+**What it cannot see:**
+
+- If the nodes cannot be listed for a node group with several instance types, only the first listed instance type is priced, for the desired size. A launch-template node group with no instance types listed is not priced then.
+- The EKS control plane fee, which keeps running while node groups are at zero, Fargate, self-managed nodes, and nodes that Karpenter manages (use the [Karpenter executor](karpenter-executor.md) for those).
+- Reserved Instances, Savings Plans and other discounts.
+
 ## Troubleshooting
 
 ### Nodes not scaling down

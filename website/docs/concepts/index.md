@@ -38,3 +38,4 @@ Each target is executed in an isolated Kubernetes Job (a "runner") with its own 
 - **[HibernatePlan](hibernateplan.md)** — Deep dive into the primary CRD
 - **[Schedule Exceptions](schedule-exceptions.md)** — Temporary schedule overrides
 - **[Connectors](connectors.md)** — CloudProvider and K8SCluster setup
+- **[Cost Projection](cost-projection.md)** — How the Web UI estimates the savings of a plan and where the AWS prices come from

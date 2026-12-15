@@ -8,6 +8,7 @@ package telemetry
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"time"
 
 	streamclient "github.com/ardikabs/hibernator/internal/streaming/client"
@@ -24,6 +25,10 @@ type Config struct {
 	ExecutionID          string
 	TokenPath            string
 	UseTLS               bool
+	// HTTPClient is the HTTP client used for HTTP callback telemetry, built
+	// from the central pkg/httpclient factory. Required when
+	// HTTPCallbackEndpoint is configured.
+	HTTPClient *http.Client
 }
 
 // Manager wraps the streaming client to report telemetry data (progress/completion).
@@ -51,7 +56,7 @@ func NewManager(ctx context.Context, log logr.Logger, cfg Config) (*Manager, err
 		ExecutionID:  cfg.ExecutionID,
 		TokenPath:    cfg.TokenPath,
 		UseTLS:       cfg.UseTLS,
-		Timeout:      30 * time.Second,
+		HTTPClient:   cfg.HTTPClient,
 		Log:          log,
 	}
 

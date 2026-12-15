@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   aggregateCostUnits,
   describeFreshness,
+  describePricingNotices,
   describePriceSource,
   formatConnectorRef,
   describeTargetCostStatus,
@@ -78,10 +79,91 @@ describe("cost view helpers", () => {
     expect(aggregateCostUnits([])).toEqual([]);
   });
 
+  it("does not merge units that differ in spot discount or spot availability", () => {
+    const unit = (resourceKey: string, extra: { spotDiscountPct?: number; spotUnavailable?: boolean }) => ({
+      resourceKey,
+      service: "ec2",
+      sku: "m6i.large",
+      quantity: 1,
+      unitHourlyUSD: 0.04,
+      totalHourlyUSD: 0.04,
+      priceSource: "exact-region" as const,
+      matched: true,
+      attributes: { os: "linux", capacityType: "spot" },
+      ...extra,
+    });
+    const result = aggregateCostUnits([
+      unit("a", { spotDiscountPct: 59 }),
+      unit("b", { spotDiscountPct: 59 }),
+      unit("c", { spotDiscountPct: 40 }),
+      unit("d", { spotUnavailable: true }),
+      unit("e", {}),
+    ]);
+    expect(result.map((r) => [r.count, r.spotDiscountPct, r.spotUnavailable])).toEqual([
+      [2, 59, false],
+      [1, 40, false],
+      [1, undefined, true],
+      [1, undefined, false],
+    ]);
+  });
+
   it("formats connector references", () => {
     expect(formatConnectorRef({ kind: "CloudProvider", name: "aws-prod", namespace: "team-a" })).toBe(
       "team-a/aws-prod",
     );
     expect(formatConnectorRef({ kind: "K8SCluster", name: "eks" })).toBe("eks");
+  });
+
+  describe("describePricingNotices", () => {
+    it("says nothing when pricing data is ready", () => {
+      expect(describePricingNotices({ status: "ready" }, 2)).toEqual([]);
+    });
+
+    it("names the loading regions and the fallback region", () => {
+      expect(
+        describePricingNotices(
+          { status: "loading", loadingRegions: ["eu-west-1", "ap-southeast-1"], fallbackRegion: "us-east-1" },
+          1,
+        ),
+      ).toEqual(["Pricing data for eu-west-1, ap-southeast-1 is still loading \u2014 showing us-east-1 prices."]);
+    });
+
+    it("lists unavailable regions before loading ones when both are present", () => {
+      expect(
+        describePricingNotices(
+          {
+            status: "unavailable",
+            loadingRegions: ["eu-west-1"],
+            unavailableRegions: ["ap-southeast-1"],
+            fallbackRegion: "us-east-1",
+          },
+          1,
+        ),
+      ).toEqual([
+        "Pricing data for ap-southeast-1 is unavailable \u2014 showing us-east-1 prices.",
+        "Pricing data for eu-west-1 is still loading \u2014 showing us-east-1 prices.",
+      ]);
+    });
+
+    it("drops the fallback clause when no region stands in", () => {
+      expect(
+        describePricingNotices({ status: "loading", loadingRegions: ["eu-west-1"] }, 1),
+      ).toEqual(["Pricing data for eu-west-1 is still loading."]);
+      expect(
+        describePricingNotices({ status: "unavailable", unavailableRegions: ["eu-west-1"] }, 1),
+      ).toEqual(["Pricing data for eu-west-1 is unavailable."]);
+    });
+
+    it("gives one no-estimate notice when nothing is priced yet", () => {
+      expect(
+        describePricingNotices({ status: "loading", loadingRegions: ["eu-west-1"] }, 0),
+      ).toEqual(["Pricing data is loading. No estimate yet."]);
+      expect(
+        describePricingNotices(
+          { status: "unavailable", unavailableRegions: ["eu-west-1"], loadingRegions: ["us-east-1"] },
+          0,
+        ),
+      ).toEqual(["Pricing data is unavailable. No estimate yet."]);
+    });
   });
 });
