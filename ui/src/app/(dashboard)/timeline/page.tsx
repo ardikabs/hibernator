@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import { AppLink } from "@/components/app-link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { FilterBar, FilterField } from "@/components/filter-bar";
 import { useFleetEvents } from "@/components/fleet-events-context";
@@ -115,9 +115,9 @@ export default function TimelinePage() {
           >
             {refreshing ? "Refreshing..." : "Refresh"}
           </button>
-          <Link href="/exceptions/new" className="btn">
+          <AppLink href="/exceptions/new" className="btn">
             New Exception
-          </Link>
+          </AppLink>
         </div>
       </div>
 
@@ -202,9 +202,9 @@ export default function TimelinePage() {
                 Clear filters
               </button>
             ) : (
-              <Link href="/plans/new" className="btn btn--primary">
+              <AppLink href="/plans/new" className="btn btn--primary">
                 Create HibernatePlan
-              </Link>
+              </AppLink>
             )}
           </div>
         </div>

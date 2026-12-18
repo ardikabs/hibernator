@@ -6,6 +6,7 @@ import {
   OAUTH_STATE_COOKIE_NAME,
   sanitizeReturnTo,
 } from "@/lib/auth/cookies";
+import { resolveBasePath } from "@/lib/base-path";
 import { loadSessionConfig } from "@/lib/auth/session";
 import { SessionStoreUnavailableError } from "@/lib/auth/session-store";
 import {
@@ -14,7 +15,7 @@ import {
   loadOAuthConfigFromEnv,
 } from "@/lib/auth/providers";
 import { buildCallbackUrl, resolvePublicOrigin } from "@/lib/auth/origin";
-import { createSession, setSessionCookies } from "../../session-flow";
+import { authProxyDisabledResponse, createSession, isAuthProxyMode, setSessionCookies } from "../../session-flow";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -38,6 +39,9 @@ export async function GET(
   request: NextRequest,
   context: { params: Promise<{ provider: string }> },
 ): Promise<Response> {
+  if (isAuthProxyMode()) {
+    return authProxyDisabledResponse();
+  }
   const { provider } = await context.params;
   if (!isSupportedProvider(provider)) {
     return NextResponse.json(
@@ -99,7 +103,7 @@ export async function GET(
     const secure = isSecureCookie();
 
     response.cookies.set(OAUTH_STATE_COOKIE_NAME, "", buildClearedCookieOptions(secure));
-    setSessionCookies(response, issued, sessionConfig, secure);
+    setSessionCookies(response, issued, sessionConfig, secure, resolveBasePath(request.headers));
     return response;
   } catch (err) {
     if (err instanceof SessionStoreUnavailableError) {

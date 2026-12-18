@@ -1,8 +1,11 @@
 "use client";
 
 import { Fragment, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import Link from "next/link";
-import { useParams, usePathname, useRouter, useSearchParams } from "next/navigation";
+import { AppLink } from "@/components/app-link";
+import { useParams, usePathname, useSearchParams } from "next/navigation";
+import { useBasePath } from "@/components/base-path-context";
+import { stripBasePath } from "@/lib/base-path";
+import { useAppRouter } from "@/components/use-app-router";
 import { createBrowserApiClient } from "@/lib/api/client";
 import { downloadRestoreBackup, postRestoreChange, type RestoreChangeBody } from "@/lib/api/restore-changes";
 import {
@@ -79,8 +82,9 @@ export default function RestoreExplorerPage() {
 
 function RestoreExplorer() {
   const params = useParams<{ namespace: string; name: string }>();
-  const router = useRouter();
+  const router = useAppRouter();
   const pathname = usePathname();
+  const basePath = useBasePath();
   const searchParams = useSearchParams();
   const namespace = decodeParam(params?.namespace);
   const name = decodeParam(params?.name);
@@ -184,18 +188,18 @@ function RestoreExplorer() {
 
   const selection = useMemo(() => readExplorerSelection(new URLSearchParams(searchParams?.toString() ?? "")), [searchParams]);
   const select = useCallback(
-    (next: ExplorerSelection) => router.replace(explorerSelectionHref(pathname, next), { scroll: false }),
-    [router, pathname],
+    (next: ExplorerSelection) => router.replace(explorerSelectionHref(stripBasePath(pathname, basePath), next), { scroll: false }),
+    [router, pathname, basePath],
   );
 
   const planHref = `/plans/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}`;
   const breadcrumb = (
     <nav className="breadcrumb" aria-label="Breadcrumb">
-      <Link href="/">Status Board</Link>
+      <AppLink href="/">Status Board</AppLink>
       <span>/</span>
       <span>{namespace}</span>
       <span>/</span>
-      <Link href={planHref}>{name}</Link>
+      <AppLink href={planHref}>{name}</AppLink>
       <span>/</span>
       <span>Restore Data</span>
     </nav>
@@ -233,9 +237,9 @@ function RestoreExplorer() {
                 Retry
               </button>
             ) : null}
-            <Link href={planHref} className="btn">
+            <AppLink href={planHref} className="btn">
               Back to plan
-            </Link>
+            </AppLink>
           </div>
         </div>
       </div>

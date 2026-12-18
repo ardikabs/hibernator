@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
-import Link from "next/link";
+import { AppLink } from "@/components/app-link";
 import { createBrowserApiClient } from "@/lib/api/client";
 import {
   parseApiError,
@@ -480,7 +480,7 @@ export function ConnectorForm({ mode, initialConnector, defaultNamespace, onSucc
             {submitting ? "Saving..." : isEdit ? "Save connector" : "Create connector"}
           </button>
         ) : null}
-        <Link
+        <AppLink
           href={
             isEdit && initialConnector
               ? connectorHref(initialConnector.kind, initialConnector.metadata.namespace, initialConnector.metadata.name)
@@ -489,7 +489,7 @@ export function ConnectorForm({ mode, initialConnector, defaultNamespace, onSucc
           className="btn"
         >
           Cancel
-        </Link>
+        </AppLink>
       </div>
     </form>
   );

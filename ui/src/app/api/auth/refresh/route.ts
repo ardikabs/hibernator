@@ -1,9 +1,12 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { isSecureCookie, sanitizeReturnTo } from "@/lib/auth/cookies";
 import { resolvePublicOrigin } from "@/lib/auth/origin";
+import { resolveBasePath } from "@/lib/base-path";
 import { loadSessionConfig, type SessionConfig } from "@/lib/auth/session";
 import {
+  authProxyDisabledResponse,
   clearRefreshCookies,
+  isAuthProxyMode,
   refreshDisabledResponse,
   refreshSession,
   sessionStoreUnavailableResponse,
@@ -59,12 +62,16 @@ function isForgedRequest(request: NextRequest): boolean {
 
 // The fetch path: the access cookie is about to expire or already has, and the client asks for a new one.
 export async function POST(request: NextRequest): Promise<Response> {
+  if (isAuthProxyMode()) {
+    return authProxyDisabledResponse();
+  }
   const loaded = loadConfigOrFail();
   if ("response" in loaded) {
     return loaded.response;
   }
   const { config } = loaded;
   const secure = isSecureCookie();
+  const basePath = resolveBasePath(request.headers);
 
   if (!config.valkeyAddr) {
     return refreshDisabledResponse();
@@ -81,12 +88,12 @@ export async function POST(request: NextRequest): Promise<Response> {
       return sessionStoreUnavailableResponse();
     case "invalid": {
       const response = NextResponse.json({ code: "unauthorized", message: "Session expired" }, { status: 401 });
-      clearRefreshCookies(response, secure);
+      clearRefreshCookies(response, secure, basePath);
       return response;
     }
     case "ok": {
       const response = NextResponse.json({ expiresAt: outcome.expiresAt.toISOString() }, { status: 200 });
-      setSessionCookies(response, outcome.issued, config, secure);
+      setSessionCookies(response, outcome.issued, config, secure, basePath);
       return response;
     }
   }
@@ -98,6 +105,9 @@ export async function POST(request: NextRequest): Promise<Response> {
 // requests (e.g. <img src="/api/auth/refresh">) are rejected with 403 and no Set-Cookie headers so
 // another site cannot silently clear the visitor's cookies.
 export async function GET(request: NextRequest): Promise<Response> {
+  if (isAuthProxyMode()) {
+    return authProxyDisabledResponse();
+  }
   const loaded = loadConfigOrFail();
   if ("response" in loaded) {
     return loaded.response;
@@ -131,10 +141,11 @@ export async function GET(request: NextRequest): Promise<Response> {
   );
   const response = NextResponse.redirect(target, 302);
   const secure = isSecureCookie();
+  const basePath = resolveBasePath(request.headers);
   if (outcome.kind === "ok") {
-    setSessionCookies(response, outcome.issued, config, secure);
+    setSessionCookies(response, outcome.issued, config, secure, basePath);
   } else {
-    clearRefreshCookies(response, secure);
+    clearRefreshCookies(response, secure, basePath);
   }
   return response;
 }

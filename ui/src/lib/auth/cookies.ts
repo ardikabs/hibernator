@@ -1,10 +1,15 @@
 import type { OAuthProvider } from "@/lib/auth/providers";
+import { withBasePath } from "@/lib/base-path";
 
 export const TOKEN_COOKIE_NAME = "hibernator_token";
 export const REFRESH_COOKIE_NAME = "hibernator_refresh";
 export const SESSION_HINT_COOKIE_NAME = "hibernator_session_hint";
-// The refresh cookie is sent to this route only.
-export const REFRESH_COOKIE_PATH = "/api/auth/refresh";
+// The refresh cookie is scoped to the auth routes, so the browser sends it to refresh and to logout
+// (logout needs its sid when the access cookie is gone). Under a gateway sub-path the browser sees
+// the prefixed URL, so the path is prefixed too: use refreshCookiePath(base).
+export const AUTH_COOKIE_PATH = "/api/auth";
+// Earlier builds scoped the refresh cookie to the refresh route alone. Browsers may still hold it.
+export const LEGACY_REFRESH_COOKIE_PATH = "/api/auth/refresh";
 export const OAUTH_STATE_COOKIE_NAME = "hibernator_oauth_state";
 export const OAUTH_STATE_TTL_SECONDS = 300;
 
@@ -46,11 +51,28 @@ export function buildOAuthStateCookieOptions(secure = isSecureCookie()): CookieO
   };
 }
 
-export function buildRefreshCookieOptions(idleSeconds: number, secure = isSecureCookie()): CookieOptions {
+// base is the already-resolved base path ("" or "/x"), see resolveBasePath.
+export function refreshCookiePath(base: string = ""): string {
+  return withBasePath(AUTH_COOKIE_PATH, base);
+}
+
+// Paths an older build may have set the refresh cookie on, for the base path in effect: the bare
+// default and, under a prefix, the prefixed variant. Never includes the current path.
+export function legacyRefreshCookiePaths(base: string = ""): string[] {
+  const current = refreshCookiePath(base);
+  const paths = [LEGACY_REFRESH_COOKIE_PATH, withBasePath(LEGACY_REFRESH_COOKIE_PATH, base)];
+  return paths.filter((path, i) => path !== current && paths.indexOf(path) === i);
+}
+
+export function buildRefreshCookieOptions(
+  idleSeconds: number,
+  secure = isSecureCookie(),
+  base: string = "",
+): CookieOptions {
   return {
     httpOnly: true,
     sameSite: "lax",
-    path: REFRESH_COOKIE_PATH,
+    path: refreshCookiePath(base),
     secure,
     maxAge: idleSeconds,
   };

@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useBasePath } from "@/components/base-path-context";
+import { withBasePath } from "@/lib/base-path";
 import type { ExecutionStreamEvent } from "@/lib/api/types";
 import { createStreamRecovery } from "@/lib/auth/refresh-client";
 
@@ -60,6 +62,7 @@ export function LiveLogViewer({
   executionId,
   targetName,
 }: LiveLogViewerProps) {
+  const basePath = useBasePath();
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [levelFilter, setLevelFilter] = useState<LogLevelFilter>("all");
   const [autoScroll, setAutoScroll] = useState<boolean>(true);
@@ -88,7 +91,10 @@ export function LiveLogViewer({
       return;
     }
 
-    const url = `/api/v1/stream/logs/${encodeURIComponent(namespace)}/${encodeURIComponent(planName)}/${encodeURIComponent(executionId)}`;
+    const url = withBasePath(
+      `/api/v1/stream/logs/${encodeURIComponent(namespace)}/${encodeURIComponent(planName)}/${encodeURIComponent(executionId)}`,
+      basePath,
+    );
     setConnectionState("connecting");
 
     let source: EventSource | null = null;
@@ -227,7 +233,7 @@ export function LiveLogViewer({
       recovery.dispose();
       disconnect();
     };
-  }, [namespace, planName, executionId]);
+  }, [namespace, planName, executionId, basePath]);
 
   const filteredLogs = useMemo(() => {
     if (levelFilter === "all") {

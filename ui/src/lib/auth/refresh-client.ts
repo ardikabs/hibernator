@@ -1,4 +1,7 @@
 import { SESSION_HINT_COOKIE_NAME, sanitizeReturnTo } from "@/lib/auth/cookies";
+import { getClientAuthMode, type AuthMode } from "@/lib/auth/client-mode";
+import { probeSession, type SessionProbeOptions } from "@/lib/auth/reload-guard";
+import { getClientBasePath, withBasePath } from "@/lib/base-path";
 
 // Browser side of the session refresh (see the session design). Everything here talks to the
 // BFF over HTTP only: POST /api/auth/refresh renews the access cookie from the refresh cookie,
@@ -10,12 +13,14 @@ export type RefreshResult =
 
 export const REFRESH_PATH = "/api/auth/refresh";
 
-// The request header middleware.ts sets so a server component can learn the current path and query.
+// The request header proxy.ts sets so a server component can learn the current path and query.
 export const PATH_HEADER = "x-hibernator-path";
 
 // The page layout redirects here when the access cookie is gone but a refresh is worth trying.
-export function refreshBounceHref(path: string | null | undefined): string {
-  return `${REFRESH_PATH}?returnTo=${encodeURIComponent(sanitizeReturnTo(path))}`;
+// `base` is the gateway sub-path: both the bounce route and the page it returns to are browser URLs.
+export function refreshBounceHref(path: string | null | undefined, base: string = ""): string {
+  const returnTo = withBasePath(sanitizeReturnTo(path), base);
+  return `${withBasePath(REFRESH_PATH, base)}?returnTo=${encodeURIComponent(returnTo)}`;
 }
 
 let inflight: Promise<RefreshResult> | null = null;
@@ -49,14 +54,15 @@ function hintPresent(): boolean {
 
 // refreshPossible is false when a refresh cannot help: the server said refresh is off, or the page
 // holds no session hint. Callers use it to leave fixed mode exactly as it was.
+// In auth-proxy mode there is no refresh endpoint: the proxy owns the session.
 export function refreshPossible(): boolean {
-  return !disabled && hintPresent();
+  return getClientAuthMode() !== "auth-proxy" && !disabled && hintPresent();
 }
 
 async function requestRefresh(fetchImpl: typeof fetch): Promise<RefreshResult> {
   let response: Response;
   try {
-    response = await fetchImpl(REFRESH_PATH, {
+    response = await fetchImpl(withBasePath(REFRESH_PATH, getClientBasePath()), {
       method: "POST",
       credentials: "same-origin",
       headers: { "X-Requested-With": "hibernator" },
@@ -118,7 +124,11 @@ export function createStreamRecovery(options: {
   reconnect: () => void;
   giveUp: () => void;
   refresh?: () => Promise<RefreshResult>;
+  // auth-proxy mode: probe the session instead of refreshing (default: the client's current mode).
+  mode?: AuthMode;
+  probe?: (options?: SessionProbeOptions) => Promise<"ok" | "unauthorized" | "unavailable">;
 }): StreamRecovery {
+  const probe = options.probe ?? probeSession;
   const refresh = options.refresh ?? (() => refreshSession());
   let attempted = false;
   let disposed = false;
@@ -133,6 +143,20 @@ export function createStreamRecovery(options: {
         return;
       }
       attempted = true;
+      if ((options.mode ?? getClientAuthMode()) === "auth-proxy") {
+        // A 401 here triggers the guarded reload inside probeSession; a healthy session means the
+        // stream died for another reason, so reconnect once.
+        const outcome = await probe();
+        if (disposed) {
+          return;
+        }
+        if (outcome === "ok") {
+          options.reconnect();
+        } else {
+          options.giveUp();
+        }
+        return;
+      }
       const result = await refresh();
       if (disposed) {
         return;

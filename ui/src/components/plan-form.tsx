@@ -3,7 +3,9 @@
 import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog";
 import { describePlanDeletion } from "@/lib/views/delete-confirmation";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
-import Link from "next/link";
+import { useBasePath } from "@/components/base-path-context";
+import { withBasePath } from "@/lib/base-path";
+import { AppLink } from "@/components/app-link";
 import { createBrowserApiClient } from "@/lib/api/client";
 import {
   parseApiError,
@@ -127,6 +129,7 @@ function toStageDrafts(stages?: Stage[]): StageDraft[] {
 }
 
 export function PlanForm({ mode, initialPlan, onSuccess, onDeleted }: PlanFormProps) {
+  const basePath = useBasePath();
   const isEdit = mode === "edit";
   const ownership = initialPlan?.ownership;
   const isReadOnly = Boolean(isEdit && ownership && !ownership.editable);
@@ -508,7 +511,10 @@ export function PlanForm({ mode, initialPlan, onSuccess, onDeleted }: PlanFormPr
           onSuccess(data);
         } else if (typeof window !== "undefined") {
           window.location.assign(
-            `/plans/${encodeURIComponent(data.metadata.namespace)}/${encodeURIComponent(data.metadata.name)}`,
+            withBasePath(
+              `/plans/${encodeURIComponent(data.metadata.namespace)}/${encodeURIComponent(data.metadata.name)}`,
+              basePath,
+            ),
           );
         }
       } else {
@@ -523,7 +529,10 @@ export function PlanForm({ mode, initialPlan, onSuccess, onDeleted }: PlanFormPr
           onSuccess(data);
         } else if (typeof window !== "undefined") {
           window.location.assign(
-            `/plans/${encodeURIComponent(data.metadata.namespace)}/${encodeURIComponent(data.metadata.name)}`,
+            withBasePath(
+              `/plans/${encodeURIComponent(data.metadata.namespace)}/${encodeURIComponent(data.metadata.name)}`,
+              basePath,
+            ),
           );
         }
       }
@@ -556,7 +565,7 @@ export function PlanForm({ mode, initialPlan, onSuccess, onDeleted }: PlanFormPr
     if (onDeleted) {
       onDeleted();
     } else if (typeof window !== "undefined") {
-      window.location.assign("/");
+      window.location.assign(withBasePath("/", basePath));
     }
   }
 
@@ -577,12 +586,12 @@ export function PlanForm({ mode, initialPlan, onSuccess, onDeleted }: PlanFormPr
       {isEdit && ownership ? (
         <div className="row" style={{ justifyContent: "space-between" }}>
           <OwnershipBadge ownership={ownership} showReference />
-          <Link
+          <AppLink
             href={`/exceptions/new?namespace=${encodeURIComponent(namespace)}&plan=${encodeURIComponent(name)}`}
             className="btn btn--sm"
           >
             Create ScheduleException for this plan
-          </Link>
+          </AppLink>
         </div>
       ) : null}
 
@@ -601,12 +610,12 @@ export function PlanForm({ mode, initialPlan, onSuccess, onDeleted }: PlanFormPr
               </div>
             </div>
             <div className="actions">
-              <Link
+              <AppLink
                 href={`/exceptions/new?namespace=${encodeURIComponent(namespace)}&plan=${encodeURIComponent(name)}`}
                 className="btn btn--primary btn--sm"
               >
                 Create ScheduleException for this plan
-              </Link>
+              </AppLink>
             </div>
           </div>
         </div>
@@ -1258,11 +1267,11 @@ export function PlanForm({ mode, initialPlan, onSuccess, onDeleted }: PlanFormPr
                         <span className="field__label">No {target.connectorKind} connectors yet</span>
                         <span className="field__hint">
                           This executor needs one.{" "}
-                          <Link
+                          <AppLink
                             href={`/connectors/new?namespace=${encodeURIComponent(namespace.trim() || DEFAULT_NAMESPACE)}`}
                           >
                             New connector
-                          </Link>
+                          </AppLink>
                           , or type the name of one you are about to create.
                         </span>
                       </div>
@@ -1389,7 +1398,7 @@ export function PlanForm({ mode, initialPlan, onSuccess, onDeleted }: PlanFormPr
                 ? "Save HibernatePlan"
                 : "Create HibernatePlan"}
           </button>
-          <Link
+          <AppLink
             href={
               isEdit && initialPlan
                 ? `/plans/${encodeURIComponent(initialPlan.metadata.namespace)}/${encodeURIComponent(initialPlan.metadata.name)}`
@@ -1398,7 +1407,7 @@ export function PlanForm({ mode, initialPlan, onSuccess, onDeleted }: PlanFormPr
             className="btn"
           >
             Cancel
-          </Link>
+          </AppLink>
         </div>
 
         {isEdit ? (

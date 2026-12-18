@@ -243,5 +243,50 @@ export function describeSessionStoreContract(
       expect(await store.refresh(rt1, LONG)).toEqual({ ok: false, reason: "reused", sid });
       expect(await store.refresh(rt3, LONG)).toEqual({ ok: false, reason: "invalid" });
     });
+
+    it("reports a live session as existing, and unknown or malformed sids as not", async () => {
+      const { sid } = await store.create(IDENTITY, LONG);
+      expect(await store.exists(sid)).toBe(true);
+      expect(await store.exists("B".repeat(22))).toBe(false);
+      expect(await store.exists("")).toBe(false);
+      expect(await store.exists("*")).toBe(false);
+    });
+
+    it("reports a revoked session as gone and leaves others alone", async () => {
+      const { sid } = await store.create(IDENTITY, LONG);
+      const other = await store.create(IDENTITY, LONG);
+      await store.revoke(sid);
+      expect(await store.exists(sid)).toBe(false);
+      expect(await store.exists(other.sid)).toBe(true);
+    });
+
+    it("reports a session idle past its timeout as gone", async () => {
+      const { sid } = await store.create(IDENTITY, SHORT_IDLE);
+      await harness.advance(2.6);
+      expect(await store.exists(sid)).toBe(false);
+    });
+
+    it("reports a session past the absolute cap as gone", async () => {
+      const { sid } = await store.create(IDENTITY, SHORT_CAP);
+      await harness.advance(4.6);
+      expect(await store.exists(sid)).toBe(false);
+    });
+
+    it("does not slide the expiry when asked", async () => {
+      const { sid } = await store.create(IDENTITY, SHORT_IDLE);
+      await harness.advance(1.2);
+      expect(await store.exists(sid)).toBe(true);
+      await harness.advance(1.2);
+      expect(await store.exists(sid)).toBe(false);
+    });
+
+    it("reports a session that was reuse-revoked as gone", async () => {
+      const { sid, refreshToken: rt1 } = await store.create(IDENTITY, LONG);
+      const r1 = await store.refresh(rt1, LONG);
+      const rt2 = r1.ok ? r1.refreshToken! : "";
+      await store.refresh(rt2, LONG);
+      await store.refresh(rt1, LONG);
+      expect(await store.exists(sid)).toBe(false);
+    });
   });
 }

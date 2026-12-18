@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { isAuthProxyMode } from "../session-flow";
 import { sessionConfigProblem } from "@/lib/auth/readiness";
 import { getEnabledProviders, loadOAuthConfigFromEnv } from "@/lib/auth/providers";
 
@@ -19,6 +20,9 @@ export async function GET(): Promise<Response> {
   }
   reportedProblem = null;
 
+  if (isAuthProxyMode()) {
+    return NextResponse.json({ providers: [], mode: "auth-proxy" });
+  }
   const providers = getEnabledProviders(loadOAuthConfigFromEnv());
   return NextResponse.json({ providers });
 }

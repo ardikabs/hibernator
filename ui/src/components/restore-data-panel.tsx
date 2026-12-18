@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import { AppLink } from "@/components/app-link";
 import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { createBrowserApiClient } from "@/lib/api/client";
 import {
@@ -207,9 +207,9 @@ export function RestoreDataView({
             {subtitle}
           </p>
         </div>
-        <Link href={restoreExplorerPath(plan)} className="btn btn--sm">
+        <AppLink href={restoreExplorerPath(plan)} className="btn btn--sm">
           Open explorer
-        </Link>
+        </AppLink>
       </div>
 
       {refreshError && !error ? (
@@ -239,9 +239,9 @@ function RestoreResourceItem({
   return (
     <div style={{ padding: "0.5rem 0.65rem", background: "var(--bg-subtle)", borderRadius: "var(--radius-sm)" }}>
       <div className="row" style={{ justifyContent: "space-between", marginBottom: "0.35rem" }}>
-        <Link href={explorerHref} className="mono" style={{ overflowWrap: "anywhere" }}>
+        <AppLink href={explorerHref} className="mono" style={{ overflowWrap: "anywhere" }}>
           {resource.id}
-        </Link>
+        </AppLink>
         <div className="row" style={{ gap: "0.35rem", fontSize: "0.78rem" }}>
           {resource.excluded ? <span className="tag tag--warn">Excluded from wakeup</span> : null}
           {resource.staleCount > 0 ? (

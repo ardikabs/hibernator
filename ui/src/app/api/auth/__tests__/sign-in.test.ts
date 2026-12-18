@@ -6,7 +6,7 @@ import { loadSessionConfig, readSession } from "@/lib/auth/session";
 import { createMemorySessionStore, type SessionStore } from "@/lib/auth/session-store";
 import { GET as callbackGET } from "../callback/[provider]/route";
 import { GET as devLoginGET } from "../login/dev/route";
-import { cookieNames, fixedModeEnv, parseSetCookies, PUBLIC_ORIGIN, refreshModeEnv, unavailableStore } from "./helpers";
+import { cookieNames, expectRefreshCleared, fixedModeEnv, parseSetCookies, PUBLIC_ORIGIN, refreshModeEnv, unavailableStore } from "./helpers";
 
 const holder = vi.hoisted(() => ({ store: null as SessionStore | null }));
 
@@ -79,10 +79,17 @@ describe.each([
       expect(principal.sid).toBeTruthy();
       expect(principal.expiresAt.getTime()).toBe(claims.exp! * 1000);
 
-      const refresh = cookies["hibernator_refresh /api/auth/refresh"];
+      const refresh = cookies["hibernator_refresh /api/auth"];
       expect(refresh.httpOnly).toBe(true);
       expect(refresh.maxAge).toBe(config.idleTimeoutSeconds);
       expect(refresh.value.startsWith(`${principal.sid}.`)).toBe(true);
+
+      expect(refresh.path).toBe("/api/auth");
+      // The old route-scoped cookie is expired so the browser never holds two of the same name.
+      const legacy = cookies["hibernator_refresh /api/auth/refresh"];
+      expect(legacy.value).toBe("");
+      expect(legacy.maxAge).toBe(0);
+      expect(response.headers.getSetCookie().filter((h) => h.startsWith("hibernator_refresh="))).toHaveLength(2);
 
       const hint = cookies["hibernator_session_hint /"];
       expect(hint.value).toBe("1");
@@ -107,7 +114,7 @@ describe.each([
       expect(principal.sid).toBeUndefined();
 
       // Any stale refresh and hint cookies from an earlier session are cleared.
-      expect(cookies["hibernator_refresh /api/auth/refresh"].maxAge).toBe(0);
+      expectRefreshCleared(cookies);
       expect(cookies["hibernator_session_hint /"].maxAge).toBe(0);
     });
 

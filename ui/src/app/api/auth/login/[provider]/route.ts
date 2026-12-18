@@ -14,6 +14,8 @@ import {
   loadOAuthConfigFromEnv,
 } from "@/lib/auth/providers";
 
+import { authProxyDisabledResponse, isAuthProxyMode } from "../../session-flow";
+
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
@@ -21,6 +23,9 @@ export async function GET(
   request: NextRequest,
   context: { params: Promise<{ provider: string }> },
 ): Promise<Response> {
+  if (isAuthProxyMode()) {
+    return authProxyDisabledResponse();
+  }
   const { provider } = await context.params;
   if (!isSupportedProvider(provider)) {
     return NextResponse.json(

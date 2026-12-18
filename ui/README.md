@@ -107,10 +107,108 @@ The BFF reads these environment variables. In the Helm chart they come from `ui.
 | `GITHUB_BASE_URL`, `GITHUB_API_URL` | GitHub Enterprise Server endpoints | github.com |
 | `GITLAB_CLIENT_ID`, `GITLAB_CLIENT_SECRET` | GitLab OAuth application | none |
 | `GITLAB_BASE_URL` | Self-managed GitLab | gitlab.com |
+| `BFF_BASE_PATH` | Runtime fallback for the public sub-path (for example `/hibernator`), used only when the gateway sends no `X-Forwarded-Prefix` header. It no longer affects the build; asset URLs come from the build argument `BFF_ASSET_PREFIX` (see [Serving under a sub-path](#serving-under-a-sub-path)). Must match `/[A-Za-z0-9._~/-]+`, no `//` or `..`. | unset (served at `/`) |
 | `BFF_DEV_LOGIN` | `true` turns on [development sign-in](#development-sign-in). Refused in production. | off |
 | `BFF_DEV_LOGIN_USERS` | Users offered by development sign-in | none |
 
 A provider is offered on the sign-in page only when its client ID and secret are set.
+
+### Auth proxy mode
+
+When `AUTH_PROXY_ENABLED=true` the UI is stateless: the dashboard layout verifies the `Authorization: Bearer` token the proxy forwards, there are no cookies, session store or local sign-in, and the browser client sends `Accept: application/json` so the proxy answers an expired session with 401. A 401 then reloads the page so the proxy can send the browser through sign-in, at most twice per rolling five minutes (tracked in `sessionStorage`; without it there is no reload). Live streams (`EventSource`) cannot send `Accept`, so when one closes the UI probes `GET /api/auth/me` and reloads on 401 under the same limit. Sign out is a top-level navigation to `GET /api/auth/logout`, which redirects to `AUTH_PROXY_LOGOUT_URL`; `POST /api/auth/logout` answers `{ "redirectUrl": "<AUTH_PROXY_LOGOUT_URL>" }`. In auth-proxy mode a cross-site GET (`Sec-Fetch-Site: cross-site`) is not redirected to `AUTH_PROXY_LOGOUT_URL`; it is sent to the console root. If the JWKS endpoint cannot be reached (timeout, network error, non-200 or invalid key set) the UI does not treat the token as invalid: `/api/auth/me` answers 503 `{ "code": "unavailable" }`, the API proxy answers 503 `bff_unavailable`, and the dashboard shows an "Authentication service unavailable" panel with a Reload button. Only 401 triggers the sign-in reload, so an outage does not cause reload loops; keys already cached keep verifying tokens during the outage. The UI still calls the Hibernator API with its own ServiceAccount token from `BFF_API_TOKEN_FILE`. The `groups` claim must be a JSON array of strings (a string claim is not supported); any other type is rejected with 403. The groups reach the API as a comma-separated `X-Hibernator-Groups` header, because the API splits on commas only, so a group whose name contains a comma is dropped. So are empty or non-ASCII groups, groups over 256 characters, and groups beyond the first 200; the request still succeeds.
+
+### Auth endpoints in every mode
+
+- `GET /api/auth/me` answers 200 `{ "subject", "email", "groups" }` (all three keys always present: `email` is `""` and `groups` is `[]` when absent) with `Cache-Control: no-store` and never a `Set-Cookie`. AuthProxy mode reads the verified bearer token. Legacy mode reads the `hibernator_token` cookie with the same checks as the dashboard, including the rule that a cookie without a `sid` is refused when `BFF_ENFORCE_SERVER_SESSION=true`; when server sessions are enforced and a session store is configured it also checks that the `sid` still exists in the store (read-only, no sliding expiry), so a revoked session answers 401 even while its access token is unexpired, and an unreachable store answers 503 `session_store_unavailable`; it never refreshes or revokes anything. Errors: 401 `unauthorized` (no, invalid, expired or revoked credential), 403 `forbidden` (AuthProxy token without a usable identity), 503 `misconfigured` (invalid auth proxy or session configuration).
+- `GET /api/auth/logout` ends the session and answers 302. Legacy mode revokes the server-side session (when there is one), clears the `hibernator_token`, `hibernator_refresh` and `hibernator_session_hint` cookies and redirects to the base-path root (`/` or the `X-Forwarded-Prefix` / `BFF_BASE_PATH` prefix followed by `/`). AuthProxy mode touches no cookie and redirects to `AUTH_PROXY_LOGOUT_URL`. `POST /api/auth/logout` does the same teardown and answers 200 `{ "redirectUrl" }` instead of redirecting (this replaces the earlier legacy 204). A failed revoke while `BFF_ENFORCE_SERVER_SESSION=true` answers 503 `session_store_unavailable` after the cookies are cleared. Logout is reachable by GET by design, as oauth2-proxy's `sign_out` is; the only effect is ending the caller's own session. A legacy GET carrying `Sec-Fetch-Site: cross-site` is the exception: it tears nothing down and only redirects to the root, so a third-party page cannot sign a user out (`same-origin`, `same-site`, `none` and a missing header are honoured; POST is unaffected). The revoke falls back to the `sid` in the refresh cookie when the access cookie yields none. The refresh cookie is scoped to `/api/auth` (prefixed with the base path) rather than to `/api/auth/refresh` alone, so the browser sends it to logout as well as to refresh; the side effect is that it is also sent to the other `/api/auth/*` routes, which never read it. Builds before this one set it on `/api/auth/refresh`; every clear (logout, failed refresh, fallback sign-in) expires it on the new path and on the old one(s), and every sign-in or rotation expires the old-path copy, so a browser ends up with a single `hibernator_refresh`. If both were ever sent, the refresh route uses the last one in the `Cookie` header, which is the shorter (new) path.
+- The SPA signs out in both modes with a top-level navigation to `GET /api/auth/logout`.
+
+| Variable | Description |
+| --- | --- |
+| `AUTH_PROXY_ENABLED` | Strictly `true` or `false` (case-insensitive); any other value stops startup. Unset means `false`. When `true`, `GITHUB_*`/`GITLAB_*` settings are ignored. |
+| `AUTH_PROXY_JWKS_URL` | Required. `http(s)` URL of the JWKS that verifies the forwarded token. |
+| `AUTH_PROXY_JWT_ISSUER` | Required. Expected `iss`. |
+| `AUTH_PROXY_JWT_AUDIENCE` | Required. Expected `aud`. |
+| `AUTH_PROXY_LOGOUT_URL` | Required. `http(s)` URL the logout endpoint redirects to. |
+| `BFF_API_TOKEN_FILE` | ServiceAccount token file used for upstream API calls, as in the other modes. |
+
+Missing or invalid `AUTH_PROXY_*` settings fail fast at startup rather than on the first request.
+
+**Try it locally.** `make demo-ui-auth-proxy` runs the same demo as `make demo-ui`, but the UI runs in auth proxy mode behind a mock SSO gateway (`hack/dev-ui/auth-proxy-gateway/gateway.mjs`) on <http://localhost:3000>. The gateway serves a sign-in page for `demo-admin`, `alice`, `bob` and `carol`, signs short-lived JWTs and exposes `/_demo/rotate-key`, `/_demo/expire` and `/_demo/jwks-down?seconds=N` to exercise key rotation, session expiry and a JWKS outage. `DEMO_PREFIX=/hibernator make demo-ui-auth-proxy` serves the console under `/hibernator` with the prefix stripped and the `/_hibernator/*` asset route, as described below. The gateway is a mock for local use only, not for production.
+
+> **Behind a path prefix?** If the gateway strips a prefix before forwarding, it needs a second route for the static assets (`/_hibernator/*`) or the page loads without JavaScript or CSS. See [Serving under a sub-path](#serving-under-a-sub-path).
+
+### Serving under a sub-path
+
+> **IMPORTANT for operators who deploy the console under a path prefix.** The gateway needs **two** routes, not one. If the asset route is missing, the HTML still loads (the sign-in card appears) but every script and stylesheet 404s, so the page has no JavaScript and no styling.
+
+The image is built once and works under any prefix. The console itself is routed by prefix; the Next.js static assets live in a **fixed namespace**, `/_hibernator`, that does not depend on the prefix.
+
+| Route | Match | Forward to | Gateway must |
+| --- | --- | --- | --- |
+| Console | `/<prefix>/*` (for example `/hibernator/*` or `/team-a/hibernator/*`) | the UI pod, port 3000 | strip `/<prefix>`; set `X-Forwarded-Prefix: /<prefix>` and **overwrite** any client-sent value (the UI trusts it) |
+| Assets | `/_hibernator/*` | the same pod | nothing: no strip, no rewrite. The pod answers both `/_hibernator/_next/*` and `/_next/*` |
+
+Details:
+
+- **Why a fixed namespace:** Next.js bakes asset URLs into the HTML at build time, and a prefix chosen at deploy time cannot be baked into a prebuilt image. The HTML therefore always references `/_hibernator/_next/static/...`, whatever the console prefix, and one image serves every prefix. Next `basePath` is deliberately not used; the UI prefixes its own links, router navigation, API calls, event streams, cookies and icon URLs from `X-Forwarded-Prefix`, read per request.
+- **Both stripped and unstripped asset routes work.** The pod rewrites `/_hibernator/_next/*` to `/_next/*`, so a gateway may forward the path as is, or strip `/_hibernator` (then the pod sees `/_next/*`).
+- **Caching:** assets under `/_next/static/` have content-hashed names and are served `Cache-Control: public, max-age=31536000, immutable`. A gateway or CDN may cache them freely.
+- **Auth:** the asset route can bypass `ext_authz`, oauth2-proxy or any other auth filter. The bundles hold no secrets (they are the same for every user), and the HTML that references them is still behind your auth. Whether to leave the route unauthenticated is your policy choice; if you do protect it, make sure the check can pass for a browser fetching a script tag (no interactive sign-in redirect).
+- **No gateway** (port-forward, local `docker run`): nothing to configure; `/` and `/_hibernator/_next/*` both work.
+- **Build argument `BFF_ASSET_PREFIX`** (default `/_hibernator`): `docker build --build-arg BFF_ASSET_PREFIX=/assets/hibernator ui/` changes the namespace (same path rules as `BFF_BASE_PATH`; an invalid value fails the build). `--build-arg BFF_ASSET_PREFIX=none` (or empty) disables it, so the HTML references `/_next/*` from the root; use that for plain standalone use at the root of a host, where no second route is wanted. `BFF_ASSET_PREFIX` is read at build time only; setting it on a running container does nothing.
+- **Icons:** the favicon and touch icons are served from `/icon.svg`, `/favicon.ico` and `/apple-icon.png` of the console route, so they follow the console prefix automatically.
+
+Illustrative routes (adapt names, namespaces and filters to your gateway):
+
+```yaml
+# Gateway API (HTTPRoute): two rules, one backend.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: hibernator-ui
+spec:
+  parentRefs: [{ name: my-gateway }]
+  rules:
+    - matches: [{ path: { type: PathPrefix, value: /team-a/hibernator } }]
+      filters:
+        - type: URLRewrite
+          urlRewrite: { path: { type: ReplacePrefixMatch, replacePrefixMatch: / } }
+        - type: RequestHeaderModifier
+          requestHeaderModifier:
+            set: [{ name: X-Forwarded-Prefix, value: /team-a/hibernator }]
+      backendRefs: [{ name: hibernator-ui, port: 3000 }]
+    - matches: [{ path: { type: PathPrefix, value: /_hibernator } }]   # assets, no rewrite
+      backendRefs: [{ name: hibernator-ui, port: 3000 }]
+```
+
+```yaml
+# Traefik (IngressRoute, with Middlewares in the same namespace).
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata: { name: hibernator-strip }
+spec:
+  stripPrefix: { prefixes: [/team-a/hibernator] }
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata: { name: hibernator-prefix }
+spec:
+  headers: { customRequestHeaders: { X-Forwarded-Prefix: /team-a/hibernator } }
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata: { name: hibernator-ui }
+spec:
+  routes:
+    - match: PathPrefix(`/team-a/hibernator`)
+      kind: Rule
+      middlewares: [{ name: hibernator-strip }, { name: hibernator-prefix }]
+      services: [{ name: hibernator-ui, port: 3000 }]
+    - match: PathPrefix(`/_hibernator`)
+      kind: Rule
+      services: [{ name: hibernator-ui, port: 3000 }]
+```
 
 ### Valkey address
 
@@ -131,11 +229,9 @@ A Valkey that is configured but unreachable does not fail readiness, so pods who
 
 ### Hosting Constraint
 
-The UI must be served from the root of its own host, such as `https://hibernator.example.com/`. Serving it under a path prefix such as `https://example.com/hibernator/` is not supported, with or without a reverse proxy that rewrites the prefix.
+The UI can be served from the root of its own host (`https://hibernator.example.com/`) or, through a gateway that strips the prefix and sends `X-Forwarded-Prefix`, under a path prefix such as `https://example.com/hibernator/`. The prefix case needs the extra asset route described in [Serving under a sub-path](#serving-under-a-sub-path). Next.js `basePath` is not used, so no prefix is fixed at build time.
 
-The build has no `basePath`, so the HTML refers to `/_next/...` assets from the site root, and the browser code calls `/api/...` and redirects to root paths. A proxy that strips the prefix leaves those requests going to the wrong place. Next.js fixes `basePath` when the app is built, so the published image can't take a prefix at deploy time.
-
-Give the UI a subdomain and set `BFF_PUBLIC_URL` (`ui.publicUrl` in the chart) to its origin. The OAuth callback is `<origin>/api/auth/callback/<provider>`.
+Set `BFF_PUBLIC_URL` (`ui.publicUrl` in the chart) to the public origin. The OAuth callback is `<origin>/api/auth/callback/<provider>`.
 
 ## Sessions and security
 
@@ -144,11 +240,11 @@ A signed-in user holds a short-lived signed access cookie, `hibernator_token`. T
 ### Fixed mode and refresh mode
 
 - **Fixed mode** (`BFF_VALKEY_ADDR` unset). One cookie that lasts 900 seconds by default. Nothing renews it, so every user signs in again when it expires, and logout only clears the cookie in that browser: a copied cookie keeps working until it expires. `POST` and `GET /api/auth/refresh` answer 404 `refresh_disabled`.
-- **Refresh mode** (`BFF_VALKEY_ADDR` set). The access JWT lasts 5 minutes by default (the `hibernator_token` cookie stays in the browser for the idle timeout so logout can still read its `sid` and revoke the session after the JWT expires). Sign-in also creates a server-side session in Valkey and sets two more cookies: `hibernator_refresh` (an `<sid>.<secret>` single-use refresh token, `httpOnly`, sent only to `/api/auth/refresh`) and `hibernator_session_hint` (the value `1`, readable by the page, so the layout knows a refresh is worth trying). Before the access cookie expires, and when a request returns 401, the browser calls `POST /api/auth/refresh`; the BFF checks the refresh token against Valkey, **rotates it to a fresh secret**, and issues a new access cookie. A 15-second grace window lets two open tabs refreshing simultaneously both succeed without overwriting the newly rotated cookie; presenting any already-rotated token outside the grace window triggers reuse detection and **revokes the entire session**. A user who returns inside the idle window (1 day by default), with the tab open or after reopening the browser, is not asked to sign in. A session ends when it sits idle for `BFF_SESSION_IDLE_TIMEOUT_SECONDS`, when it reaches `BFF_SESSION_MAX_AGE_SECONDS` (7 days by default) after sign-in, or when it is revoked.
+- **Refresh mode** (`BFF_VALKEY_ADDR` set). The access JWT lasts 5 minutes by default (the `hibernator_token` cookie stays in the browser for the idle timeout so logout can still read its `sid` and revoke the session after the JWT expires). Sign-in also creates a server-side session in Valkey and sets two more cookies: `hibernator_refresh` (an `<sid>.<secret>` single-use refresh token, `httpOnly`, `Path=/api/auth`, or `<prefix>/api/auth` behind a gateway sub-path) and `hibernator_session_hint` (the value `1`, readable by the page, so the layout knows a refresh is worth trying). Before the access cookie expires, and when a request returns 401, the browser calls `POST /api/auth/refresh`; the BFF checks the refresh token against Valkey, **rotates it to a fresh secret**, and issues a new access cookie. A 15-second grace window lets two open tabs refreshing simultaneously both succeed without overwriting the newly rotated cookie; presenting any already-rotated token outside the grace window triggers reuse detection and **revokes the entire session**. A user who returns inside the idle window (1 day by default), with the tab open or after reopening the browser, is not asked to sign in. A session ends when it sits idle for `BFF_SESSION_IDLE_TIMEOUT_SECONDS`, when it reaches `BFF_SESSION_MAX_AGE_SECONDS` (7 days by default) after sign-in, or when it is revoked.
 
 When Valkey is unreachable:
 
-- **Best-effort (default, `BFF_ENFORCE_SERVER_SESSION=false`):** pods stay Ready, signed-in users keep working until their access cookie expires, a page load whose access cookie expired clears the hint and shows the sign-in card, sign-in falls back to a fixed-mode cookie (900 seconds by default unless `BFF_SESSION_TTL_SECONDS` is set; no refresh or server-side revoke), and logout clears cookies cleanly with 204. Background `POST /api/auth/refresh` returns 503 without clearing cookies so open tabs recover automatically if the store returns quickly.
+- **Best-effort (default, `BFF_ENFORCE_SERVER_SESSION=false`):** pods stay Ready, signed-in users keep working until their access cookie expires, a page load whose access cookie expired clears the hint and shows the sign-in card, sign-in falls back to a fixed-mode cookie (900 seconds by default unless `BFF_SESSION_TTL_SECONDS` is set; no refresh or server-side revoke), and logout clears cookies cleanly (302 on GET, 200 on POST). Background `POST /api/auth/refresh` returns 503 without clearing cookies so open tabs recover automatically if the store returns quickly.
 - **Enforced (`BFF_ENFORCE_SERVER_SESSION=true`):** the BFF fails closed and never falls back to fixed mode. Sign-in, `POST`/`GET /api/auth/refresh`, and logout's revoke answer 503 `session_store_unavailable`, and sid-less cookies are rejected.
 
 The session record is a Valkey hash at `hibernator:ui:sess:<sid>` holding the identity captured at sign-in (subject, email, groups), a SHA-256 hash of the current refresh secret (`rt`), the previous hash and grace deadline (`prev_rt`, `grace_until`), and a bounded history of rotated token hash prefixes (`used`) for reuse detection. The key expires on its own, and its TTL is never longer than the cap. The groups captured at sign-in are what every refresh re-issues; the identity provider is not asked again, so a change in group membership reaches the console at the next sign-in, within the cap.

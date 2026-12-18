@@ -1,8 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import Link from "next/link";
-import { useParams, useRouter } from "next/navigation";
+import { AppLink } from "@/components/app-link";
+import { useParams } from "next/navigation";
+import { useAppRouter } from "@/components/use-app-router";
 import { createBrowserApiClient } from "@/lib/api/client";
 import { parseApiError, type Connector, type ParsedApiError } from "@/lib/api/types";
 import { ConnectorForm } from "@/components/connector-form";
@@ -19,7 +20,7 @@ function decodeParam(value: string | string[] | undefined): string {
 
 export default function EditConnectorPage() {
   const params = useParams<{ kind: string; namespace: string; name: string }>();
-  const router = useRouter();
+  const router = useAppRouter();
   const kind = decodeParam(params?.kind);
   const namespace = decodeParam(params?.namespace);
   const name = decodeParam(params?.name);
@@ -62,11 +63,11 @@ export default function EditConnectorPage() {
 
   const breadcrumb = (
     <nav className="breadcrumb" aria-label="Breadcrumb">
-      <Link href="/connectors">Connectors</Link>
+      <AppLink href="/connectors">Connectors</AppLink>
       <span>/</span>
-      <Link href={detailHref}>
+      <AppLink href={detailHref}>
         {namespace}/{name}
-      </Link>
+      </AppLink>
       <span>/</span>
       <span>Edit</span>
     </nav>
@@ -94,9 +95,9 @@ export default function EditConnectorPage() {
             <button type="button" className="btn btn--primary" onClick={() => void load()}>
               Retry
             </button>
-            <Link href="/connectors" className="btn">
+            <AppLink href="/connectors" className="btn">
               Back to Connectors
-            </Link>
+            </AppLink>
           </div>
         </div>
       </div>
