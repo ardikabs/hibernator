@@ -1,13 +1,14 @@
 "use client";
 
-import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
+import { AppLink } from "@/components/app-link";
+import { useSearchParams } from "next/navigation";
+import { useAppRouter } from "@/components/use-app-router";
 import { Suspense } from "react";
 import { ConnectorForm } from "@/components/connector-form";
 import { connectorHref } from "@/lib/views/connectors";
 
 function NewConnector() {
-  const router = useRouter();
+  const router = useAppRouter();
   const searchParams = useSearchParams();
   const namespace = searchParams?.get("namespace") ?? undefined;
 
@@ -27,7 +28,7 @@ export default function NewConnectorPage() {
     <div className="stack">
       <div>
         <nav className="breadcrumb" aria-label="Breadcrumb">
-          <Link href="/connectors">Connectors</Link>
+          <AppLink href="/connectors">Connectors</AppLink>
           <span>/</span>
           <span>New connector</span>
         </nav>

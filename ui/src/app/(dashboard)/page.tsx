@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import { AppLink } from "@/components/app-link";
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { Combobox } from "@/components/combobox";
 import { FilterBar, FilterField } from "@/components/filter-bar";
@@ -294,9 +294,9 @@ export default function StatusBoardPage() {
           >
             {refreshing ? "Refreshing..." : "Refresh"}
           </button>
-          <Link href="/plans/new" className="btn btn--primary">
+          <AppLink href="/plans/new" className="btn btn--primary">
             New Plan
-          </Link>
+          </AppLink>
         </div>
       </div>
 
@@ -581,9 +581,9 @@ function StatusBoardRow({ item, expanded, onToggle, onActionApplied }: StatusBoa
         <td>
           <div className="stack" style={{ gap: "0.3rem" }}>
             <div className="row">
-              <Link href={planHref} style={{ fontWeight: 600 }}>
+              <AppLink href={planHref} style={{ fontWeight: 600 }}>
                 {item.name}
-              </Link>
+              </AppLink>
               <span className="tag">{item.namespace}</span>
               {team ? <span className="tag">team: {team}</span> : null}
               {env ? <span className="tag">env: {env}</span> : null}

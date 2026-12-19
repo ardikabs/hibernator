@@ -1,13 +1,14 @@
 "use client";
 
 import { Suspense } from "react";
-import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
+import { AppLink } from "@/components/app-link";
+import { useSearchParams } from "next/navigation";
+import { useAppRouter } from "@/components/use-app-router";
 import { ExceptionForm } from "@/components/exception-form";
 import { DEFAULT_NAMESPACE } from "@/lib/forms/defaults";
 
 function NewExceptionContent() {
-  const router = useRouter();
+  const router = useAppRouter();
   const searchParams = useSearchParams();
   const defaultPlanName = searchParams.get("plan") ?? "";
   const defaultNamespace = searchParams.get("namespace") ?? DEFAULT_NAMESPACE;
@@ -16,7 +17,7 @@ function NewExceptionContent() {
     <div className="stack">
       <div>
         <nav className="breadcrumb" aria-label="Breadcrumb">
-          <Link href="/exceptions">ScheduleExceptions</Link>
+          <AppLink href="/exceptions">ScheduleExceptions</AppLink>
           <span>/</span>
           <span>New ScheduleException</span>
         </nav>

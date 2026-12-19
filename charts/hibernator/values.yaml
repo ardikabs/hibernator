@@ -384,7 +384,7 @@ ui:
     # ui.service.port -- Kubernetes Service port for hibernator-ui.
     port: 3000
 
-  # ui.publicUrl -- External origin of the Web UI (used to construct OAuth2 callback URLs behind proxies, e.g., "https://hibernator.example.com"). The UI must be served from the root of its own host; a path prefix such as "https://example.com/hibernator" is not supported.
+  # ui.publicUrl -- External origin of the Web UI (used to construct OAuth2 callback URLs behind proxies, e.g., "https://hibernator.example.com"). Give the origin only, with no path. To serve the UI under a path prefix such as "/hibernator", have your gateway strip the prefix and send X-Forwarded-Prefix; see "Deploying with a path prefix" above.
   publicUrl: ""
 
   # ui.apiUrl -- Upstream hibernator-api URL (server-side only). Defaults to the in-cluster apiserver Service URL when empty.

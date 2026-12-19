@@ -1,8 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import Link from "next/link";
-import { useParams, useRouter } from "next/navigation";
+import { AppLink } from "@/components/app-link";
+import { useParams } from "next/navigation";
+import { useAppRouter } from "@/components/use-app-router";
 import { createBrowserApiClient } from "@/lib/api/client";
 import {
   parseApiError,
@@ -122,12 +123,12 @@ function SpecDetails({ connector }: { connector: Connector }) {
       ) : null}
       {cluster?.providerRef ? (
         <Detail label="CloudProvider">
-          <Link
+          <AppLink
             href={connectorHref("CloudProvider", cluster.providerRef.namespace || ns, cluster.providerRef.name)}
             className="mono"
           >
             {cluster.providerRef.namespace || ns}/{cluster.providerRef.name}
-          </Link>
+          </AppLink>
         </Detail>
       ) : null}
     </dl>
@@ -162,9 +163,9 @@ function UsageList({ usage }: { usage: ConnectorUsage | undefined }) {
             return (
               <li key={`${ref.kind}/${ref.namespace}/${ref.name}`}>
                 <span className="tag">{ref.kind === "HibernatePlan" ? "Plan" : "K8SCluster"}</span>
-                <Link href={href} className="mono">
+                <AppLink href={href} className="mono">
                   {ref.namespace}/{ref.name}
-                </Link>
+                </AppLink>
                 {ref.targets && ref.targets.length > 0 ? (
                   <span className="muted" style={{ fontSize: "0.8rem" }}>
                     {ref.targets.length === 1 ? "target" : "targets"} {ref.targets.join(", ")}
@@ -188,7 +189,7 @@ function UsageList({ usage }: { usage: ConnectorUsage | undefined }) {
 
 export default function ConnectorDetailPage() {
   const params = useParams<{ kind: string; namespace: string; name: string }>();
-  const router = useRouter();
+  const router = useAppRouter();
   const rawKind = decodeParam(params?.kind);
   const namespace = decodeParam(params?.namespace);
   const name = decodeParam(params?.name);
@@ -302,7 +303,7 @@ export default function ConnectorDetailPage() {
 
   const breadcrumb = (
     <nav className="breadcrumb" aria-label="Breadcrumb">
-      <Link href="/connectors">Connectors</Link>
+      <AppLink href="/connectors">Connectors</AppLink>
       <span>/</span>
       <span>{namespace}</span>
       <span>/</span>
@@ -337,9 +338,9 @@ export default function ConnectorDetailPage() {
                 Retry
               </button>
             ) : null}
-            <Link href="/connectors" className="btn">
+            <AppLink href="/connectors" className="btn">
               Back to Connectors
-            </Link>
+            </AppLink>
           </div>
         </div>
       </div>
@@ -380,9 +381,9 @@ export default function ConnectorDetailPage() {
           </div>
           <div className="actions">
             {editable ? (
-              <Link href={editHref} className="btn btn--sm">
+              <AppLink href={editHref} className="btn btn--sm">
                 Edit
-              </Link>
+              </AppLink>
             ) : (
               <button type="button" className="btn btn--sm" disabled title={connector.ownership.reason}>
                 Edit

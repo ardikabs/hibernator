@@ -1,17 +1,23 @@
-import { NextResponse } from "next/server";
+import { NextResponse, type NextRequest } from "next/server";
 import {
   buildClearedCookieOptions,
+  isSecureCookie,
   buildHintCookieOptions,
   buildRefreshCookieOptions,
   buildTokenCookieOptions,
   REFRESH_COOKIE_NAME,
-  REFRESH_COOKIE_PATH,
+  legacyRefreshCookiePaths,
+  refreshCookiePath,
   SESSION_HINT_COOKIE_NAME,
   TOKEN_COOKIE_NAME,
 } from "@/lib/auth/cookies";
+import { resolveBasePath } from "@/lib/base-path";
+import { authProxyEnabled } from "@/lib/auth/auth-proxy";
 import {
   issueSession,
+  loadSessionConfig,
   readSession,
+  readSessionIgnoringExpiry,
   refreshEnabled,
   type SessionConfig,
   type SessionIdentity,
@@ -40,6 +46,20 @@ export function sessionStoreUnavailableResponse(): NextResponse {
   return NextResponse.json(
     { code: "session_store_unavailable", message: "The session store is unavailable" },
     { status: 503 },
+  );
+}
+
+// The one place routes ask whether authentication is delegated to the auth proxy. It reads only
+// AUTH_PROXY_ENABLED, so it never throws: an invalid proxy config is reported by the routes that need it.
+export function isAuthProxyMode(): boolean {
+  return authProxyEnabled();
+}
+
+// In AuthProxy mode local sign-in, callback and refresh routes answer this and touch no cookie or store.
+export function authProxyDisabledResponse(): NextResponse {
+  return NextResponse.json(
+    { code: "not_found", message: "local sign-in is disabled; authentication is delegated to the auth proxy" },
+    { status: 404 },
   );
 }
 
@@ -87,6 +107,7 @@ export function setSessionCookies(
   issued: IssuedSession,
   config: SessionConfig,
   secure: boolean,
+  basePath: string,
 ): void {
   const tokenCookieMaxAge =
     issued.refreshToken || issued.grace ? config.idleTimeoutSeconds : issued.ttlSeconds;
@@ -95,20 +116,35 @@ export function setSessionCookies(
     response.cookies.set(
       REFRESH_COOKIE_NAME,
       issued.refreshToken,
-      buildRefreshCookieOptions(config.idleTimeoutSeconds, secure),
+      buildRefreshCookieOptions(config.idleTimeoutSeconds, secure, basePath),
     );
     response.cookies.set(SESSION_HINT_COOKIE_NAME, "1", buildHintCookieOptions(config.idleTimeoutSeconds, secure));
+    appendExpiredRefreshCookies(response, secure, legacyRefreshCookiePaths(basePath));
   } else if (issued.grace) {
     response.cookies.set(SESSION_HINT_COOKIE_NAME, "1", buildHintCookieOptions(config.idleTimeoutSeconds, secure));
   } else if (issued.fallback) {
-    clearRefreshCookies(response, secure);
+    clearRefreshCookies(response, secure, basePath);
   }
 }
 
-// A cookie is cleared only by a Set-Cookie with the path it was set with.
-export function clearRefreshCookies(response: NextResponse, secure: boolean): void {
-  response.cookies.set(REFRESH_COOKIE_NAME, "", buildClearedCookieOptions(secure, REFRESH_COOKIE_PATH));
+// response.cookies keeps one entry per name and rewrites the Set-Cookie header from it, so a second
+// clear of hibernator_refresh on another path has to be appended to the header. Call this after
+// every response.cookies.set, which would drop the appended lines.
+function appendExpiredRefreshCookies(response: NextResponse, secure: boolean, paths: string[]): void {
+  for (const path of paths) {
+    response.headers.append(
+      "Set-Cookie",
+      `${REFRESH_COOKIE_NAME}=; Path=${path}; Max-Age=0; HttpOnly; SameSite=Lax${secure ? "; Secure" : ""}`,
+    );
+  }
+}
+
+// A cookie is cleared only by a Set-Cookie with the path it was set with, so the refresh cookie is
+// cleared on the current path and on the paths older builds used.
+export function clearRefreshCookies(response: NextResponse, secure: boolean, basePath: string): void {
   response.cookies.set(SESSION_HINT_COOKIE_NAME, "", buildClearedCookieOptions(secure, "/"));
+  response.cookies.set(REFRESH_COOKIE_NAME, "", buildClearedCookieOptions(secure, refreshCookiePath(basePath)));
+  appendExpiredRefreshCookies(response, secure, legacyRefreshCookiePaths(basePath));
 }
 
 export type RefreshOutcome =
@@ -162,4 +198,53 @@ export async function refreshSession(
     }
     throw err;
   }
+}
+
+// Ends a legacy (non-AuthProxy) session for GET and POST /api/auth/logout. Sign-out must work
+// however the session configuration looks, so a config that fails to load only means there is
+// nothing to revoke. All three cookies are cleared even when the revoke fails, so the browser is
+// signed out either way; the answer is 503 only when server sessions are enforced. The sid comes
+// from the access cookie, expired or not; when that yields none, the sid prefix of the refresh
+// cookie is used (it is only ever the id to revoke, nothing is refreshed).
+export async function endLegacySession(request: NextRequest, onSuccess: () => NextResponse): Promise<NextResponse> {
+  const secure = isSecureCookie();
+
+  let config: SessionConfig | undefined;
+  try {
+    config = loadSessionConfig();
+  } catch {
+    config = undefined;
+  }
+
+  const store = config ? resolveSessionStore(config) : null;
+  let revokeFailed = false;
+  if (config && store) {
+    let sid: string | undefined;
+    const accessToken = request.cookies.get(TOKEN_COOKIE_NAME)?.value;
+    if (accessToken) {
+      try {
+        sid = (await readSessionIgnoringExpiry(accessToken, config)).sid;
+      } catch {
+        sid = undefined;
+      }
+    }
+    sid ??= parseRefreshTokenSid(request.cookies.get(REFRESH_COOKIE_NAME)?.value);
+
+    if (sid) {
+      try {
+        await store.revoke(sid);
+      } catch (err) {
+        if (!(err instanceof SessionStoreUnavailableError)) {
+          throw err;
+        }
+        revokeFailed = true;
+        console.error(`hibernator-ui: session revoke failed sid=${sid}`);
+      }
+    }
+  }
+
+  const response = revokeFailed && config?.enforceServerSession ? sessionStoreUnavailableResponse() : onSuccess();
+  response.cookies.set(TOKEN_COOKIE_NAME, "", buildClearedCookieOptions(secure));
+  clearRefreshCookies(response, secure, resolveBasePath(request.headers));
+  return response;
 }

@@ -3,7 +3,9 @@
 import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog";
 import { describeExceptionDeletion } from "@/lib/views/delete-confirmation";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
-import Link from "next/link";
+import { useBasePath } from "@/components/base-path-context";
+import { withBasePath } from "@/lib/base-path";
+import { AppLink } from "@/components/app-link";
 import { createBrowserApiClient } from "@/lib/api/client";
 import {
   parseApiError,
@@ -135,6 +137,7 @@ export function ExceptionForm({
   onSuccess,
   onDeleted,
 }: ExceptionFormProps) {
+  const basePath = useBasePath();
   const isEdit = mode === "edit";
   const ownership = initialException?.ownership;
   const isReadOnly = Boolean(isEdit && ownership && !ownership.editable);
@@ -447,7 +450,7 @@ export function ExceptionForm({
         if (onSuccess) {
           onSuccess(data);
         } else if (typeof window !== "undefined") {
-          window.location.assign("/exceptions");
+          window.location.assign(withBasePath("/exceptions", basePath));
         }
       } else {
         const { data, error, response } = await client.POST("/api/v1/exceptions", {
@@ -460,7 +463,7 @@ export function ExceptionForm({
         if (onSuccess) {
           onSuccess(data);
         } else if (typeof window !== "undefined") {
-          window.location.assign("/exceptions");
+          window.location.assign(withBasePath("/exceptions", basePath));
         }
       }
     } catch {
@@ -492,7 +495,7 @@ export function ExceptionForm({
     if (onDeleted) {
       onDeleted();
     } else if (typeof window !== "undefined") {
-      window.location.assign("/exceptions");
+      window.location.assign(withBasePath("/exceptions", basePath));
     }
   }
 
@@ -565,12 +568,12 @@ export function ExceptionForm({
         <div className="row" style={{ justifyContent: "space-between" }}>
           <OwnershipBadge ownership={ownership} showReference />
           {planName ? (
-            <Link
+            <AppLink
               href={`/plans/${encodeURIComponent(planNamespace || namespace)}/${encodeURIComponent(planName)}`}
               className="btn btn--sm"
             >
               View Target Plan
-            </Link>
+            </AppLink>
           ) : null}
         </div>
       ) : null}
@@ -1092,9 +1095,9 @@ export function ExceptionForm({
                 ? "Save ScheduleException"
                 : "Create ScheduleException"}
           </button>
-          <Link href="/exceptions" className="btn">
+          <AppLink href="/exceptions" className="btn">
             Cancel
-          </Link>
+          </AppLink>
         </div>
 
         {isEdit ? (

@@ -92,6 +92,38 @@ ui:
 
 The chart fails to render if `BFF_SESSION_SECRET` is missing from `ui.extraEnv` in that mode.
 
+#### Delegating sign-in to an auth proxy
+
+If a gateway in front of the UI already owns single sign-on (for example oauth2-proxy with Dex), the UI can trust the Dex JWT it forwards instead of running GitHub or GitLab sign-in. The chart has no dedicated values for this; set the `AUTH_PROXY_*` variables through `ui.extraEnv`:
+
+```yaml
+ui:
+  extraEnv:
+    - name: AUTH_PROXY_ENABLED
+      value: "true"
+    - name: AUTH_PROXY_JWKS_URL
+      value: https://dex.example.com/keys
+    - name: AUTH_PROXY_JWT_ISSUER
+      value: https://dex.example.com
+    - name: AUTH_PROXY_JWT_AUDIENCE
+      value: hibernator-gateway
+    - name: AUTH_PROXY_LOGOUT_URL
+      value: https://hibernator.example.com/oauth2/sign_out
+```
+
+Without `AUTH_PROXY_ENABLED=true` the other variables are ignored. Leave `ui.oauth.existingSecret` unset. The UI ignores the generated `BFF_SESSION_SECRET` in this mode, so `ui.session` can stay as it is. An invalid configuration stops the UI at startup. See [Delegating sign-in to an auth proxy](https://ardikabs.github.io/hibernator/user-guides/web-ui/#delegating-sign-in-to-an-auth-proxy) in the Web UI guide for the checks, the gateway's part and troubleshooting.
+
+#### Deploying with a path prefix
+
+The chart ships no Ingress or HTTPRoute for the UI (only the `hibernator-ui` Service on port 3000), so the routes are yours. To serve the console under a prefix such as `/team-a/hibernator`, you need **two** routes to the same Service:
+
+| Route | Forward | Gateway must |
+| --- | --- | --- |
+| `/<prefix>/*` | `hibernator-ui:3000` | strip `/<prefix>`; set `X-Forwarded-Prefix: /<prefix>` (overwrite any client value) |
+| `/_hibernator/*` | `hibernator-ui:3000` | nothing (no strip needed) |
+
+Without the second route the page loads without JavaScript or CSS. The image is built once and works under any prefix because its assets always load from the fixed `/_hibernator` namespace. Details, caching and auth notes, and Gateway API and Traefik examples: [UI README](https://github.com/ardikabs/hibernator/blob/main/ui/README.md#serving-under-a-sub-path).
+
 #### Session lifetime and Valkey
 
 By default the UI issues one session cookie that lasts 15 minutes and nothing renews it, so users sign in again when it expires, and logout does not revoke a copied cookie. Give the UI a Valkey address (`ui.session.valkey`) and it switches to refresh mode: a short access cookie (5 minutes), renewed by the BFF through a **single-use rotating refresh token** that the server can revoke. Every refresh rotates the refresh token (with a 15-second grace window for concurrent browser tabs); replaying an already-used token outside the grace window revokes the entire session. A session expires after 1 day without use (`ui.session.idleTimeoutSeconds`) and never outlives 7 days (`ui.session.maxAgeSeconds`). `ui.session.valkey` is separate from the top-level `valkey` value, which configures the controller and `hibernator-api`; both can point at the same Valkey.
@@ -255,7 +287,7 @@ apiServer:
 | ui.oauth.gitlab.baseUrl | string | `"https://gitlab.com"` | GitLab base URL. |
 | ui.podAnnotations | object | `{}` | Additional annotations to add to hibernator-ui pods. |
 | ui.port | int | `3000` | Container HTTP port for hibernator-ui. |
-| ui.publicUrl | string | `""` | External origin of the Web UI (used to construct OAuth2 callback URLs behind proxies, e.g., "https://hibernator.example.com"). The UI must be served from the root of its own host; a path prefix such as "https://example.com/hibernator" is not supported. |
+| ui.publicUrl | string | `""` | External origin of the Web UI (used to construct OAuth2 callback URLs behind proxies, e.g., "https://hibernator.example.com"). Give the origin only, with no path. To serve the UI under a path prefix such as "/hibernator", have your gateway strip the prefix and send X-Forwarded-Prefix; see "Deploying with a path prefix" above. |
 | ui.replicaCount | int | `2` | Number of hibernator-ui replicas. |
 | ui.resources | object | `{"limits":{"cpu":"500m","memory":"512Mi"},"requests":{"cpu":"100m","memory":"128Mi"}}` | Resource requests and limits for the hibernator-ui container. |
 | ui.service | object | `{"port":3000,"type":"ClusterIP"}` | Kubernetes Service configuration for hibernator-ui. |

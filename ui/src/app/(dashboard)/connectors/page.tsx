@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import { AppLink } from "@/components/app-link";
 import { useCallback, useMemo, useState } from "react";
 import { Combobox } from "@/components/combobox";
 import { FilterBar, FilterField } from "@/components/filter-bar";
@@ -167,9 +167,9 @@ export default function ConnectorsPage() {
           >
             {refreshing ? "Refreshing..." : "Refresh"}
           </button>
-          <Link href="/connectors/new" className="btn btn--primary">
+          <AppLink href="/connectors/new" className="btn btn--primary">
             New connector
-          </Link>
+          </AppLink>
         </div>
       </div>
 
@@ -269,9 +269,9 @@ export default function ConnectorsPage() {
             your first plan; only the noop executor works without one.
           </p>
           <div className="actions" style={{ justifyContent: "center" }}>
-            <Link href="/connectors/new" className="btn btn--primary">
+            <AppLink href="/connectors/new" className="btn btn--primary">
               New connector
-            </Link>
+            </AppLink>
           </div>
         </div>
       ) : null}
@@ -314,9 +314,9 @@ export default function ConnectorsPage() {
                   <tr key={`${c.kind}/${c.namespace}/${c.name}`}>
                     <td>
                       <div className="row">
-                        <Link href={connectorHref(c.kind, c.namespace, c.name)} style={{ fontWeight: 600 }}>
+                        <AppLink href={connectorHref(c.kind, c.namespace, c.name)} style={{ fontWeight: 600 }}>
                           {c.name}
-                        </Link>
+                        </AppLink>
                         <span className="tag">{c.namespace}</span>
                       </div>
                     </td>

@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import { AppLink } from "@/components/app-link";
 import { useMemo, useRef, useState, type MouseEvent } from "react";
 import type { TimelineLayer, TimelinePlanRow, TimelineSegment } from "@/lib/api/types";
 import {
@@ -256,12 +256,12 @@ export function GanttTimeline({
               <div className="gantt__label-cell">
                 <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-start" }}>
                   <div>
-                    <Link
+                    <AppLink
                       href={`/plans/${encodeURIComponent(plan.namespace)}/${encodeURIComponent(plan.name)}`}
                       style={{ fontWeight: 600 }}
                     >
                       {plan.name}
-                    </Link>
+                    </AppLink>
                     <div className="row" style={{ marginTop: "0.25rem", gap: "0.35rem" }}>
                       <span className="tag">{plan.namespace}</span>
                       <StatusBadge status={plan.phase} compact />

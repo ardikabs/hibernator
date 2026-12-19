@@ -7,7 +7,7 @@ Two components make it up:
 | Component | What it does | Where it runs |
 |-----------|--------------|---------------|
 | `hibernator-api` | Versioned REST and SSE API. It authenticates every caller, enforces access control and reads or writes the Hibernator resources. | Inside the controller pods, enabled with `--enable-api-server`. |
-| `hibernator-ui` | Next.js app that serves the pages, handles the GitHub or GitLab sign-in and relays API calls and live updates to the browser. | Its own Deployment. |
+| `hibernator-ui` | Next.js app that serves the pages, handles the GitHub or GitLab sign-in (or trusts an [auth proxy](#delegating-sign-in-to-an-auth-proxy)) and relays API calls and live updates to the browser. | Its own Deployment. |
 
 `hibernator-ui` holds no permission logic. Every access decision is made by `hibernator-api`, against the policy described in [Access Control](#access-control).
 
@@ -308,6 +308,89 @@ ui:
       existingSecret: hibernator-ui-valkey  # holds valkeys://hibernator-ui:<ui-password>@...
 ```
 
+## Delegating Sign-in to an Auth Proxy
+
+If your cluster already has single sign-on at the edge, `hibernator-ui` can leave sign-in to it. This is the **auth proxy mode**. A gateway filter (for example oauth2-proxy with Redis, in front of Dex) owns the user's session. It forwards each request to `hibernator-ui` with a Dex-issued JWT in `Authorization: Bearer`. `hibernator-ui` checks that token itself and keeps no session, cookie or provider credential of its own.
+
+```text
+Browser → gateway (oauth2-proxy + Dex, owns the SSO session) → hibernator-ui → hibernator-api
+```
+
+The mode is off unless you set `AUTH_PROXY_ENABLED=true`. Without it every other `AUTH_PROXY_*` variable is ignored and the UI uses GitHub or GitLab sign-in as before. With it, the auth proxy mode takes priority over GitHub and GitLab: their variables are ignored and `hibernator-ui` logs a warning listing which ones it ignored.
+
+### What `hibernator-ui` checks
+
+Every request must carry a bearer token that passes all of these checks. Nothing is read from `X-Auth-Request-*` or from `X-Hibernator-*` headers sent by the client; they are dropped.
+
+- The signature, against the keys at `AUTH_PROXY_JWKS_URL`. Only RSA, ECDSA and EdDSA algorithms are accepted. The keys are fetched by `hibernator-ui` (the server), never by the browser. An unknown `kid` triggers a refresh of the key set, at most once every 10 seconds, so a Dex key rotation needs no restart.
+- The issuer equals `AUTH_PROXY_JWT_ISSUER` exactly, and the audience contains `AUTH_PROXY_JWT_AUDIENCE`.
+- The token has an `exp` that has not passed, and its `nbf`, if present, has.
+- The identity claims are usable: `preferred_username` (the user), `email` and `groups` (a JSON array of strings). A token without a user name is refused.
+
+Groups that are empty, contain a comma, are not ASCII, are longer than 256 characters or fall beyond the first 200 are dropped and the request still succeeds. `hibernator-api` reads `X-Hibernator-Groups` as a comma-separated list, which is why a group name with a comma cannot be passed on. A `groups` claim that is not an array is refused.
+
+### Settings
+
+| Variable | Required | Meaning |
+|----------|----------|---------|
+| `AUTH_PROXY_ENABLED` | yes | `true` turns the mode on. Any value other than `true` or `false` also turns it on and then fails the configuration check, so a typo never falls back to another mode. |
+| `AUTH_PROXY_JWKS_URL` | yes | The Dex key set, for example `https://dex.example.com/keys`. |
+| `AUTH_PROXY_JWT_ISSUER` | yes | The exact `iss` value the tokens carry. |
+| `AUTH_PROXY_JWT_AUDIENCE` | yes | A value the token's `aud` must contain, normally the OAuth client ID of the gateway. |
+| `AUTH_PROXY_LOGOUT_URL` | yes | Where **Sign out** sends the browser, for example the oauth2-proxy `sign_out` URL. |
+
+An invalid or incomplete configuration stops `hibernator-ui` at startup, and the pod does not become Ready.
+
+### Enabling it with Helm
+
+The chart has no dedicated values for this mode. Set the variables through `ui.extraEnv`:
+
+```yaml
+ui:
+  extraEnv:
+    - name: AUTH_PROXY_ENABLED
+      value: "true"
+    - name: AUTH_PROXY_JWKS_URL
+      value: https://dex.example.com/keys
+    - name: AUTH_PROXY_JWT_ISSUER
+      value: https://dex.example.com
+    - name: AUTH_PROXY_JWT_AUDIENCE
+      value: hibernator-gateway
+    - name: AUTH_PROXY_LOGOUT_URL
+      value: https://hibernator.example.com/oauth2/sign_out
+```
+
+Leave `ui.oauth.existingSecret` unset, and `ui.publicUrl` too unless the gateway needs it for something else. The chart still creates `BFF_SESSION_SECRET` by default. `hibernator-ui` ignores it in this mode, so you can leave `ui.session` alone.
+
+### The gateway's part
+
+`hibernator-ui` has no service mesh to rely on, only the network, so the gateway has to do its share:
+
+- Send the Dex JWT in `Authorization: Bearer` on every request to `hibernator-ui`, and answer an unauthenticated browser request with `401` when it carries `Accept: application/json`. The page's own API calls send that header; the gateway should send a browser navigation to sign-in instead.
+- Strip `X-Auth-Request-*` and `X-Hibernator-*` from incoming requests. `hibernator-ui` ignores them anyway, but a NetworkPolicy that only lets the gateway reach the UI pod keeps the token check the only way in.
+- When serving under a path prefix, follow [Deploying with a path prefix](#deploying-with-a-path-prefix).
+
+### What `hibernator-api` receives
+
+`hibernator-ui` never forwards the Dex token. For each API call it removes the incoming `Authorization`, `Cookie`, `X-Forwarded-*`, `X-Auth-Request-*` and `X-Hibernator-*` headers, then sends its own ServiceAccount token plus `X-Hibernator-User`, `X-Hibernator-Email` and `X-Hibernator-Groups`, taken from the verified claims. `hibernator-api` then trusts those headers exactly as described in [Sessions and API Authentication](#sessions-and-api-authentication).
+
+The user name and the groups reach [Access Control](#access-control) as they are in the token, with no prefix. Bind roles to the `preferred_username` value or to a Dex group name directly:
+
+```csv
+g, alice, role:admin
+g, platform-admins, role:admin
+```
+
+### Sign-in and sign-out in this mode
+
+- `GET /api/auth/me` returns `{ "subject", "email", "groups" }` from the verified token. It is available in every mode. It answers `401` for a missing, invalid or expired token, `403` for a valid token with no usable identity and `503` for a misconfiguration.
+- The sign-in, callback, refresh and development sign-in routes answer `404`. `GET /api/auth/providers` returns `{ "providers": [], "mode": "auth-proxy" }`.
+- **Sign out** navigates to `GET /api/auth/logout`, which redirects to `AUTH_PROXY_LOGOUT_URL`. A cross-site request is sent to the console root instead, so another site cannot sign users out. `POST /api/auth/logout` answers `{ "redirectUrl": "<AUTH_PROXY_LOGOUT_URL>" }`.
+- When the SSO session ends, an API call answers `401` and the page reloads once so the gateway can send the browser through sign-in. Reloads are capped at two per five minutes, so a misbehaving gateway cannot cause a loop.
+- If the key set cannot be fetched (timeout, network error, bad response), `hibernator-ui` answers `503` and shows an "Authentication service unavailable" panel instead of treating the token as invalid. Keys it already holds keep working during the outage.
+
+To see this mode work without Dex or oauth2-proxy, run `make demo-ui-auth-proxy` from a checkout of the repository. It starts a throwaway local cluster with demo data and a mock SSO gateway with a sign-in page; add `DEMO_PREFIX=/hibernator` to serve it under a path prefix. The gateway is a demo mock and must not be used outside local development.
+
 ## Access Control
 
 Access is decided by a [Casbin](https://casbin.org) policy, written in the same style as Argo CD RBAC and stored in a ConfigMap (`apiServer.rbacPolicy.configMapName`, default `hibernator-rbac-cm`). `hibernator-api` reloads it when the ConfigMap changes, so no restart is needed.
@@ -337,6 +420,8 @@ Bind roles to the identities `hibernator-ui` puts in the token:
 | `org:<org>` | GitHub organization membership |
 | `group:<full/group/path>` | GitLab group membership |
 | `github:<login>` / `gitlab:<username>` | A single user |
+
+In [auth proxy mode](#delegating-sign-in-to-an-auth-proxy) the subjects are the raw token values instead: the `preferred_username` claim for a user and each entry of the `groups` claim for a group.
 
 ### Default policy
 
@@ -451,6 +536,13 @@ Set `ui.publicUrl` to the address users type in the browser. It is used to build
 
 The session cookie is marked `Secure` when the UI runs in production mode, which the chart image does. `BFF_COOKIE_SECURE=true` or `false`, set through `ui.extraEnv`, overrides that.
 
+## Deploying with a path prefix
+
+!!! warning "Two gateway routes are required"
+    To serve the console under a path prefix (for example `https://example.com/team-a/hibernator/`), route `/<prefix>/*` to `hibernator-ui` with the prefix stripped and `X-Forwarded-Prefix: /<prefix>` set (overwrite any client value), **and** route `/_hibernator/*` to the same pod without stripping. The image is built once; its JavaScript, CSS and fonts always load from the fixed `/_hibernator/_next/...` namespace, so one image works under any prefix. Without the asset route the page loads with no JavaScript or styling.
+
+The asset files are content-hashed and served as immutable, so they can be cached, and they contain no secrets, so that route may bypass your auth filter (your policy choice). With no gateway at all, nothing is needed. The build argument `BFF_ASSET_PREFIX` changes the namespace or disables it (`none`) for plain standalone use. Route tables and Gateway API and Traefik examples are in the [UI README](https://github.com/ardikabs/hibernator/blob/main/ui/README.md#serving-under-a-sub-path).
+
 ## Troubleshooting
 
 | Symptom | Likely cause |
@@ -468,6 +560,11 @@ The session cookie is marked `Secure` when the UI runs in production mode, which
 | Deleting a connector answers `409 connector_in_use` | A plan target or a `K8SCluster` still references it. The error and the detail page list them; change those first. |
 | A connector stays **Not probed** | No active plan uses it, so the controller skips it. Use it in a plan, or set `operator.connector.probeUnreferenced`. |
 | Pages do not update live, or the top bar stays on **Reconnecting…** | Check that `valkey.addr` is set when running several replicas, and that the Ingress does not buffer `text/event-stream` responses. |
+| Auth proxy mode: every request answers `401` | The token fails a check. Compare `AUTH_PROXY_JWT_ISSUER` (exact match) and `AUTH_PROXY_JWT_AUDIENCE` with the token's `iss` and `aud`, and check that the gateway sends `Authorization: Bearer` with the Dex token. |
+| Auth proxy mode: `403` after sign-in | The token has no `preferred_username`, or `groups` is not a JSON array of strings. Add the claims in Dex. |
+| Auth proxy mode: `503` with "Authentication service unavailable" | `hibernator-ui` cannot fetch `AUTH_PROXY_JWKS_URL`. Check that the pod can reach Dex and that the URL returns a key set. |
+| Auth proxy mode: pod never becomes Ready | An `AUTH_PROXY_*` value is missing or invalid. The pod log names it. |
+| Auth proxy mode: the page keeps showing the sign-in prompt | The gateway does not answer an expired session with `401` for `Accept: application/json`, or the reload limit (two per five minutes) was reached. Reload the page after signing in again. |
 | API answers `503` | `hibernator-api` could not complete a TokenReview, so check that the controller can reach the Kubernetes API and may `create` `tokenreviews`. |
 
 ## See Also

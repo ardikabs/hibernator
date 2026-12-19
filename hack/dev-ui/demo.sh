@@ -25,7 +25,27 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 DEMO_DIR="${ROOT}/hack/dev-ui/demo"
 API_PORT="${API_PORT:-8090}"
-UI_PORT="${UI_PORT:-3000}"
+# DEMO_AUTH=proxy runs the UI behind a mock SSO gateway (auth proxy mode) instead
+# of development sign-in. The gateway takes the user-facing port.
+DEMO_AUTH="${DEMO_AUTH:-devlogin}"
+DEMO_PREFIX="${DEMO_PREFIX:-}"
+GATEWAY_PORT="${GATEWAY_PORT:-3000}"
+case "${DEMO_AUTH}" in
+devlogin) UI_PORT="${UI_PORT:-3000}" ;;
+proxy) UI_PORT="${UI_PORT:-3001}" ;;
+*)
+  echo "error: DEMO_AUTH must be 'devlogin' or 'proxy', got '${DEMO_AUTH}'" >&2
+  exit 1
+  ;;
+esac
+if [[ -n "${DEMO_PREFIX}" && "${DEMO_AUTH}" != proxy ]]; then
+  echo "error: DEMO_PREFIX only applies with DEMO_AUTH=proxy" >&2
+  exit 1
+fi
+if [[ -n "${DEMO_PREFIX}" && ! "${DEMO_PREFIX}" =~ ^(/[A-Za-z0-9._-]+)+$ ]]; then
+  echo "error: DEMO_PREFIX must look like /hibernator" >&2
+  exit 1
+fi
 METRICS_PORT="${METRICS_PORT:-8080}"
 PROBE_PORT="${PROBE_PORT:-8081}"
 GRPC_PORT="${GRPC_PORT:-9444}"
@@ -90,7 +110,11 @@ wait_for() {
 for tool in go node npm; do
   command -v "${tool}" >/dev/null || die "${tool} is required"
 done
-for port in "${API_PORT}" "${UI_PORT}" "${METRICS_PORT}" "${PROBE_PORT}" "${GRPC_PORT}" "${WEBSOCKET_PORT}"; do
+ports=("${API_PORT}" "${UI_PORT}" "${METRICS_PORT}" "${PROBE_PORT}" "${GRPC_PORT}" "${WEBSOCKET_PORT}")
+if [[ "${DEMO_AUTH}" == proxy ]]; then
+  ports+=("${GATEWAY_PORT}")
+fi
+for port in "${ports[@]}"; do
   if nc -z localhost "${port}" 2>/dev/null; then
     die "port ${port} is already in use"
   fi
@@ -126,7 +150,11 @@ else
 fi
 sed -e "s|__VALID_FROM__|${valid_from}|g" -e "s|__VALID_UNTIL__|${valid_until}|g" \
   "${DEMO_DIR}/seed.yaml" | "${KUBECTL}" apply -f - >/dev/null
-"${KUBECTL}" apply -f "${DEMO_DIR}/rbac.yaml" >/dev/null
+if [[ "${DEMO_AUTH}" == proxy ]]; then
+  "${KUBECTL}" apply -f "${DEMO_DIR}/rbac-auth-proxy.yaml" >/dev/null
+else
+  "${KUBECTL}" apply -f "${DEMO_DIR}/rbac.yaml" >/dev/null
+fi
 
 echo "==> Creating the UI ServiceAccount and its token for hibernator-api"
 "${KUBECTL}" -n "${UI_NAMESPACE}" create serviceaccount "${UI_SERVICE_ACCOUNT}" >/dev/null
@@ -154,6 +182,61 @@ bin/demo-controller \
   >"${WORK}/controller.log" 2>&1 &
 PIDS+=($!)
 wait_for "hibernator-api" "${WORK}/controller.log" curl -fs "localhost:${API_PORT}/api/v1/healthz"
+
+if [[ "${DEMO_AUTH}" == proxy ]]; then
+  GATEWAY_BASE="http://localhost:${GATEWAY_PORT}"
+  echo "==> Starting Web UI on :${UI_PORT} (auth proxy mode, internal: only the gateway talks to it)"
+  (
+    cd ui
+    exec env \
+      HIBERNATOR_API_URL="http://localhost:${API_PORT}" \
+      "BFF_API_TOKEN_FILE=${WORK}/api-token" \
+      AUTH_PROXY_ENABLED=true \
+      "AUTH_PROXY_JWKS_URL=${GATEWAY_BASE}/_demo/keys" \
+      "AUTH_PROXY_JWT_ISSUER=${GATEWAY_BASE}/_demo" \
+      AUTH_PROXY_JWT_AUDIENCE=hibernator-demo \
+      "AUTH_PROXY_LOGOUT_URL=${GATEWAY_BASE}${DEMO_PREFIX}/_demo/sign_out" \
+      PORT="${UI_PORT}" \
+      ./node_modules/.bin/next dev
+  ) >"${WORK}/ui.log" 2>&1 &
+  PIDS+=($!)
+  # Without a token the UI answers 401 on its routes, so only wait for the port.
+  wait_for "the Web UI" "${WORK}/ui.log" nc -z localhost "${UI_PORT}"
+
+  echo "==> Starting mock SSO gateway on :${GATEWAY_PORT} (open this one in the browser)"
+  GATEWAY_PORT="${GATEWAY_PORT}" UI_URL="http://localhost:${UI_PORT}" PREFIX="${DEMO_PREFIX}" \
+    node hack/dev-ui/auth-proxy-gateway/gateway.mjs >"${WORK}/gateway.log" 2>&1 &
+  PIDS+=($!)
+  wait_for "the gateway" "${WORK}/gateway.log" curl -fs "localhost:${GATEWAY_PORT}/_demo/keys"
+
+  cat <<EOF
+
+Web UI ready behind the mock SSO gateway: ${GATEWAY_BASE}${DEMO_PREFIX}/
+
+The UI runs in auth proxy mode: it keeps no session and trusts the JWT the
+gateway sends. Open the page and pick a user on the demo sign-in page:
+
+  demo-admin  full access (group hibernator-admins)
+  alice       team-a only, to see access control at work (group team-a)
+  bob         on-call: read everything, suspend and resume team-a plans (group on-call)
+  carol       read-only: view everything, change nothing (group viewers)
+
+The access policy binds these raw user and group names, with no github: prefix.
+Open these in the browser to try the failure paths:
+
+  ${GATEWAY_BASE}${DEMO_PREFIX}/_demo/rotate-key             new signing key (unknown-kid refresh)
+  ${GATEWAY_BASE}${DEMO_PREFIX}/_demo/expire                 end your SSO session (next API call gets 401, page reloads)
+  ${GATEWAY_BASE}${DEMO_PREFIX}/_demo/jwks-down?seconds=30   JWKS answers 503 (UI shows its unavailable panel)
+
+Also try Sign out, and ${GATEWAY_BASE}${DEMO_PREFIX}/api/auth/me for your identity.
+The gateway is a mock for this demo, not a real SSO. The demo cluster runs no
+Jobs, so a plan inside its off-hours window stays Hibernating and has no logs.
+Press Ctrl-C to stop everything.
+EOF
+
+  wait
+  exit 0
+fi
 
 echo "==> Starting Web UI on :${UI_PORT}"
 (

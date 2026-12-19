@@ -15,7 +15,7 @@
   "dependencies": {
     "ioredis": "^6.1.1",
     "jose": "^6.0.10",
-    "next": "^15.3.2",
+    "next": "^16.5.3",
     "openapi-fetch": "^0.13.6",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
@@ -26,9 +26,9 @@
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
     "eslint": "^9.22.0",
-    "eslint-config-next": "^15.3.2",
+    "eslint-config-next": "^16.5.3",
     "openapi-typescript": "^7.6.1",
     "typescript": "^5.8.0",
-    "vitest": "^3.1.0"
+    "vitest": "^4.1.12"
   }
 }

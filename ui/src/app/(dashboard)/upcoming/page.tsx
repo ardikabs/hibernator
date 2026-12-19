@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import { AppLink } from "@/components/app-link";
 import { useCallback, useEffect, useState } from "react";
 import { FilterBar, FilterField } from "@/components/filter-bar";
 import { useFleetEvents } from "@/components/fleet-events-context";
@@ -115,9 +115,9 @@ export default function UpcomingEventsPage() {
           >
             {refreshing ? "Refreshing..." : "Refresh"}
           </button>
-          <Link href="/timeline" className="btn">
+          <AppLink href="/timeline" className="btn">
             Open Timeline
-          </Link>
+          </AppLink>
         </div>
       </div>
 
@@ -201,9 +201,9 @@ export default function UpcomingEventsPage() {
                 Clear namespace filter
               </button>
             ) : (
-              <Link href="/" className="btn">
+              <AppLink href="/" className="btn">
                 Back to Status Board
-              </Link>
+              </AppLink>
             )}
           </div>
         </div>
@@ -234,9 +234,9 @@ export default function UpcomingEventsPage() {
                     </td>
                     <td>
                       <div className="row">
-                        <Link href={planHref} style={{ fontWeight: 600 }}>
+                        <AppLink href={planHref} style={{ fontWeight: 600 }}>
                           {event.planName}
-                        </Link>
+                        </AppLink>
                         <span className="tag">{event.planNamespace}</span>
                       </div>
                     </td>

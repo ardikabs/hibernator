@@ -10,6 +10,10 @@ WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 ENV NEXT_TELEMETRY_DISABLED=1
+# Fixed asset namespace baked into the HTML at build time, so one image serves any user prefix.
+# Use --build-arg BFF_ASSET_PREFIX=none for plain standalone use. See README "Serving under a sub-path".
+ARG BFF_ASSET_PREFIX=/_hibernator
+ENV BFF_ASSET_PREFIX=$BFF_ASSET_PREFIX
 RUN mkdir -p public && npm run build
 
 FROM node:26-alpine AS runner

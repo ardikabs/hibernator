@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import { AppLink } from "@/components/app-link";
 import { usePathname } from "next/navigation";
 import type { ReactNode } from "react";
 import { SessionKeeper } from "./session-keeper";
@@ -8,6 +8,7 @@ import { SignOutButton } from "./sign-out-button";
 import { SyncIndicator } from "./sync-indicator";
 import { AppFooter } from "./app-footer";
 import { BrandMarkContent } from "./brand-mark";
+import { stripBasePath } from "@/lib/base-path";
 import { useTimezonePreference, type TimezoneDisplayMode } from "./timezone-context";
 
 export interface DashboardPrincipal {
@@ -26,6 +27,7 @@ export interface DashboardSession {
 export interface DashboardShellProps {
   principal: DashboardPrincipal;
   session?: DashboardSession;
+  basePath?: string;
   children: ReactNode;
 }
 
@@ -63,8 +65,9 @@ const NAV_ITEMS: readonly NavItem[] = [
   },
 ];
 
-export function DashboardShell({ principal, session, children }: DashboardShellProps) {
-  const pathname = usePathname() || "/";
+export function DashboardShell({ principal, session, basePath = "", children }: DashboardShellProps) {
+  // Set during render, before any child effect issues a request; both setters are idempotent.
+  const pathname = stripBasePath(usePathname() || "/", basePath);
   const { mode, setMode, viewerTimezone } = useTimezonePreference();
   const displayIdentity = principal.email?.trim() || principal.subject;
   const identityTitle =
@@ -78,22 +81,22 @@ export function DashboardShell({ principal, session, children }: DashboardShellP
       <header className="topbar">
         <div className="topbar__inner">
           <div className="topbar__brand-nav">
-            <Link href="/" className="brand-mark">
+            <AppLink href="/" className="brand-mark">
               <BrandMarkContent />
-            </Link>
+            </AppLink>
 
             <nav className="nav-links" aria-label="Primary navigation">
               {NAV_ITEMS.map((item) => {
                 const active = item.matches(pathname);
                 return (
-                  <Link
+                  <AppLink
                     key={item.href}
                     href={item.href}
                     className={`nav-link${active ? " nav-link--active" : ""}`}
                     aria-current={active ? "page" : undefined}
                   >
                     {item.label}
-                  </Link>
+                  </AppLink>
                 );
               })}
             </nav>

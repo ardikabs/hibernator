@@ -13,6 +13,27 @@ export interface ProxyOptions {
 const FORWARDED_REQUEST_HEADERS = ["accept", "content-type", "last-event-id", "cache-control"] as const;
 
 // Statuses that must not carry a body; the Response constructor throws if given one.
+// Defence in depth: never let a client-supplied identity or credential header
+// reach hibernator-api, whatever the allowlist above is changed to.
+function isUntrustedHeader(name: string): boolean {
+  const n = name.toLowerCase();
+  return (
+    n === "authorization" ||
+    n === "cookie" ||
+    n.startsWith("x-forwarded-") ||
+    n.startsWith("x-auth-request-") ||
+    n.startsWith("x-hibernator-")
+  );
+}
+
+export function stripUntrusted(headers: Headers): void {
+  for (const name of [...headers.keys()]) {
+    if (isUntrustedHeader(name)) {
+      headers.delete(name);
+    }
+  }
+}
+
 const NULL_BODY_STATUSES = new Set([204, 205, 304]);
 
 // Non-standard "client closed request" status (nginx); nobody reads it, but it
@@ -97,7 +118,7 @@ export async function proxyToApiServer(
   const token = parseCookieValue(request.headers.get("cookie"), opts.tokenCookieName ?? TOKEN_COOKIE_NAME);
   let outcome;
   try {
-    outcome = await opts.upstreamAuth(token);
+    outcome = await opts.upstreamAuth(token, request);
   } catch {
     // The reason (for example a token file path) stays in the server, not in the response.
     return Response.json(
@@ -106,8 +127,15 @@ export async function proxyToApiServer(
     );
   }
   if (!outcome.ok) {
+    if (outcome.status === 403) {
+      return Response.json(
+        { code: "forbidden", message: outcome.message ?? "access denied" },
+        { status: 403 },
+      );
+    }
     return Response.json({ code: "unauthorized", message: "sign in required" }, { status: 401 });
   }
+  stripUntrusted(headers);
   for (const [name, value] of Object.entries(outcome.headers)) {
     headers.set(name, value);
   }
