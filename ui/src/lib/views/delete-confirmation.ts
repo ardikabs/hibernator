@@ -1,7 +1,22 @@
 // What the delete dialogs say will happen, so the person deleting knows what they are
 // giving up before typing the name. Each line matches what the controller actually does on
 // delete (internal/provider/processor/plan/state/state_lifecycle.go handleDelete).
-import type { HibernatePlan, ScheduleException } from "@/lib/api/types";
+import type { HibernatePlan, ParsedApiError, ScheduleException } from "@/lib/api/types";
+
+/**
+ * Non-retriable delete failures (403 Forbidden, 409 Conflict) should close the confirmation
+ * modal and surface as a page-level error banner, matching the edit experience.
+ */
+export function shouldSurfaceDeleteErrorOnPage(error: ParsedApiError): boolean {
+  return error.status === 403 || error.status === 409;
+}
+
+/** Formats a delete failure for a page-level error notice banner. */
+export function formatDeleteErrorNotice(error: ParsedApiError): string {
+  return error.status === 409
+    ? `409 Conflict: ${error.message}`
+    : `Error (${error.status}): ${error.message}`;
+}
 
 /** The name must be typed exactly; surrounding spaces from a paste are forgiven. */
 export function deleteConfirmationMatches(typed: string, name: string): boolean {

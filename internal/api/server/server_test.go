@@ -390,7 +390,7 @@ func TestHealthzAndMe(t *testing.T) {
 	assert.Equal(t, v1.HealthStatusDegraded, health.Status)
 	assert.Equal(t, v1.ValkeyHealthStatusUnavailable, health.Valkey.Status)
 
-	// /me returns principal and scoped Casbin capabilities.
+	// /me returns principal, effective roles, and scoped Casbin capabilities.
 	teamAToken := mintToken("github:bob", "group:team-a")
 	rec = doReq(t, env.handler, http.MethodGet, "/api/v1/me", teamAToken, nil)
 	require.Equal(t, http.StatusOK, rec.Code)
@@ -398,6 +398,7 @@ func TestHealthzAndMe(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &me))
 	assert.Equal(t, "github:bob", me.Subject)
 	assert.Equal(t, []string{"group:team-a"}, me.Groups)
+	assert.Equal(t, []string{"role:team-a-rw"}, me.Roles)
 	require.NotEmpty(t, me.Permissions.Rules)
 
 	// The deleted revoke endpoint is not routable any more.

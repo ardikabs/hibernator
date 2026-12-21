@@ -31,6 +31,9 @@
   --night-line: #26395a;
   --night-text: #e6ecf5;
   --night-muted: #a9b8cc;
+  --night-accent-bg: #1f3a60;
+  --night-accent-line: #3a5a8c;
+  --night-accent-text: #dceaff;
   --lantern: #f2c14e;
   --lantern-strong: #e0aa2c;
   --lantern-ink: #1b1404;
@@ -398,18 +401,195 @@ pre,
   color: var(--night-muted);
 }
 
-/* On narrow screens the badge can sit anywhere in the wrapped controls, so the popover hangs from
-   the whole band instead (.topbar is sticky, so it is the containing block) and spans its width. */
+.user-identity {
+  position: relative;
+  display: inline-flex;
+}
+
+.user-identity__trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-height: 36px;
+  font: inherit;
+  font-size: var(--text-sm);
+  color: var(--night-text);
+  padding: 0.35rem 0.7rem;
+  border: 1px solid var(--night-line);
+  border-radius: var(--radius-sm);
+  background: var(--night-raised);
+  white-space: nowrap;
+  cursor: pointer;
+  max-width: 18rem;
+}
+
+.user-identity__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.user-identity__trigger:hover,
+.user-identity__trigger[aria-expanded="true"] {
+  border-color: var(--night-muted);
+  background: var(--night-line);
+}
+
+.user-identity__trigger:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* Below the trigger, right-aligned so it stays inside the viewport. Uses night tokens in both
+   themes to match the topbar band and sync popover. */
+.user-identity__card {
+  position: absolute;
+  top: calc(100% + 0.5rem);
+  right: 0;
+  z-index: 30;
+  min-width: 18rem;
+  max-width: min(24rem, calc(100vw - 2rem));
+  padding: 0.85rem 1rem;
+  background: var(--night-raised);
+  color: var(--night-text);
+  border: 1px solid var(--night-line);
+  border-radius: var(--radius-md);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  font-size: var(--text-sm);
+  line-height: 1.45;
+  white-space: normal;
+}
+
+/* Bridges the gap so moving the pointer from the trigger to the card keeps it open. */
+.user-identity__card::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -0.5rem;
+  height: 0.5rem;
+}
+
+.user-identity__header {
+  padding-bottom: 0.65rem;
+  margin-bottom: 0.65rem;
+  border-bottom: 1px solid var(--night-line);
+}
+
+.user-identity__eyebrow {
+  display: block;
+  font-size: var(--text-xs);
+  color: var(--night-muted);
+  margin-bottom: 0.15rem;
+}
+
+.user-identity__email {
+  font-size: var(--text-md);
+  font-weight: 600;
+  color: var(--night-text);
+  overflow-wrap: anywhere;
+}
+
+.user-identity__rows {
+  display: grid;
+  gap: 0.6rem;
+  margin: 0;
+}
+
+.user-identity__row {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.user-identity__row dt {
+  font-size: var(--text-xs);
+  color: var(--night-muted);
+}
+
+.user-identity__row dd {
+  margin: 0;
+  color: var(--night-text);
+  overflow-wrap: anywhere;
+}
+
+.user-identity__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.user-identity__chips--scroll {
+  max-height: 9rem;
+  overflow-y: auto;
+}
+
+.user-identity__chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.12rem 0.45rem;
+  border-radius: var(--radius-sm);
+  background: var(--night);
+  border: 1px solid var(--night-line);
+  color: var(--night-text);
+  font-size: var(--text-xs);
+  word-break: break-all;
+}
+
+.user-identity__chip--role {
+  background: var(--night-accent-bg);
+  border-color: var(--night-accent-line);
+  color: var(--night-accent-text);
+  font-weight: 600;
+}
+
+.user-identity__empty {
+  color: var(--night-muted);
+  font-style: italic;
+}
+
+.user-identity__error {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.user-identity__retry {
+  padding: 0.12rem 0.45rem;
+  border: 1px solid var(--night-line);
+  border-radius: var(--radius-sm);
+  background: var(--night);
+  color: var(--night-text);
+  font: inherit;
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+
+.user-identity__retry:hover {
+  border-color: var(--night-muted);
+  background: var(--night-line);
+}
+
+/* On narrow screens the badges can sit anywhere in the wrapped controls, so their popovers hang
+   from the whole band instead (.topbar is sticky, so it is the containing block) and span its width. */
 @media (max-width: 720px) {
-  .sync-indicator {
+  .sync-indicator,
+  .user-identity {
     position: static;
   }
 
-  .sync-indicator__popover {
+  .user-identity__trigger {
+    min-height: 44px;
+  }
+
+  .sync-indicator__popover,
+  .user-identity__card {
     top: calc(100% + 0.25rem);
     left: 1rem;
     right: 1rem;
     width: auto;
+    min-width: 0;
     max-width: none;
   }
 }

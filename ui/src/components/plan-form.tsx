@@ -1,8 +1,11 @@
 "use client";
 
 import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog";
-import { describePlanDeletion } from "@/lib/views/delete-confirmation";
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import {
+  describePlanDeletion,
+  shouldSurfaceDeleteErrorOnPage,
+} from "@/lib/views/delete-confirmation";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { useBasePath } from "@/components/base-path-context";
 import { withBasePath } from "@/lib/base-path";
 import { AppLink } from "@/components/app-link";
@@ -207,6 +210,7 @@ export function PlanForm({ mode, initialPlan, onSuccess, onDeleted }: PlanFormPr
 
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [confirmDelete, setConfirmDelete] = useState<boolean>(false);
+  const errorBannerRef = useRef<HTMLDivElement>(null);
   const [validationError, setValidationError] = useState<string>("");
   const [apiError, setApiError] = useState<ParsedApiError | null>(null);
   const [showYaml, setShowYaml] = useState<boolean>(false);
@@ -561,6 +565,21 @@ export function PlanForm({ mode, initialPlan, onSuccess, onDeleted }: PlanFormPr
     }
   }
 
+  function handleDeleteError(error: ParsedApiError): boolean {
+    if (shouldSurfaceDeleteErrorOnPage(error)) {
+      setConfirmDelete(false);
+      setApiError(error);
+      return true;
+    }
+    return false;
+  }
+
+  useEffect(() => {
+    if (apiError) {
+      errorBannerRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  }, [apiError]);
+
   function afterDelete() {
     if (onDeleted) {
       onDeleted();
@@ -582,6 +601,7 @@ export function PlanForm({ mode, initialPlan, onSuccess, onDeleted }: PlanFormPr
   const targetNameOptions = targets.map((t) => t.name.trim()).filter(Boolean);
 
   return (
+    <>
     <form className="stack" onSubmit={handleSubmit} noValidate>
       {isEdit && ownership ? (
         <div className="row" style={{ justifyContent: "space-between" }}>
@@ -622,7 +642,7 @@ export function PlanForm({ mode, initialPlan, onSuccess, onDeleted }: PlanFormPr
       ) : null}
 
       {apiError && apiError.status === 409 ? (
-        <div className="banner banner--error" role="alert" data-conflict-error="true">
+        <div ref={errorBannerRef} className="banner banner--error" role="alert" data-conflict-error="true">
           <strong>409 Conflict: </strong>
           <span>{apiError.message}</span>
           {apiError.ownership ? (
@@ -636,7 +656,7 @@ export function PlanForm({ mode, initialPlan, onSuccess, onDeleted }: PlanFormPr
       ) : null}
 
       {apiError && apiError.status !== 409 ? (
-        <div className="banner banner--error" role="alert">
+        <div ref={errorBannerRef} className="banner banner--error" role="alert">
           <strong>Error ({apiError.status}): </strong>
           <span>{apiError.message}</span>
         </div>
@@ -1420,20 +1440,22 @@ export function PlanForm({ mode, initialPlan, onSuccess, onDeleted }: PlanFormPr
             >
               Delete Plan
             </button>
-            {confirmDelete && initialPlan ? (
-              <ConfirmDeleteDialog
-                noun="plan"
-                namespace={initialPlan.metadata.namespace}
-                name={initialPlan.metadata.name}
-                consequences={describePlanDeletion(initialPlan)}
-                onConfirm={deleteResource}
-                onCancel={() => setConfirmDelete(false)}
-                onDeleted={afterDelete}
-              />
-            ) : null}
           </div>
         ) : null}
       </div>
     </form>
+    {isEdit && confirmDelete && initialPlan ? (
+      <ConfirmDeleteDialog
+        noun="plan"
+        namespace={initialPlan.metadata.namespace}
+        name={initialPlan.metadata.name}
+        consequences={describePlanDeletion(initialPlan)}
+        onConfirm={deleteResource}
+        onError={handleDeleteError}
+        onCancel={() => setConfirmDelete(false)}
+        onDeleted={afterDelete}
+      />
+    ) : null}
+    </>
   );
 }

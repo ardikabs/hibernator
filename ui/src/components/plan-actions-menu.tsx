@@ -13,7 +13,6 @@ import {
 import { createBrowserApiClient } from "@/lib/api/client";
 import {
   parseApiError,
-  type CurrentUserResponse,
   type OverridePhaseTarget,
   type ParsedApiError,
   type PlanAction,
@@ -32,45 +31,11 @@ import {
   type PlanActionContext,
   type PlanActionOption,
 } from "@/lib/views/plan-actions";
+import { useCurrentUser } from "@/lib/auth/use-current-user";
 import { useTimezonePreference } from "./timezone-context";
 import { formatInTimezone } from "./timezone-timestamp";
 
-// /me is the same for every row of a page, so it is fetched once and shared.
-let currentUserRequest: Promise<CurrentUserResponse | null> | null = null;
-
-function loadCurrentUser(): Promise<CurrentUserResponse | null> {
-  if (!currentUserRequest) {
-    currentUserRequest = createBrowserApiClient()
-      .GET("/api/v1/me")
-      .then((res) => res.data ?? null)
-      .catch(() => null)
-      .then((me) => {
-        if (!me) {
-          // Let the next mount try again instead of caching a failure.
-          currentUserRequest = null;
-        }
-        return me;
-      });
-  }
-  return currentUserRequest;
-}
-
-/** The signed-in user's /me, or null while loading or when it failed. */
-export function useCurrentUser(): CurrentUserResponse | null {
-  const [me, setMe] = useState<CurrentUserResponse | null>(null);
-  useEffect(() => {
-    let cancelled = false;
-    void loadCurrentUser().then((value) => {
-      if (!cancelled) {
-        setMe(value);
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-  return me;
-}
+export { useCurrentUser };
 
 export interface PlanActionsMenuProps {
   namespace: string;

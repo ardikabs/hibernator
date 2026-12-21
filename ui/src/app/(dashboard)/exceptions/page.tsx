@@ -1,9 +1,13 @@
 "use client";
 
 import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog";
-import { describeExceptionDeletion } from "@/lib/views/delete-confirmation";
+import {
+  describeExceptionDeletion,
+  formatDeleteErrorNotice,
+  shouldSurfaceDeleteErrorOnPage,
+} from "@/lib/views/delete-confirmation";
 import { AppLink } from "@/components/app-link";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Combobox } from "@/components/combobox";
 import { FilterBar, FilterField } from "@/components/filter-bar";
 import { useFleetEvents } from "@/components/fleet-events-context";
@@ -57,6 +61,13 @@ export default function ExceptionsOverviewPage() {
   const { revision, lastEvent } = useFleetEvents();
   const [filters, setFilters] = useState<ExceptionFilters>(DEFAULT_EXCEPTION_FILTERS);
   const [notice, setNotice] = useState<{ kind: "success" | "error"; message: string } | null>(null);
+  const noticeRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (notice?.kind === "error") {
+      noticeRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  }, [notice]);
   const me = useCurrentUser();
   const canDelete = Boolean(
     me?.permissions.rules.some((r) => r.resource === "exceptions" && r.actions.includes("delete")),
@@ -400,6 +411,7 @@ export default function ExceptionsOverviewPage() {
 
       {notice ? (
         <div
+          ref={noticeRef}
           className={`banner ${notice.kind === "success" ? "banner--success" : "banner--error"}`}
           role={notice.kind === "success" ? "status" : "alert"}
         >
@@ -621,6 +633,17 @@ function DeleteExceptionButton({
           name={name}
           consequences={describeExceptionDeletion(exception)}
           onConfirm={remove}
+          onError={(err) => {
+            if (shouldSurfaceDeleteErrorOnPage(err)) {
+              setConfirming(false);
+              onDone({
+                kind: "error",
+                message: formatDeleteErrorNotice(err),
+              });
+              return true;
+            }
+            return false;
+          }}
           onCancel={() => setConfirming(false)}
           onDeleted={() => {
             setConfirming(false);

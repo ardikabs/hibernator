@@ -25,6 +25,12 @@ export interface ConfirmDeleteDialogProps {
   errorExtra?: (error: ParsedApiError) => ReactNode;
   /** Deletes the resource. Resolves to an error to show in the dialog, or null when it worked. */
   onConfirm: () => Promise<ParsedApiError | null>;
+  /**
+   * Optional handler invoked when onConfirm returns an error. Returning true signals that the
+   * caller has surfaced the error (for example via a page banner) and closes the dialog instead
+   * of keeping it open.
+   */
+  onError?: (error: ParsedApiError) => boolean | void;
   /** The dialog was dismissed without deleting. */
   onCancel: () => void;
   /** The resource was deleted; the caller navigates or refreshes. */
@@ -47,6 +53,7 @@ export function ConfirmDeleteDialog({
   extra,
   errorExtra,
   onConfirm,
+  onError,
   onCancel,
   onDeleted,
 }: ConfirmDeleteDialogProps) {
@@ -67,6 +74,7 @@ export function ConfirmDeleteDialog({
 
   async function onSubmit(event: React.FormEvent) {
     event.preventDefault();
+    event.stopPropagation();
     if (!matches || deleting) {
       return;
     }
@@ -75,6 +83,10 @@ export function ConfirmDeleteDialog({
     const result = await onConfirm();
     setDeleting(false);
     if (result) {
+      if (onError?.(result) === true) {
+        dialogRef.current?.close();
+        return;
+      }
       setError(result);
       return;
     }

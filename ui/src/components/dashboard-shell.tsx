@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 import { SessionKeeper } from "./session-keeper";
 import { SignOutButton } from "./sign-out-button";
 import { SyncIndicator } from "./sync-indicator";
+import { UserIdentityBadge } from "./user-identity-badge";
 import { AppFooter } from "./app-footer";
 import { BrandMarkContent } from "./brand-mark";
 import { stripBasePath } from "@/lib/base-path";
@@ -69,11 +70,6 @@ export function DashboardShell({ principal, session, basePath = "", children }: 
   // Set during render, before any child effect issues a request; both setters are idempotent.
   const pathname = stripBasePath(usePathname() || "/", basePath);
   const { mode, setMode, viewerTimezone } = useTimezonePreference();
-  const displayIdentity = principal.email?.trim() || principal.subject;
-  const identityTitle =
-    principal.groups.length > 0
-      ? `${principal.subject} (${principal.groups.join(", ")})`
-      : principal.subject;
 
   return (
     <div className="app-shell">
@@ -120,9 +116,7 @@ export function DashboardShell({ principal, session, basePath = "", children }: 
 
             <SyncIndicator />
 
-            <span className="tag" title={identityTitle}>
-              {displayIdentity}
-            </span>
+            <UserIdentityBadge principal={principal} />
 
             <SignOutButton />
           </div>

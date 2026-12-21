@@ -568,3 +568,62 @@ g, github:carol, role:restricted
 		}
 	}
 }
+
+func TestEnforcerEffectiveRoles(t *testing.T) {
+	policy := `
+p, role:admin, *, *, */*, allow
+p, role:dev, plans, *, dev-*/*, allow
+p, role:readonly, plans, get, */*, allow
+
+g, role:dev, role:readonly
+g, role:ops, role:dev
+g, group:devs, role:dev
+g, group:ops, role:ops
+g, github:alice, role:admin
+g, role:cycle-a, role:cycle-b
+g, role:cycle-b, role:cycle-a
+g, group:cyclic, role:cycle-a
+`
+	enf, err := NewEnforcer(policy, "role:readonly")
+	require.NoError(t, err)
+
+	assert.Empty(t, enf.EffectiveRoles(nil))
+	var nilEnf *Enforcer
+	assert.Empty(t, nilEnf.EffectiveRoles(&Principal{Subject: "github:alice"}))
+
+	// Direct subject role + defaultRole, sorted and deduplicated.
+	assert.Equal(t,
+		[]string{"role:admin", "role:readonly"},
+		enf.EffectiveRoles(&Principal{Subject: "github:alice"}),
+	)
+
+	// Transitive group role chain deduplicated with defaultRole.
+	assert.Equal(t,
+		[]string{"role:dev", "role:ops", "role:readonly"},
+		enf.EffectiveRoles(&Principal{Subject: "github:bob", Groups: []string{"group:ops"}}),
+	)
+
+	// Fallback to defaultRole only when no g rule matches.
+	assert.Equal(t,
+		[]string{"role:readonly"},
+		enf.EffectiveRoles(&Principal{Subject: "github:stranger", Groups: []string{"group:unknown"}}),
+	)
+
+	// Spoofed role: claims never grant roles; only policy.default applies.
+	assert.Equal(t,
+		[]string{"role:readonly"},
+		enf.EffectiveRoles(&Principal{Subject: "role:admin", Groups: []string{"ROLE:ops"}}),
+	)
+
+	// Cyclic g rules terminate cleanly.
+	assert.Equal(t,
+		[]string{"role:cycle-a", "role:cycle-b", "role:readonly"},
+		enf.EffectiveRoles(&Principal{Subject: "github:carol", Groups: []string{"group:cyclic"}}),
+	)
+
+	// Without defaultRole, unmatched principals and spoofed role: claims get empty slice.
+	noDefault, err := NewEnforcer(policy, "")
+	require.NoError(t, err)
+	assert.Empty(t, noDefault.EffectiveRoles(&Principal{Subject: "github:stranger"}))
+	assert.Empty(t, noDefault.EffectiveRoles(&Principal{Subject: "role:admin", Groups: []string{"role:ops"}}))
+}

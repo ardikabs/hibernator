@@ -4,6 +4,8 @@ import {
   deleteConfirmationMatches,
   describeExceptionDeletion,
   describePlanDeletion,
+  formatDeleteErrorNotice,
+  shouldSurfaceDeleteErrorOnPage,
 } from "@/lib/views/delete-confirmation";
 
 const plan = (phase: string) =>
@@ -56,5 +58,22 @@ describe("describeExceptionDeletion", () => {
 
   it("says a pending exception never takes effect", () => {
     expect(describeExceptionDeletion(exception("Pending"))[0]).toMatch(/hasn't started yet/);
+  });
+});
+
+describe("delete error banner policy", () => {
+  it("surfaces 403 and 409 on the page banner while keeping transient errors in the dialog", () => {
+    expect(shouldSurfaceDeleteErrorOnPage({ status: 403, code: "forbidden", message: "insufficient permissions" })).toBe(true);
+    expect(shouldSurfaceDeleteErrorOnPage({ status: 409, code: "gitops_managed", message: "managed by Argo CD" })).toBe(true);
+    expect(shouldSurfaceDeleteErrorOnPage({ status: 500, code: "network_error", message: "boom" })).toBe(false);
+  });
+
+  it("formats 403 and 409 notices consistently with form error banners", () => {
+    expect(
+      formatDeleteErrorNotice({ status: 403, code: "forbidden", message: "insufficient permissions" }),
+    ).toBe("Error (403): insufficient permissions");
+    expect(
+      formatDeleteErrorNotice({ status: 409, code: "gitops_managed", message: "managed by Argo CD" }),
+    ).toBe("409 Conflict: managed by Argo CD");
   });
 });
