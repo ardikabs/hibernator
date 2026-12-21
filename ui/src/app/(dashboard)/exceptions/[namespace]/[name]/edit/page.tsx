@@ -1,8 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import Link from "next/link";
-import { useParams, useRouter } from "next/navigation";
+import { AppLink } from "@/components/app-link";
+import { useParams } from "next/navigation";
+import { useAppRouter } from "@/components/use-app-router";
 import { createBrowserApiClient } from "@/lib/api/client";
 import { parseApiError, type ParsedApiError, type ScheduleException } from "@/lib/api/types";
 import { ExceptionForm } from "@/components/exception-form";
@@ -18,7 +19,7 @@ function decodeParam(value: string | string[] | undefined): string {
 
 export default function EditExceptionPage() {
   const params = useParams<{ namespace: string; name: string }>();
-  const router = useRouter();
+  const router = useAppRouter();
   const namespace = decodeParam(params?.namespace);
   const name = decodeParam(params?.name);
 
@@ -78,7 +79,7 @@ export default function EditExceptionPage() {
     return (
       <div className="stack">
         <nav className="breadcrumb" aria-label="Breadcrumb">
-          <Link href="/exceptions">ScheduleExceptions</Link>
+          <AppLink href="/exceptions">ScheduleExceptions</AppLink>
           <span>/</span>
           <span>
             {namespace}/{name}
@@ -95,9 +96,9 @@ export default function EditExceptionPage() {
             <button type="button" className="btn btn--primary" onClick={() => void loadException()}>
               Retry
             </button>
-            <Link href="/exceptions" className="btn">
+            <AppLink href="/exceptions" className="btn">
               Back to ScheduleExceptions
-            </Link>
+            </AppLink>
           </div>
         </div>
       </div>
@@ -108,7 +109,7 @@ export default function EditExceptionPage() {
     <div className="stack">
       <div>
         <nav className="breadcrumb" aria-label="Breadcrumb">
-          <Link href="/exceptions">ScheduleExceptions</Link>
+          <AppLink href="/exceptions">ScheduleExceptions</AppLink>
           <span>/</span>
           <span>
             {exception.metadata.namespace}/{exception.metadata.name}

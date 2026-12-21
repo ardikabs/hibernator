@@ -1,4 +1,4 @@
-import Link from "next/link";
+import { AppLink } from "@/components/app-link";
 
 export type FleetSetupStep = "connector" | "plan" | "unknown";
 
@@ -14,9 +14,9 @@ export function FleetSetupState({ step }: { step: FleetSetupStep }) {
           and not failing its probe, create a plan that uses it.
         </p>
         <div className="actions" style={{ justifyContent: "center" }}>
-          <Link href="/connectors/new" className="btn btn--primary">
+          <AppLink href="/connectors/new" className="btn btn--primary">
             New connector
-          </Link>
+          </AppLink>
         </div>
       </div>
     );
@@ -31,9 +31,9 @@ export function FleetSetupState({ step }: { step: FleetSetupStep }) {
           probes a connector once a plan uses it. Plans that only use the noop executor need no connector.
         </p>
         <div className="actions" style={{ justifyContent: "center" }}>
-          <Link href="/plans/new" className="btn btn--primary">
+          <AppLink href="/plans/new" className="btn btn--primary">
             Create HibernatePlan
-          </Link>
+          </AppLink>
         </div>
       </div>
     );
@@ -44,12 +44,12 @@ export function FleetSetupState({ step }: { step: FleetSetupStep }) {
       <p className="state-box__title">No HibernatePlans found</p>
       <p className="state-box__message">
         No HibernatePlans are visible to your account. Create a plan, or check that a ready{" "}
-        <Link href="/connectors">connector</Link> exists and that you can read the plan&apos;s namespace.
+        <AppLink href="/connectors">connector</AppLink> exists and that you can read the plan&apos;s namespace.
       </p>
       <div className="actions" style={{ justifyContent: "center" }}>
-        <Link href="/plans/new" className="btn btn--primary">
+        <AppLink href="/plans/new" className="btn btn--primary">
           Create HibernatePlan
-        </Link>
+        </AppLink>
       </div>
     </div>
   );

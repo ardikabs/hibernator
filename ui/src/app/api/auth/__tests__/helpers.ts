@@ -36,7 +36,7 @@ export function parseSetCookies(response: Response): Record<string, ParsedCookie
 }
 
 export function cookieNames(response: Response): string[] {
-  return Object.keys(parseSetCookies(response)).map((key) => key.split(" ")[0]).sort();
+  return [...new Set(Object.keys(parseSetCookies(response)).map((key) => key.split(" ")[0]))].sort();
 }
 
 export function refreshModeEnv(opts: { enforce?: boolean } = {}): void {
@@ -60,5 +60,18 @@ export function unavailableStore(): SessionStore {
   const fail = async (): Promise<never> => {
     throw new SessionStoreUnavailableError();
   };
-  return { create: fail, refresh: fail, revoke: fail };
+  return { create: fail, refresh: fail, revoke: fail, exists: fail };
+}
+
+// Asserts the refresh cookie is expired on the current path and on every path older builds used.
+export function expectRefreshCleared(
+  cookies: Record<string, ParsedCookie>,
+  expectPaths: string[] = ["/api/auth", "/api/auth/refresh"],
+): void {
+  for (const path of expectPaths) {
+    const cookie = cookies[`hibernator_refresh ${path}`];
+    if (!cookie || cookie.maxAge !== 0 || cookie.value !== "") {
+      throw new Error(`hibernator_refresh not cleared on ${path}: ${JSON.stringify(Object.keys(cookies))}`);
+    }
+  }
 }

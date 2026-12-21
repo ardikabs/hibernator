@@ -60,7 +60,7 @@ async function closedPort(): Promise<number> {
 describe("valkey session store when the server is unreachable", () => {
   const PASSWORD = "s3cr3t-pass-word";
 
-  it("raises SessionStoreUnavailableError on create, refresh and revoke without leaking the address or credential", async () => {
+  it("raises SessionStoreUnavailableError on create, refresh, revoke and exists without leaking the address or credential", async () => {
     const port = await closedPort();
     const store = createValkeySessionStore({ addr: `redis://bff:${PASSWORD}@127.0.0.1:${port}` });
     const token = `${"B".repeat(22)}.${"C".repeat(43)}`;
@@ -70,6 +70,7 @@ describe("valkey session store when the server is unreachable", () => {
         () => store.create(IDENTITY, TIMES),
         () => store.refresh(token, TIMES),
         () => store.revoke("B".repeat(22)),
+        () => store.exists("B".repeat(22)),
       ]) {
         const error = await call().then(
           () => null,
@@ -84,7 +85,7 @@ describe("valkey session store when the server is unreachable", () => {
     } finally {
       await store.close();
     }
-  });
+  }, 15_000);
 
   it("still answers invalid input with ok:false rather than an error", async () => {
     const port = await closedPort();

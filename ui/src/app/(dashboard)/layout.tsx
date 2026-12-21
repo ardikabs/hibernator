@@ -2,6 +2,7 @@ import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import type { ReactNode } from "react";
 import { AppFooter } from "@/components/app-footer";
+import { BasePathProvider } from "@/components/base-path-context";
 import { BrandMarkContent } from "@/components/brand-mark";
 import { DashboardShell } from "@/components/dashboard-shell";
 import { FleetEventsProvider } from "@/components/fleet-events-context";
@@ -10,6 +11,15 @@ import { TimezoneProvider } from "@/components/timezone-context";
 import { SESSION_HINT_COOKIE_NAME, TOKEN_COOKIE_NAME } from "@/lib/auth/cookies";
 import { PATH_HEADER, refreshBounceHref } from "@/lib/auth/refresh-client";
 import { PRODUCT_NAME } from "@/lib/brand";
+import {
+  AuthProxyAuthError,
+  AuthProxyConfigError,
+  AuthProxyUnavailableError,
+  resolveAuthProxyVerifier,
+  type AuthProxyVerifier,
+} from "@/lib/auth/auth-proxy";
+import { resolveBasePath } from "@/lib/base-path";
+import { ReloadPageButton } from "@/components/sign-out-button";
 import { loadDevLoginConfig } from "@/lib/auth/dev-login";
 import { loadSessionConfig, readSession, refreshEnabled, type SessionPrincipal } from "@/lib/auth/session";
 import { getEnabledProviders, loadOAuthConfigFromEnv } from "@/lib/auth/providers";
@@ -58,11 +68,103 @@ function readDevLogin(): { users: string[]; error: string | null } {
   }
 }
 
+function StatusPage({ children }: Readonly<{ children: ReactNode }>) {
+  return (
+    <div className="app-shell">
+      <header className="topbar">
+        <div className="topbar__inner">
+          <div className="brand-mark">
+            <BrandMarkContent />
+          </div>
+        </div>
+      </header>
+      <main className="page-container">{children}</main>
+      <AppFooter />
+    </div>
+  );
+}
+
 export default async function DashboardLayout({
   children,
 }: Readonly<{
   children: ReactNode;
 }>) {
+  const requestHeaders = await headers();
+  const basePath = resolveBasePath(requestHeaders);
+
+  // Stateless mode: the proxy in front already authenticated the request, so the principal comes from
+  // the forwarded token. No cookies, session store, refresh bounce or local sign-in card.
+  let verifier: AuthProxyVerifier | null;
+  try {
+    verifier = resolveAuthProxyVerifier();
+  } catch (err) {
+    if (!(err instanceof AuthProxyConfigError)) {
+      throw err;
+    }
+    console.error(`hibernator-ui: auth proxy misconfigured (${err.name})`);
+    return (
+      <StatusPage>
+        <section className="panel auth-card" aria-label="Auth proxy is misconfigured">
+          <div className="banner banner--error" role="alert">
+            <strong>Auth proxy is misconfigured</strong>
+            <p style={{ margin: "0.35rem 0 0" }}>Check the BFF logs.</p>
+          </div>
+        </section>
+      </StatusPage>
+    );
+  }
+  if (verifier) {
+    let verified: Awaited<ReturnType<typeof verifier.verify>>;
+    try {
+      verified = await verifier.verify(requestHeaders);
+    } catch (err) {
+      if (err instanceof AuthProxyUnavailableError) {
+        return (
+          <StatusPage>
+            <section className="panel auth-card" aria-label="Authentication service unavailable">
+              <h1 className="page-title">Authentication service unavailable</h1>
+              <p className="page-subtitle" style={{ marginBottom: "1.25rem" }}>
+                The console cannot verify your identity right now. Reload the page in a moment.
+              </p>
+              <ReloadPageButton />
+            </section>
+          </StatusPage>
+        );
+      }
+      if (!(err instanceof AuthProxyAuthError)) {
+        throw err;
+      }
+      return (
+        <StatusPage>
+          <section className="panel auth-card" aria-label="Session expired">
+            <h1 className="page-title">Session expired</h1>
+            <p className="page-subtitle" style={{ marginBottom: "1.25rem" }}>
+              {err.status === 403
+                ? "Your account is not allowed to use this console."
+                : "Your session has ended. Reload the page to sign in again."}
+            </p>
+            <ReloadPageButton />
+          </section>
+        </StatusPage>
+      );
+    }
+    return (
+      <BasePathProvider basePath={basePath} authMode="auth-proxy">
+        <TimezoneProvider>
+          <FleetEventsProvider>
+            <DashboardShell
+              principal={{ subject: verified.subject, email: verified.email, groups: verified.groups }}
+              session={{ refresh: false, expiresAt: new Date().toISOString() }}
+              basePath={basePath}
+            >
+              {children}
+            </DashboardShell>
+          </FleetEventsProvider>
+        </TimezoneProvider>
+      </BasePathProvider>
+    );
+  }
+
   const { principal, refresh, canRefresh } = await readSessionState();
 
   if (!principal) {
@@ -70,8 +172,8 @@ export default async function DashboardLayout({
     // and come back to this page. Without the hint (an anonymous visitor, or after a failed
     // refresh cleared it) this falls through to the sign-in card, so the bounce cannot loop.
     if (canRefresh) {
-      const path = (await headers()).get(PATH_HEADER);
-      redirect(refreshBounceHref(path));
+      const path = requestHeaders.get(PATH_HEADER);
+      redirect(refreshBounceHref(path, basePath));
     }
 
     const providers = getEnabledProviders(loadOAuthConfigFromEnv());
@@ -112,7 +214,7 @@ export default async function DashboardLayout({
             ) : null}
 
             {providers.length > 0 || devLogin.users.length > 0 ? (
-              <SignInLinks providers={providers} devUsers={devLogin.users} />
+              <SignInLinks providers={providers} devUsers={devLogin.users} basePath={basePath} />
             ) : (
               <div className="banner banner--warning" role="status">
                 <strong>No OAuth2 providers configured</strong>
@@ -131,19 +233,22 @@ export default async function DashboardLayout({
   }
 
   return (
-    <TimezoneProvider>
-      <FleetEventsProvider>
-        <DashboardShell
-          principal={{
-            subject: principal.subject,
-            email: principal.email,
-            groups: principal.groups,
-          }}
-          session={{ refresh: refresh && Boolean(principal.sid), expiresAt: principal.expiresAt.toISOString() }}
-        >
-          {children}
-        </DashboardShell>
-      </FleetEventsProvider>
-    </TimezoneProvider>
+    <BasePathProvider basePath={basePath}>
+      <TimezoneProvider>
+        <FleetEventsProvider>
+          <DashboardShell
+            principal={{
+              subject: principal.subject,
+              email: principal.email,
+              groups: principal.groups,
+            }}
+            session={{ refresh: refresh && Boolean(principal.sid), expiresAt: principal.expiresAt.toISOString() }}
+            basePath={basePath}
+          >
+            {children}
+          </DashboardShell>
+        </FleetEventsProvider>
+      </TimezoneProvider>
+    </BasePathProvider>
   );
 }

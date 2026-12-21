@@ -1,17 +1,17 @@
 "use client";
 
-import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { AppLink } from "@/components/app-link";
+import { useAppRouter } from "@/components/use-app-router";
 import { PlanForm } from "@/components/plan-form";
 
 export default function NewPlanPage() {
-  const router = useRouter();
+  const router = useAppRouter();
 
   return (
     <div className="stack">
       <div>
         <nav className="breadcrumb" aria-label="Breadcrumb">
-          <Link href="/">Status Board</Link>
+          <AppLink href="/">Status Board</AppLink>
           <span>/</span>
           <span>New HibernatePlan</span>
         </nav>

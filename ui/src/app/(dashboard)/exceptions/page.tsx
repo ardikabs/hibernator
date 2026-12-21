@@ -1,9 +1,13 @@
 "use client";
 
 import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog";
-import { describeExceptionDeletion } from "@/lib/views/delete-confirmation";
-import Link from "next/link";
-import { useCallback, useMemo, useState } from "react";
+import {
+  describeExceptionDeletion,
+  formatDeleteErrorNotice,
+  shouldSurfaceDeleteErrorOnPage,
+} from "@/lib/views/delete-confirmation";
+import { AppLink } from "@/components/app-link";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Combobox } from "@/components/combobox";
 import { FilterBar, FilterField } from "@/components/filter-bar";
 import { useFleetEvents } from "@/components/fleet-events-context";
@@ -57,6 +61,13 @@ export default function ExceptionsOverviewPage() {
   const { revision, lastEvent } = useFleetEvents();
   const [filters, setFilters] = useState<ExceptionFilters>(DEFAULT_EXCEPTION_FILTERS);
   const [notice, setNotice] = useState<{ kind: "success" | "error"; message: string } | null>(null);
+  const noticeRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (notice?.kind === "error") {
+      noticeRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  }, [notice]);
   const me = useCurrentUser();
   const canDelete = Boolean(
     me?.permissions.rules.some((r) => r.resource === "exceptions" && r.actions.includes("delete")),
@@ -184,9 +195,9 @@ export default function ExceptionsOverviewPage() {
           >
             {refreshing ? "Refreshing..." : "Refresh"}
           </button>
-          <Link href="/exceptions/new" className="btn btn--primary">
+          <AppLink href="/exceptions/new" className="btn btn--primary">
             New Exception
-          </Link>
+          </AppLink>
         </div>
       </div>
 
@@ -289,13 +300,13 @@ export default function ExceptionsOverviewPage() {
                 {summary.highCountPlans.map((entry) => {
                   const planKey = `${entry.namespace}/${entry.planName}`;
                   return (
-                    <Link
+                    <AppLink
                       key={planKey}
                       href={`/plans/${encodeURIComponent(entry.namespace)}/${encodeURIComponent(entry.planName)}`}
                       className="tag tag--warn"
                     >
                       {planKey}: {entry.total} exceptions ({entry.activeCount} active)
-                    </Link>
+                    </AppLink>
                   );
                 })}
               </div>
@@ -400,6 +411,7 @@ export default function ExceptionsOverviewPage() {
 
       {notice ? (
         <div
+          ref={noticeRef}
           className={`banner ${notice.kind === "success" ? "banner--success" : "banner--error"}`}
           role={notice.kind === "success" ? "status" : "alert"}
         >
@@ -429,9 +441,9 @@ export default function ExceptionsOverviewPage() {
             replace a plan schedule.
           </p>
           <div className="actions" style={{ justifyContent: "center" }}>
-            <Link href="/exceptions/new" className="btn btn--primary">
+            <AppLink href="/exceptions/new" className="btn btn--primary">
               Create ScheduleException
-            </Link>
+            </AppLink>
           </div>
         </div>
       ) : null}
@@ -482,9 +494,9 @@ export default function ExceptionsOverviewPage() {
                     <td>
                       <div className="stack" style={{ gap: "0.25rem" }}>
                         <div className="row">
-                          <Link href={editHref} style={{ fontWeight: 600 }}>
+                          <AppLink href={editHref} style={{ fontWeight: 600 }}>
                             {exc.metadata.name}
-                          </Link>
+                          </AppLink>
                           <span className="tag">{exc.metadata.namespace}</span>
                         </div>
                         <div className="row">
@@ -498,9 +510,9 @@ export default function ExceptionsOverviewPage() {
 
                     <td>
                       <div className="row">
-                        <Link href={planHref} style={{ fontWeight: 600 }}>
+                        <AppLink href={planHref} style={{ fontWeight: 600 }}>
                           {exc.spec.planRef.name}
-                        </Link>
+                        </AppLink>
                         <span className="tag">{planNs}</span>
                       </div>
                     </td>
@@ -621,6 +633,17 @@ function DeleteExceptionButton({
           name={name}
           consequences={describeExceptionDeletion(exception)}
           onConfirm={remove}
+          onError={(err) => {
+            if (shouldSurfaceDeleteErrorOnPage(err)) {
+              setConfirming(false);
+              onDone({
+                kind: "error",
+                message: formatDeleteErrorNotice(err),
+              });
+              return true;
+            }
+            return false;
+          }}
           onCancel={() => setConfirming(false)}
           onDeleted={() => {
             setConfirming(false);

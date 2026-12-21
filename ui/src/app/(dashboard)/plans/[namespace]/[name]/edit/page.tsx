@@ -1,8 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import Link from "next/link";
-import { useParams, useRouter } from "next/navigation";
+import { AppLink } from "@/components/app-link";
+import { useParams } from "next/navigation";
+import { useAppRouter } from "@/components/use-app-router";
 import { createBrowserApiClient } from "@/lib/api/client";
 import { parseApiError, type HibernatePlan, type ParsedApiError } from "@/lib/api/types";
 import { PlanForm } from "@/components/plan-form";
@@ -18,7 +19,7 @@ function decodeParam(value: string | string[] | undefined): string {
 
 export default function EditPlanPage() {
   const params = useParams<{ namespace: string; name: string }>();
-  const router = useRouter();
+  const router = useAppRouter();
   const namespace = decodeParam(params?.namespace);
   const name = decodeParam(params?.name);
 
@@ -80,11 +81,11 @@ export default function EditPlanPage() {
     return (
       <div className="stack">
         <nav className="breadcrumb" aria-label="Breadcrumb">
-          <Link href="/">Status Board</Link>
+          <AppLink href="/">Status Board</AppLink>
           <span>/</span>
-          <Link href={detailHref}>
+          <AppLink href={detailHref}>
             {namespace}/{name}
-          </Link>
+          </AppLink>
           <span>/</span>
           <span>Edit</span>
         </nav>
@@ -99,9 +100,9 @@ export default function EditPlanPage() {
             <button type="button" className="btn btn--primary" onClick={() => void loadPlan()}>
               Retry
             </button>
-            <Link href="/" className="btn">
+            <AppLink href="/" className="btn">
               Back to Status Board
-            </Link>
+            </AppLink>
           </div>
         </div>
       </div>
@@ -112,11 +113,11 @@ export default function EditPlanPage() {
     <div className="stack">
       <div>
         <nav className="breadcrumb" aria-label="Breadcrumb">
-          <Link href="/">Status Board</Link>
+          <AppLink href="/">Status Board</AppLink>
           <span>/</span>
-          <Link href={detailHref}>
+          <AppLink href={detailHref}>
             {plan.metadata.namespace}/{plan.metadata.name}
-          </Link>
+          </AppLink>
           <span>/</span>
           <span>Edit</span>
         </nav>

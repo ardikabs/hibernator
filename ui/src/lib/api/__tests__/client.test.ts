@@ -1,10 +1,22 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import createClient from "openapi-fetch";
-import { createRefreshMiddleware } from "@/lib/api/client";
+import {
+  RELOAD_GUARD_KEY,
+  RELOAD_GUARD_WINDOW_MS,
+  createAcceptJsonMiddleware,
+  createRefreshMiddleware,
+  createUnauthorizedReloadMiddleware,
+} from "@/lib/api/client";
+import { resetReloadGuardForTests } from "@/lib/auth/reload-guard";
 import type { paths } from "@/lib/api/schema";
 import { resetRefreshClientForTests, type RefreshResult } from "@/lib/auth/refresh-client";
 
 const OK: RefreshResult = { ok: true, expiresAt: new Date("2026-12-06T10:05:00.000Z") };
+
+// Each test is a page load: the per-page reload flag must not leak from one test into the next.
+beforeEach(() => {
+  resetReloadGuardForTests();
+});
 
 function json(status: number, body: unknown = {}): Response {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -101,5 +113,120 @@ describe("refresh middleware", () => {
     // The 401 reached the page, and the only request sent was the original one.
     expect(result.response.status).toBe(401);
     expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("accept json middleware", () => {
+  it("sends Accept: application/json unless the caller set one", async () => {
+    const sent: Request[] = [];
+    const fetchImpl = vi.fn(async (request: Request) => {
+      sent.push(request);
+      return json(200, []);
+    });
+    const client = createClient<paths>({ baseUrl: "http://ui.test", fetch: fetchImpl as never });
+    client.use(createAcceptJsonMiddleware());
+
+    await client.GET("/api/v1/connectors");
+    await client.GET("/api/v1/connectors", { headers: { Accept: "text/csv" } });
+
+    expect(sent[0].headers.get("Accept")).toBe("application/json");
+    expect(sent[1].headers.get("Accept")).toBe("text/csv");
+  });
+});
+
+describe("unauthorized reload middleware", () => {
+  function setup(statuses: number[], now: () => number) {
+    const store = new Map<string, string>();
+    const storage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) };
+    const reload = vi.fn();
+    const queue = [...statuses];
+    const fetchImpl = vi.fn(async () => json(queue.shift() ?? 200));
+    const client = createClient<paths>({ baseUrl: "http://ui.test", fetch: fetchImpl as never });
+    client.use(createUnauthorizedReloadMiddleware({ reload, storage, now }));
+    return { client, reload, store };
+  }
+
+  it("reloads on a 401 and records the time", async () => {
+    const { client, reload, store } = setup([401], () => 50_000);
+    await client.GET("/api/v1/connectors");
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(store.get(RELOAD_GUARD_KEY) ?? "[]")).toEqual([50_000]);
+  });
+
+  it("allows two reloads per rolling window, suppresses the third, and allows again after it", async () => {
+    let t = 50_000;
+    const { client, reload } = setup([401, 401, 401, 401], () => t);
+    await client.GET("/api/v1/connectors");
+    // Each reload loads a new page, so the per-page flag is reset before the next simulated page load.
+    resetReloadGuardForTests();
+    t += 3_000;
+    await client.GET("/api/v1/connectors");
+    expect(reload).toHaveBeenCalledTimes(2);
+    resetReloadGuardForTests();
+    t += 60_000;
+    await client.GET("/api/v1/connectors");
+    expect(reload).toHaveBeenCalledTimes(2);
+    resetReloadGuardForTests();
+    t += RELOAD_GUARD_WINDOW_MS;
+    await client.GET("/api/v1/connectors");
+    expect(reload).toHaveBeenCalledTimes(3);
+  });
+
+  it("never reloads when storage is unavailable", async () => {
+    const reload = vi.fn();
+    const fetchImpl = vi.fn(async () => json(401));
+    const client = createClient<paths>({ baseUrl: "http://ui.test", fetch: fetchImpl as never });
+    client.use(createUnauthorizedReloadMiddleware({ reload, storage: null }));
+    await client.GET("/api/v1/connectors");
+    const throwing = { getItem: () => { throw new Error("denied"); }, setItem: () => { throw new Error("denied"); } };
+    client.use(createUnauthorizedReloadMiddleware({ reload, storage: throwing }));
+    await client.GET("/api/v1/connectors");
+    expect(reload).not.toHaveBeenCalled();
+  });
+
+  it("ignores other statuses", async () => {
+    const { client, reload } = setup([200, 403, 500], () => 1);
+    for (let i = 0; i < 3; i += 1) await client.GET("/api/v1/connectors");
+    expect(reload).not.toHaveBeenCalled();
+  });
+
+  it("does nothing outside a browser when no reload is injected", async () => {
+    const fetchImpl = vi.fn(async () => json(401));
+    const client = createClient<paths>({ baseUrl: "http://ui.test", fetch: fetchImpl as never });
+    client.use(createUnauthorizedReloadMiddleware());
+    expect((await client.GET("/api/v1/connectors")).response.status).toBe(401);
+  });
+});
+
+describe("browser client wiring", () => {
+  it("auth-proxy mode reloads on 401 and never calls the refresh endpoint; session mode refreshes", async () => {
+    const { createBrowserApiClient } = await import("@/lib/api/client");
+    const calls: string[] = [];
+    const reload = vi.fn();
+    const store = new Map<string, string>();
+    (globalThis as { window?: unknown }).window = {
+      location: { reload },
+      sessionStorage: { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) },
+    };
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: Request | string) => {
+      const request = input as Request;
+      calls.push(`${request.method} ${new URL(request.url, "http://ui.test").pathname} ${request.headers.get("Accept")}`);
+      return json(401);
+    }) as typeof fetch;
+    try {
+      await createBrowserApiClient("http://ui.test/hibernator", "auth-proxy").GET("/api/v1/connectors");
+      expect(reload).toHaveBeenCalledTimes(1);
+      expect(calls).toEqual(["GET /hibernator/api/v1/connectors application/json"]);
+
+      calls.length = 0;
+      reload.mockClear();
+      await createBrowserApiClient("http://ui.test", "session").GET("/api/v1/connectors");
+      expect(reload).not.toHaveBeenCalled();
+      expect(calls).toEqual(["GET /api/v1/connectors application/json"]);
+    } finally {
+      globalThis.fetch = realFetch;
+      delete (globalThis as { window?: unknown }).window;
+    }
   });
 });

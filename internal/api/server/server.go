@@ -372,11 +372,13 @@ func (s *Server) GetCurrentUser(w http.ResponseWriter, r *http.Request) {
 	if groups == nil {
 		groups = []string{}
 	}
+	roles := s.enforcer.EffectiveRoles(principal)
 
 	writeJSON(w, http.StatusOK, v1.CurrentUserResponse{
 		Subject: principal.Subject,
 		Email:   optString(principal.Email),
 		Groups:  groups,
+		Roles:   roles,
 		Permissions: v1.UserPermissions{
 			Rules: rules,
 		},

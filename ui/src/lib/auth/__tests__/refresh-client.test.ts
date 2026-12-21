@@ -120,6 +120,12 @@ describe("refreshBounceHref", () => {
     );
   });
 
+  it("prefixes the route and the return page with the sub-path", () => {
+    expect(refreshBounceHref("/plans/ns/p", "/hibernator")).toBe(
+      "/hibernator/api/auth/refresh?returnTo=%2Fhibernator%2Fplans%2Fns%2Fp",
+    );
+  });
+
   it("never leaves the origin", () => {
     for (const hostile of ["//evil.example", "https://evil.example/", "/\\evil.example", "/.//evil.example", "", "javascript:1"]) {
       expect(refreshBounceHref(hostile)).toBe("/api/auth/refresh?returnTo=%2F");

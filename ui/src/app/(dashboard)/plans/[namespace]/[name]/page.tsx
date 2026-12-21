@@ -1,8 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import Link from "next/link";
-import { useParams, useRouter } from "next/navigation";
+import { AppLink } from "@/components/app-link";
+import { useParams } from "next/navigation";
+import { useAppRouter } from "@/components/use-app-router";
 import { createBrowserApiClient } from "@/lib/api/client";
 import { parseApiError, type HibernatePlan, type ParsedApiError } from "@/lib/api/types";
 import { createCoalescer } from "@/lib/hooks/coalescer";
@@ -38,7 +39,7 @@ function decodeParam(value: string | string[] | undefined): string {
 
 export default function PlanDetailPage() {
   const params = useParams<{ namespace: string; name: string }>();
-  const router = useRouter();
+  const router = useAppRouter();
   const namespace = decodeParam(params?.namespace);
   const name = decodeParam(params?.name);
 
@@ -248,7 +249,7 @@ export default function PlanDetailPage() {
     return (
       <div className="stack">
         <nav className="breadcrumb" aria-label="Breadcrumb">
-          <Link href="/">Status Board</Link>
+          <AppLink href="/">Status Board</AppLink>
           <span>/</span>
           <span>{namespace}</span>
           <span>/</span>
@@ -269,9 +270,9 @@ export default function PlanDetailPage() {
             >
               Retry
             </button>
-            <Link href="/" className="btn">
+            <AppLink href="/" className="btn">
               Back to Status Board
-            </Link>
+            </AppLink>
           </div>
         </div>
       </div>
@@ -289,7 +290,7 @@ export default function PlanDetailPage() {
     <div className="stack">
       <div>
         <nav className="breadcrumb" aria-label="Breadcrumb">
-          <Link href="/">Status Board</Link>
+          <AppLink href="/">Status Board</AppLink>
           <span>/</span>
           <span>{plan.metadata.namespace}</span>
           <span>/</span>
@@ -334,13 +335,13 @@ export default function PlanDetailPage() {
             >
               {refreshing ? "Refreshing..." : "Refresh"}
             </button>
-            <Link href={exceptionHref} className="btn btn--primary btn--sm">
+            <AppLink href={exceptionHref} className="btn btn--primary btn--sm">
               Create ScheduleException
-            </Link>
+            </AppLink>
             {editable ? (
-              <Link href={editHref} className="btn btn--sm">
+              <AppLink href={editHref} className="btn btn--sm">
                 Edit Plan
-              </Link>
+              </AppLink>
             ) : (
               <button
                 type="button"
@@ -535,9 +536,9 @@ export default function PlanDetailPage() {
               <h3 style={{ margin: 0, fontSize: "0.88rem", color: "var(--text-secondary)" }}>
                 Referenced ScheduleExceptions ({exceptions.length})
               </h3>
-              <Link href={exceptionHref} className="btn btn--sm">
+              <AppLink href={exceptionHref} className="btn btn--sm">
                 Add Exception
-              </Link>
+              </AppLink>
             </div>
             {exceptions.length === 0 ? (
               <p className="muted" style={{ margin: 0, fontSize: "0.85rem" }}>
@@ -548,12 +549,12 @@ export default function PlanDetailPage() {
                 {exceptions.map((ex) => (
                   <div key={ex.name} className="schedule-item">
                     <div className="schedule-item__head">
-                      <Link
+                      <AppLink
                         href={`/exceptions/${encodeURIComponent(plan.metadata.namespace)}/${encodeURIComponent(ex.name)}/edit`}
                         className="mono"
                       >
                         {ex.name}
-                      </Link>
+                      </AppLink>
                       <div className="row" style={{ gap: "0.35rem" }}>
                         <span className="tag">{ex.type}</span>
                         <StatusBadge status={ex.state} compact />

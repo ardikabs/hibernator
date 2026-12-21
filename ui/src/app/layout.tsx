@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
 import { Atkinson_Hyperlegible_Mono, Atkinson_Hyperlegible_Next } from "next/font/google";
+import { headers } from "next/headers";
 import { ThemeProvider } from "@/components/theme-context";
+import { resolveBasePath, withBasePath } from "@/lib/base-path";
 import { PRODUCT_NAME } from "@/lib/brand";
 import { THEME_INIT_SCRIPT } from "@/lib/theme";
 import "./globals.css";
@@ -11,11 +13,23 @@ const sans = Atkinson_Hyperlegible_Next({ subsets: ["latin", "latin-ext"], varia
 const mono = Atkinson_Hyperlegible_Mono({ subsets: ["latin", "latin-ext"], variable: "--font-mono", display: "swap", adjustFontFallback: false });
 
 // The tab icon comes from icon.svg, favicon.ico and apple-icon.png in this folder.
-export const metadata: Metadata = {
-  title: { default: PRODUCT_NAME, template: `%s · ${PRODUCT_NAME}` },
-  description: "Fleet status, schedules and exceptions for Hibernator-managed infrastructure",
-  applicationName: PRODUCT_NAME,
-};
+// Next emits the file-based icons as root-relative URLs, which miss the pod behind a gateway prefix.
+// Re-declare them under the request's base path (the pod still serves /icon.svg and friends at the root).
+export async function generateMetadata(): Promise<Metadata> {
+  const base = resolveBasePath(await headers());
+  return {
+    title: { default: PRODUCT_NAME, template: `%s · ${PRODUCT_NAME}` },
+    description: "Fleet status, schedules and exceptions for Hibernator-managed infrastructure",
+    applicationName: PRODUCT_NAME,
+    icons: {
+      icon: [
+        { url: withBasePath("/icon.svg", base), type: "image/svg+xml" },
+        { url: withBasePath("/favicon.ico", base), sizes: "any" },
+      ],
+      apple: [{ url: withBasePath("/apple-icon.png", base) }],
+    },
+  };
+}
 
 export default function RootLayout({
   children,

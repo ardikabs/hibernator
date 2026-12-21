@@ -2,6 +2,8 @@
 
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import type { FleetStreamEvent, FleetStreamEventType } from "@/lib/api/types";
+import { useBasePath } from "@/components/base-path-context";
+import { withBasePath } from "@/lib/base-path";
 import { createStreamRecovery } from "@/lib/auth/refresh-client";
 import { createReconnectTracker, createReloadEvent } from "@/lib/hooks/reconnect-tracker";
 import { createSyncClock, type SyncTimes } from "@/lib/views/sync-status";
@@ -60,8 +62,10 @@ export interface FleetEventsProviderProps {
 
 export function FleetEventsProvider({
   children,
-  streamUrl = "/api/v1/stream/events",
+  streamUrl: streamUrlOverride,
 }: FleetEventsProviderProps) {
+  const basePath = useBasePath();
+  const streamUrl = streamUrlOverride ?? withBasePath("/api/v1/stream/events", basePath);
   const [status, setStatus] = useState<FleetStreamConnectionState>("connecting");
   const [revision, setRevision] = useState(0);
   const [sync, setSync] = useState<SyncTimes | null>(null);

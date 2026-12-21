@@ -142,6 +142,57 @@ func (e *Enforcer) DefaultRole() string {
 	return e.state.defaultRole
 }
 
+// EffectiveRoles returns the deduplicated, sorted Casbin roles effective for p
+// (direct and transitive g-rule roles reachable from p's subject and groups,
+// plus policy.default and any roles it inherits). Spoofed role: claims in p are
+// ignored via collectIdentities.
+func (e *Enforcer) EffectiveRoles(p *Principal) []string {
+	scope, ok := e.scopeFor(p)
+	if !ok {
+		return []string{}
+	}
+
+	roleSet := make(map[string]struct{})
+	if scope.state.defaultRole != "" {
+		roleSet[scope.state.defaultRole] = struct{}{}
+	}
+
+	if scope.roles != nil {
+		visited := make(map[string]struct{}, len(scope.identities))
+		queue := make([]string, 0, len(scope.identities))
+		for _, id := range scope.identities {
+			visited[id] = struct{}{}
+			queue = append(queue, id)
+		}
+		for len(queue) > 0 {
+			cur := queue[0]
+			queue = queue[1:]
+			direct, err := scope.roles.GetRoles(cur)
+			if err != nil {
+				continue
+			}
+			for _, role := range direct {
+				role = strings.TrimSpace(role)
+				if role == "" {
+					continue
+				}
+				roleSet[role] = struct{}{}
+				if _, seen := visited[role]; !seen {
+					visited[role] = struct{}{}
+					queue = append(queue, role)
+				}
+			}
+		}
+	}
+
+	out := make([]string, 0, len(roleSet))
+	for role := range roleSet {
+		out = append(out, role)
+	}
+	slices.Sort(out)
+	return out
+}
+
 // accessScope is a principal's identities and the policy they resolve against,
 // snapshotted once so a concurrent reload cannot split a decision across two policies.
 type accessScope struct {

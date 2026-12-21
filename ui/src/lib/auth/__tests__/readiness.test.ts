@@ -60,4 +60,27 @@ describe("sessionConfigProblem", () => {
     const problem = sessionConfigProblem({ BFF_SESSION_SECRET: "short-but-secret" });
     expect(problem).not.toContain("short-but-secret");
   });
+
+  describe("AuthProxy mode", () => {
+    const proxy = {
+      AUTH_PROXY_ENABLED: "true",
+      AUTH_PROXY_JWKS_URL: "https://dex.example.com/keys",
+      AUTH_PROXY_JWT_ISSUER: "https://dex.example.com",
+      AUTH_PROXY_JWT_AUDIENCE: "hibernator-ui",
+      AUTH_PROXY_LOGOUT_URL: "https://auth.example.com/sign_out",
+    };
+
+    it("does not require BFF_SESSION_SECRET when the proxy config is valid", () => {
+      expect(sessionConfigProblem(proxy)).toBeNull();
+    });
+
+    it("reports the invalid proxy setting by name", () => {
+      expect(sessionConfigProblem({ ...proxy, AUTH_PROXY_JWKS_URL: "" })).toMatch(/AUTH_PROXY_JWKS_URL/);
+      expect(sessionConfigProblem({ AUTH_PROXY_ENABLED: "true" })).toMatch(/AUTH_PROXY_/);
+    });
+
+    it("ignores an invalid session secret", () => {
+      expect(sessionConfigProblem({ ...proxy, BFF_SESSION_SECRET: "short" })).toBeNull();
+    });
+  });
 });

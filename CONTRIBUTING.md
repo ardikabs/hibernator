@@ -45,7 +45,7 @@ make test-coverage
 
 ### Web UI
 
-The Web UI lives in `ui/` and has its own toolchain. To try it with demo data and no cluster, run `make demo-ui`; see [`ui/README.md`](ui/README.md) for details and for running it against a real cluster.
+The Web UI lives in `ui/` and has its own toolchain. To try it with demo data and no cluster, run `make demo-ui` (or `make demo-ui-auth-proxy` to run the same demo behind a mock SSO gateway, in auth proxy mode); see [`ui/README.md`](ui/README.md) for details and for running it against a real cluster.
 
 ```bash
 cd ui

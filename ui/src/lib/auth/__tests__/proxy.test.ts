@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { NextRequest } from "next/server";
-import { config, middleware } from "@/middleware";
+import { config, proxy } from "@/proxy";
 import { PATH_HEADER } from "@/lib/auth/refresh-client";
 
 // The matcher patterns are path-to-regexp; the cases below only need the simple forms used.
@@ -12,7 +12,7 @@ function matches(pathname: string): boolean {
 }
 
 function forwardedHeader(url: string, extra: Record<string, string> = {}): string | null {
-  const response = middleware(new NextRequest(url, { headers: extra }));
+  const response = proxy(new NextRequest(url, { headers: extra }));
   // NextResponse.next({ request: { headers } }) lists forwarded headers under this response header.
   const overridden = response.headers.get("x-middleware-override-headers") ?? "";
   if (!overridden.split(",").includes(PATH_HEADER)) {
@@ -21,7 +21,7 @@ function forwardedHeader(url: string, extra: Record<string, string> = {}): strin
   return response.headers.get(`x-middleware-request-${PATH_HEADER}`);
 }
 
-describe("path middleware", () => {
+describe("path proxy", () => {
   it("matches the dashboard pages and nothing else", () => {
     for (const path of ["/", "/connectors", "/connectors/kube/ns/a", "/exceptions", "/plans/ns/web", "/timeline", "/upcoming"]) {
       expect(matches(path), path).toBe(true);

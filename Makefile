@@ -223,6 +223,10 @@ test-k8senv: envtest ## Run Kubernetes API executor integration tests (envtest: 
 demo-ui: envtest ## Run the Web UI against a throwaway local cluster with demo data (no container runtime or OAuth app needed). Ctrl-C stops it.
 	@KUBEBUILDER_ASSETS=$$($(ENVTEST) use -p path 2>/dev/null) hack/dev-ui/demo.sh
 
+.PHONY: demo-ui-auth-proxy
+demo-ui-auth-proxy: envtest ## Like demo-ui, but sign-in goes through a mock SSO gateway (auth proxy mode). Set DEMO_PREFIX=/hibernator to serve under a sub-path.
+	@KUBEBUILDER_ASSETS=$$($(ENVTEST) use -p path 2>/dev/null) DEMO_AUTH=proxy hack/dev-ui/demo.sh
+
 KIND ?= $(CURDIR)/bin/kind
 .PHONY: kind-tool
 kind-tool: ## Install kind to bin/.

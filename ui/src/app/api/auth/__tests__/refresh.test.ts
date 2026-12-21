@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadSessionConfig, readSession } from "@/lib/auth/session";
 import { createMemorySessionStore, type SessionStore } from "@/lib/auth/session-store";
 import { GET, POST } from "../refresh/route";
-import { cookieNames, fixedModeEnv, parseSetCookies, PUBLIC_ORIGIN, refreshModeEnv, unavailableStore } from "./helpers";
+import { cookieNames, expectRefreshCleared, fixedModeEnv, parseSetCookies, PUBLIC_ORIGIN, refreshModeEnv, unavailableStore } from "./helpers";
 
 const holder = vi.hoisted(() => ({ store: null as SessionStore | null }));
 
@@ -84,7 +84,7 @@ describe("POST /api/auth/refresh", () => {
       const body = (await response.json()) as { expiresAt: string };
       expect(body.expiresAt).toBe(principal.expiresAt.toISOString());
 
-      const refresh = cookies["hibernator_refresh /api/auth/refresh"];
+      const refresh = cookies["hibernator_refresh /api/auth"];
       expect(refresh.value).not.toBe(refreshToken);
       expect(refresh.value.startsWith(`${sid}.`)).toBe(true);
       expect(refresh.maxAge).toBe(config.idleTimeoutSeconds);
@@ -93,11 +93,43 @@ describe("POST /api/auth/refresh", () => {
       expect(hint.maxAge).toBe(config.idleTimeoutSeconds);
     });
 
+    it("scopes the rotated cookie under the gateway prefix and expires old paths, keeping attributes", async () => {
+      const { refreshToken } = await signedInSession();
+      const response = await POST(post({ "x-forwarded-prefix": "/hibernator" }, refreshToken));
+      expect(response.status).toBe(200);
+      const lines = response.headers.getSetCookie().filter((h) => h.startsWith("hibernator_refresh="));
+      expect(lines).toHaveLength(3);
+      expect(lines[0]).toMatch(/Path=\/hibernator\/api\/auth;/);
+      expect(lines[0]).toMatch(/HttpOnly/);
+      expect(lines[0]).toMatch(/SameSite=lax/i);
+      expect(lines[0]).not.toMatch(/Secure/);
+      expect(lines.slice(1).sort()).toEqual(
+        [
+          "hibernator_refresh=; Path=/api/auth/refresh; Max-Age=0; HttpOnly; SameSite=Lax",
+          "hibernator_refresh=; Path=/hibernator/api/auth/refresh; Max-Age=0; HttpOnly; SameSite=Lax",
+        ].sort(),
+      );
+    });
+
+    it("prefers the new-path cookie when a stale old-path cookie is also sent", async () => {
+      const { refreshToken } = await signedInSession();
+      // A browser sends the longer (old) path first; the stale value must not be the one used.
+      const request = new NextRequest(`${PUBLIC_ORIGIN}/api/auth/refresh`, {
+        method: "POST",
+        headers: {
+          "x-requested-with": "hibernator",
+          cookie: `hibernator_refresh=stale.value; hibernator_refresh=${refreshToken}`,
+        },
+      });
+      const response = await POST(request);
+      expect(response.status).toBe(200);
+    });
+
     it("handles a concurrent retry within the grace window without overwriting the rotated refresh cookie", async () => {
       const { refreshToken } = await signedInSession();
       const first = await POST(post({}, refreshToken));
       expect(first.status).toBe(200);
-      const rotated = parseSetCookies(first)["hibernator_refresh /api/auth/refresh"].value;
+      const rotated = parseSetCookies(first)["hibernator_refresh /api/auth"].value;
       expect(rotated).not.toBe(refreshToken);
 
       // Second tab presents the previous token within the 15 s grace window.
@@ -112,7 +144,7 @@ describe("POST /api/auth/refresh", () => {
       const secondClaims = decodeJwt(secondAccess.value);
       expect(secondClaims.exp! - secondClaims.iat!).toBe(config.ttlSeconds);
       expect(secondCookies["hibernator_session_hint /"]).toBeDefined();
-      expect(secondCookies["hibernator_refresh /api/auth/refresh"]).toBeUndefined();
+      expect(secondCookies["hibernator_refresh /api/auth"]).toBeUndefined();
 
       // The rotated token from the first tab continues to work.
       expect((await POST(post({}, rotated))).status).toBe(200);
@@ -121,13 +153,13 @@ describe("POST /api/auth/refresh", () => {
     it("revokes the entire session when a rotated token is replayed after the grace window", async () => {
       const { sid, refreshToken } = await signedInSession();
       const first = await POST(post({}, refreshToken));
-      const rotated = parseSetCookies(first)["hibernator_refresh /api/auth/refresh"].value;
+      const rotated = parseSetCookies(first)["hibernator_refresh /api/auth"].value;
 
       nowMs += 20_000; // past the 15 s grace window
       const replay = await POST(post({}, refreshToken));
       expect(replay.status).toBe(401);
       await expect(replay.json()).resolves.toMatchObject({ code: "unauthorized" });
-      expect(parseSetCookies(replay)["hibernator_refresh /api/auth/refresh"].maxAge).toBe(0);
+      expectRefreshCleared(parseSetCookies(replay));
       expect(parseSetCookies(replay)["hibernator_session_hint /"].maxAge).toBe(0);
 
       // The victim's rotated token was also revoked.
@@ -192,7 +224,7 @@ describe("POST /api/auth/refresh", () => {
       await expect(response.json()).resolves.toMatchObject({ code: "unauthorized" });
 
       const cookies = parseSetCookies(response);
-      expect(cookies["hibernator_refresh /api/auth/refresh"].maxAge).toBe(0);
+      expectRefreshCleared(cookies);
       expect(cookies["hibernator_session_hint /"].maxAge).toBe(0);
       expect(cookieNames(response)).not.toContain("hibernator_token");
     });
@@ -266,7 +298,7 @@ describe("GET /api/auth/refresh", () => {
       const principal = await readSession(access.value, config);
       expect(principal.sid).toBe(sid);
       expect(principal.expiresAt.getTime()).toBe(claims.exp! * 1000);
-      const rotated = cookies["hibernator_refresh /api/auth/refresh"].value;
+      const rotated = cookies["hibernator_refresh /api/auth"].value;
       expect(rotated).not.toBe(refreshToken);
       expect(rotated.startsWith(`${sid}.`)).toBe(true);
       expect(cookies["hibernator_session_hint /"].value).toBe("1");
@@ -279,7 +311,7 @@ describe("GET /api/auth/refresh", () => {
       expect(response.headers.get("location")).toBe(`${PUBLIC_ORIGIN}/plans`);
       const cookies = parseSetCookies(response);
       expect(cookies["hibernator_session_hint /"].maxAge).toBe(0);
-      expect(cookies["hibernator_refresh /api/auth/refresh"].maxAge).toBe(0);
+      expectRefreshCleared(cookies);
       expect(cookieNames(response)).not.toContain("hibernator_token");
     });
 
@@ -357,7 +389,7 @@ describe("GET /api/auth/refresh", () => {
       expect(response.headers.get("location")).toBe(`${PUBLIC_ORIGIN}/plans`);
       const cookies = parseSetCookies(response);
       expect(cookies["hibernator_session_hint /"].maxAge).toBe(0);
-      expect(cookies["hibernator_refresh /api/auth/refresh"].maxAge).toBe(0);
+      expectRefreshCleared(cookies);
     });
 
     it("answers 503 rather than redirecting on a store outage when BFF_ENFORCE_SERVER_SESSION=true", async () => {

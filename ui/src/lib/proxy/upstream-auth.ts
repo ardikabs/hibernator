@@ -1,21 +1,25 @@
 import { loadSessionConfig, readSession, type SessionConfig } from "@/lib/auth/session";
+import {
+  AuthProxyAuthError,
+  headerSafe,
+  MAX_EMAIL,
+  MAX_GROUP,
+  MAX_GROUPS,
+  MAX_SUBJECT,
+  loadAuthProxyConfig,
+  resolveAuthProxyVerifier,
+  type AuthProxyVerifier,
+} from "@/lib/auth/auth-proxy";
 import { createApiTokenReader, resolveApiTokenFile, type ApiTokenReader } from "@/lib/proxy/api-token";
 
-export type UpstreamAuthResult = { ok: true; headers: Record<string, string> } | { ok: false };
+export type UpstreamAuthResult =
+  | { ok: true; headers: Record<string, string> }
+  | { ok: false; status?: 401 | 403; message?: string };
 
-// Decides which credentials go to hibernator-api for one request, given the session cookie.
-export type UpstreamAuth = (sessionCookie: string | undefined) => Promise<UpstreamAuthResult>;
-
-// Header values must be printable ASCII, and the API rejects control characters.
-const HEADER_SAFE = /^[\x20-\x7e]+$/;
-const MAX_SUBJECT = 256;
-const MAX_EMAIL = 320;
-const MAX_GROUP = 256;
-const MAX_GROUPS = 200;
-
-function headerSafe(value: string, max: number): boolean {
-  return value.length <= max && HEADER_SAFE.test(value);
-}
+// Decides which credentials go to hibernator-api for one request. The legacy path uses the session
+// cookie; auth-proxy mode verifies the Authorization header of the incoming `request`.
+// A thrown error means the BFF itself cannot authenticate (503).
+export type UpstreamAuth = (sessionCookie: string | undefined, request?: Request) => Promise<UpstreamAuthResult>;
 
 export function createUpstreamAuth(session: SessionConfig, tokenReader: ApiTokenReader): UpstreamAuth {
   return async (cookie) => {
@@ -54,16 +58,63 @@ export function createUpstreamAuth(session: SessionConfig, tokenReader: ApiToken
   };
 }
 
+export function buildCuratedHeaders(
+  principal: { subject: string; email: string; groups: string[] },
+  apiToken: string,
+): Record<string, string> {
+  // hibernator-api splits X-Hibernator-Groups on "," only, so a group containing one would be read
+  // as several, which could grant a role the user does not hold. Drop it.
+  const groups = principal.groups
+    .filter((g) => headerSafe(g, MAX_GROUP) && !g.includes(","))
+    .slice(0, MAX_GROUPS);
+  return {
+    authorization: `Bearer ${apiToken}`,
+    "x-hibernator-user": principal.subject,
+    "x-hibernator-email": principal.email,
+    // Always set, even when empty, so a client-supplied value can never survive.
+    "x-hibernator-groups": groups.join(","),
+  };
+}
+
+export function createAuthProxyUpstreamAuth(
+  verifier: AuthProxyVerifier,
+  tokenReader: ApiTokenReader,
+): UpstreamAuth {
+  return async (_cookie, request) => {
+    if (!request) {
+      return { ok: false, status: 401, message: "missing request" };
+    }
+    let principal;
+    try {
+      principal = await verifier.verify(request.headers);
+    } catch (err) {
+      if (err instanceof AuthProxyAuthError) {
+        return { ok: false, status: err.status, message: err.message };
+      }
+      throw err;
+    }
+    const apiToken = await tokenReader.get();
+    return { ok: true, headers: buildCuratedHeaders(principal, apiToken) };
+  };
+}
+
 let sharedReader: { path: string; reader: ApiTokenReader } | undefined;
 
 // resolveUpstreamAuth builds the upstream auth from the environment. The token reader is kept
 // across requests so the projected token is not re-read from disk every time; the session
 // config is cheap and rebuilt each call so a changed secret or TTL takes effect.
 export function resolveUpstreamAuth(env: Record<string, string | undefined> = process.env): UpstreamAuth {
-  const session = loadSessionConfig(env);
   const path = resolveApiTokenFile(env);
   if (!sharedReader || sharedReader.path !== path) {
     sharedReader = { path, reader: createApiTokenReader({ path }) };
   }
-  return createUpstreamAuth(session, sharedReader.reader);
+  const config = loadAuthProxyConfig(env as NodeJS.ProcessEnv);
+  if (config) {
+    const verifier = resolveAuthProxyVerifier(env as NodeJS.ProcessEnv);
+    if (!verifier) {
+      throw new Error("auth-proxy verifier unavailable");
+    }
+    return createAuthProxyUpstreamAuth(verifier, sharedReader.reader);
+  }
+  return createUpstreamAuth(loadSessionConfig(env), sharedReader.reader);
 }

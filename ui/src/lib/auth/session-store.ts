@@ -22,6 +22,10 @@ export interface SessionStore {
   // an unreachable store throws.
   refresh(refreshToken: string, times: SessionTimes): Promise<RefreshResult>;
   revoke(sid: string): Promise<void>;
+  // True only while a live record exists for sid: not revoked, not past its idle or absolute expiry.
+  // Read-only: it never slides the expiry. A malformed or unknown sid is false; only an unreachable
+  // store throws.
+  exists(sid: string): Promise<boolean>;
 }
 
 // The message is fixed on purpose: the Valkey address may carry a password, and the
@@ -189,6 +193,11 @@ export function createMemorySessionStore(opts: { now?: () => number; graceWindow
 
     async revoke(sid) {
       records.delete(sid);
+    },
+
+    async exists(sid) {
+      const record = records.get(sid);
+      return record !== undefined && record.expiresAtMs > now();
     },
   };
 }
@@ -404,6 +413,14 @@ export function createValkeySessionStore(opts: {
         return;
       }
       await guard(() => client.del(keyFor(sid)));
+    },
+
+    async exists(sid) {
+      if (!SID_PATTERN.test(sid)) {
+        return false;
+      }
+      // EXISTS does not touch the TTL. The TTL is min(idle, cap) and expires the key on its own.
+      return (await guard(() => client.exists(keyFor(sid)))) === 1;
     },
 
     async close() {

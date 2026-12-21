@@ -1,6 +1,39 @@
 import createClient, { type Middleware } from "openapi-fetch";
 import { refreshPossible, refreshSession, type RefreshResult } from "@/lib/auth/refresh-client";
+import { getClientAuthMode, setClientAuthMode, type AuthMode } from "@/lib/auth/client-mode";
+import { guardedReload, RELOAD_GUARD_KEY, RELOAD_GUARD_MAX, RELOAD_GUARD_WINDOW_MS, type ReloadGuardOptions } from "@/lib/auth/reload-guard";
+import { getClientBasePath } from "@/lib/base-path";
 import type { paths } from "./schema";
+
+// "session" is the BFF's own cookie login; "auth-proxy" is the stateless mode behind oauth2-proxy.
+export { getClientAuthMode, setClientAuthMode, type AuthMode };
+
+export function createAcceptJsonMiddleware(): Middleware {
+  return {
+    onRequest({ request }) {
+      if (request.headers.has("Accept")) {
+        return;
+      }
+      request.headers.set("Accept", "application/json");
+    },
+  };
+}
+
+export { RELOAD_GUARD_KEY, RELOAD_GUARD_MAX, RELOAD_GUARD_WINDOW_MS };
+
+export type UnauthorizedReloadOptions = ReloadGuardOptions;
+
+// A 401 in auth-proxy mode means the proxy session ended: reload so the proxy can sign the user in
+// again, bounded by guardedReload (at most 2 reloads per rolling 5 minutes).
+export function createUnauthorizedReloadMiddleware(options: UnauthorizedReloadOptions = {}): Middleware {
+  return {
+    onResponse({ response }) {
+      if (response.status === 401) {
+        guardedReload(options);
+      }
+    },
+  };
+}
 
 export type ApiClient = ReturnType<typeof createClient<paths>>;
 
@@ -48,12 +81,13 @@ export function createRefreshMiddleware(options: RefreshMiddlewareOptions = {}):
   };
 }
 
-export function createBrowserApiClient(baseUrl = ""): ApiClient {
+export function createBrowserApiClient(baseUrl: string = getClientBasePath(), authMode: AuthMode = getClientAuthMode()): ApiClient {
   const client = createClient<paths>({
     baseUrl,
     credentials: "same-origin",
   });
-  client.use(createRefreshMiddleware());
+  client.use(createAcceptJsonMiddleware());
+  client.use(authMode === "auth-proxy" ? createUnauthorizedReloadMiddleware() : createRefreshMiddleware());
   return client;
 }
 
