@@ -162,9 +162,11 @@ func (p *LifecycleProcessor) updateExceptionReferences(log logr.Logger, key type
 }
 
 // handlePlanDelete handles all exceptions associated with a deleted plan.
-// Exceptions with an OwnerReference to the plan are skipped — Kubernetes garbage
-// collection will cascade-delete them. All other exceptions are transitioned to
-// the Detached state to signal that their referenced plan no longer exists.
+// Exceptions with an OwnerReference to the plan are not transitioned to Detached
+// (Kubernetes garbage collection will cascade-delete them), but their finalizer
+// is removed here so GC is not blocked after the plan disappears from PlanResources.
+// All other exceptions are transitioned to the Detached state to signal that
+// their referenced plan no longer exists.
 func (p *LifecycleProcessor) handlePlanDelete(ctx context.Context, log logr.Logger, planKey types.NamespacedName, errChan chan error) {
 	// Use the cached client (not APIReader) because field indexes only work with the cache.
 	var exceptionList hibernatorv1alpha1.ScheduleExceptionList
@@ -180,11 +182,25 @@ func (p *LifecycleProcessor) handlePlanDelete(ctx context.Context, log logr.Logg
 		exc := &exceptionList.Items[i]
 		excKey := types.NamespacedName{Name: exc.Name, Namespace: exc.Namespace}
 
-		// If the exception has an OwnerReference to the plan, Kubernetes GC
-		// will cascade-delete it — nothing to do here.
+		// If the exception has an OwnerReference to the plan, Kubernetes GC will
+		// cascade-delete it, so do not transition it to Detached. We still must
+		// remove our finalizer here: once the plan is gone, PlanReconciler no
+		// longer publishes PlanResources updates for it, so handleExceptionDelete
+		// will never run to unblock GC.
 		if hasOwnerReferenceToPlan(exc, planKey) {
-			log.V(1).Info("exception has owner reference to plan, skipping (GC will handle)",
-				"exception", excKey)
+			if controllerutil.ContainsFinalizer(exc, wellknown.ExceptionFinalizerName) {
+				orig := exc.DeepCopy()
+				controllerutil.RemoveFinalizer(exc, wellknown.ExceptionFinalizerName)
+				if err := p.Patch(ctx, exc, client.MergeFrom(orig)); client.IgnoreNotFound(err) != nil {
+					errChan <- fmt.Errorf("exception %s: failed to remove finalizer for owned exception: %w", excKey, err)
+					continue
+				}
+				log.V(1).Info("removed finalizer from owned exception so GC can cascade-delete it",
+					"exception", excKey)
+			} else {
+				log.V(1).Info("exception has owner reference to plan, skipping (GC will handle)",
+					"exception", excKey)
+			}
 			continue
 		}
 

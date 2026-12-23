@@ -483,9 +483,10 @@ func TestHandlePlanDelete_NoOwnerRef_TransitionsToDetached(t *testing.T) {
 	}
 }
 
-func TestHandlePlanDelete_WithOwnerRef_SkipsException(t *testing.T) {
+func TestHandlePlanDelete_WithOwnerRef_RemovesFinalizerWithoutDetaching(t *testing.T) {
 	ex := baseScheduleException("ex-owned", "my-plan")
 	ex.Status.State = hibernatorv1alpha1.ExceptionStateActive
+	ex.Finalizers = []string{wellknown.ExceptionFinalizerName}
 	ex.OwnerReferences = []metav1.OwnerReference{
 		{
 			APIVersion: hibernatorv1alpha1.GroupVersion.String(),
@@ -507,7 +508,12 @@ func TestHandlePlanDelete_WithOwnerRef_SkipsException(t *testing.T) {
 	}
 
 	excUpdater := statuses.ExceptionStatuses.(*captureUpdater[*hibernatorv1alpha1.ScheduleException])
-	assert.Equal(t, 0, excUpdater.Len(), "owned exception should be skipped (K8s GC handles it)")
+	assert.Equal(t, 0, excUpdater.Len(), "owned exception should not be transitioned to Detached")
+
+	updated := new(hibernatorv1alpha1.ScheduleException)
+	require.NoError(t, p.Get(context.Background(), types.NamespacedName{Name: "ex-owned", Namespace: "default"}, updated))
+	assert.False(t, controllerutil.ContainsFinalizer(updated, wellknown.ExceptionFinalizerName),
+		"finalizer must be removed so K8s GC can cascade-delete the owned exception")
 }
 
 func TestHandlePlanDelete_MixedOwnership(t *testing.T) {
