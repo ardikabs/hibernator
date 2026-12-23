@@ -26,7 +26,17 @@ describe("path proxy", () => {
     for (const path of ["/", "/connectors", "/connectors/kube/ns/a", "/exceptions", "/plans/ns/web", "/timeline", "/upcoming"]) {
       expect(matches(path), path).toBe(true);
     }
-    for (const path of ["/api/auth/refresh", "/api/v1/plans", "/_next/static/x.js", "/favicon.ico", "/icon.svg", "/apple-icon.png"]) {
+    for (const path of [
+      "/api/auth/refresh",
+      "/api/v1/plans",
+      "/_next/static/x.js",
+      "/_hibernator/icon.svg",
+      "/_hibernator/favicon.ico",
+      "/_hibernator/apple-icon.png",
+      "/favicon.ico",
+      "/icon.svg",
+      "/apple-icon.png",
+    ]) {
       expect(matches(path), path).toBe(false);
     }
   });

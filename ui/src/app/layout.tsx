@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { Atkinson_Hyperlegible_Mono, Atkinson_Hyperlegible_Next } from "next/font/google";
 import { headers } from "next/headers";
 import { ThemeProvider } from "@/components/theme-context";
-import { resolveBasePath, withBasePath } from "@/lib/base-path";
+import { normalizeBasePath, resolveBasePath, withBasePath } from "@/lib/base-path";
 import { PRODUCT_NAME } from "@/lib/brand";
 import { THEME_INIT_SCRIPT } from "@/lib/theme";
 import "./globals.css";
@@ -12,21 +12,22 @@ import "./globals.css";
 const sans = Atkinson_Hyperlegible_Next({ subsets: ["latin", "latin-ext"], variable: "--font-sans", display: "swap", adjustFontFallback: false });
 const mono = Atkinson_Hyperlegible_Mono({ subsets: ["latin", "latin-ext"], variable: "--font-mono", display: "swap", adjustFontFallback: false });
 
-// The tab icon comes from icon.svg, favicon.ico and apple-icon.png in this folder.
-// Next emits the file-based icons as root-relative URLs, which miss the pod behind a gateway prefix.
-// Re-declare them under the request's base path (the pod still serves /icon.svg and friends at the root).
+// The tab icons live in public/ (icon.svg, favicon.ico, apple-icon.png). Serve them under the
+// fixed asset prefix (default /_hibernator) when configured so they ride the unauthenticated
+// static-asset route behind any gateway prefix; fall back to the request base path when built
+// with BFF_ASSET_PREFIX=none.
 export async function generateMetadata(): Promise<Metadata> {
-  const base = resolveBasePath(await headers());
+  const iconBase = normalizeBasePath(process.env.NEXT_PUBLIC_ASSET_PREFIX) || resolveBasePath(await headers());
   return {
     title: { default: PRODUCT_NAME, template: `%s · ${PRODUCT_NAME}` },
     description: "Fleet status, schedules and exceptions for Hibernator-managed infrastructure",
     applicationName: PRODUCT_NAME,
     icons: {
       icon: [
-        { url: withBasePath("/icon.svg", base), type: "image/svg+xml" },
-        { url: withBasePath("/favicon.ico", base), sizes: "any" },
+        { url: withBasePath("/favicon.ico", iconBase), sizes: "any" },
+        { url: withBasePath("/icon.svg", iconBase), type: "image/svg+xml" },
       ],
-      apple: [{ url: withBasePath("/apple-icon.png", base) }],
+      apple: [{ url: withBasePath("/apple-icon.png", iconBase) }],
     },
   };
 }
