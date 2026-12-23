@@ -94,24 +94,19 @@ The chart fails to render if `BFF_SESSION_SECRET` is missing from `ui.extraEnv` 
 
 #### Delegating sign-in to an auth proxy
 
-If a gateway in front of the UI already owns single sign-on (for example oauth2-proxy with Dex), the UI can trust the Dex JWT it forwards instead of running GitHub or GitLab sign-in. The chart has no dedicated values for this; set the `AUTH_PROXY_*` variables through `ui.extraEnv`:
+If a gateway in front of the UI already owns single sign-on (for example oauth2-proxy with Dex), the UI can trust the Dex JWT it forwards instead of running GitHub or GitLab sign-in. Enable `ui.authProxy`:
 
 ```yaml
 ui:
-  extraEnv:
-    - name: AUTH_PROXY_ENABLED
-      value: "true"
-    - name: AUTH_PROXY_JWKS_URL
-      value: https://dex.example.com/keys
-    - name: AUTH_PROXY_JWT_ISSUER
-      value: https://dex.example.com
-    - name: AUTH_PROXY_JWT_AUDIENCE
-      value: hibernator-gateway
-    - name: AUTH_PROXY_LOGOUT_URL
-      value: https://hibernator.example.com/oauth2/sign_out
+  authProxy:
+    enabled: true
+    jwksUrl: https://dex.example.com/keys
+    jwtIssuer: https://dex.example.com
+    jwtAudience: hibernator-gateway
+    logoutUrl: https://hibernator.example.com/oauth2/sign_out
 ```
 
-Without `AUTH_PROXY_ENABLED=true` the other variables are ignored. Leave `ui.oauth.existingSecret` unset. The UI ignores the generated `BFF_SESSION_SECRET` in this mode, so `ui.session` can stay as it is. An invalid configuration stops the UI at startup. See [Delegating sign-in to an auth proxy](https://ardikabs.github.io/hibernator/user-guides/web-ui/#delegating-sign-in-to-an-auth-proxy) in the Web UI guide for the checks, the gateway's part and troubleshooting.
+When `ui.authProxy.enabled` is `true`, the chart sets the `AUTH_PROXY_*` environment variables, skips creating the session Secret (`<ui fullname>-session`), and omits `ui.session` (`BFF_SESSION_*`) and `ui.oauth` environment variables. All four `ui.authProxy.*` fields are required unless supplied through `ui.extraEnv` (the chart fails to render otherwise). See [Delegating sign-in to an auth proxy](https://ardikabs.github.io/hibernator/user-guides/web-ui/#delegating-sign-in-to-an-auth-proxy) in the Web UI guide for the checks, the gateway's part and troubleshooting.
 
 #### Deploying with a path prefix
 
@@ -270,11 +265,17 @@ apiServer:
 | serviceAccount.create | bool | `true` | Whether to create a Service Account for the controller. If false, you must provide an existing Service Account name in serviceAccount.name. |
 | serviceAccount.name | string | `""` | The name of the Service Account to use for the controller. If create is true, this will be the name of the created Service Account. If create is false, this must be set to an existing Service Account name. |
 | tolerations | list | `[]` | Tolerations for the operator pods. Adjust this to allow the operator to run on tainted nodes if needed. |
-| ui | object | `{"affinity":{},"apiToken":{"expirationSeconds":3600},"apiUrl":"","enabled":false,"extraEnv":[],"nodeSelector":{},"oauth":{"existingSecret":"","github":{"apiUrl":"https://api.github.com","baseUrl":"https://github.com"},"gitlab":{"baseUrl":"https://gitlab.com"}},"podAnnotations":{},"port":3000,"publicUrl":"","replicaCount":2,"resources":{"limits":{"cpu":"500m","memory":"512Mi"},"requests":{"cpu":"100m","memory":"128Mi"}},"service":{"port":3000,"type":"ClusterIP"},"serviceAccount":{"annotations":{},"create":true,"name":""},"session":{"create":true,"enforceServerSession":false,"existingSecret":"","idleTimeoutSeconds":"","maxAgeSeconds":"","secretKey":"session-secret","ttlSeconds":"","valkey":{"addr":"","existingSecret":"","secretKey":"valkey-addr"}},"tolerations":[]}` | Configuration for the optional Hibernator Web UI (hibernator-ui Next.js BFF). |
+| ui | object | `{"affinity":{},"apiToken":{"expirationSeconds":3600},"apiUrl":"","authProxy":{"enabled":false,"jwksUrl":"","jwtAudience":"","jwtIssuer":"","logoutUrl":""},"enabled":false,"extraEnv":[],"nodeSelector":{},"oauth":{"existingSecret":"","github":{"apiUrl":"https://api.github.com","baseUrl":"https://github.com"},"gitlab":{"baseUrl":"https://gitlab.com"}},"podAnnotations":{},"port":3000,"publicUrl":"","replicaCount":2,"resources":{"limits":{"cpu":"500m","memory":"512Mi"},"requests":{"cpu":"100m","memory":"128Mi"}},"service":{"port":3000,"type":"ClusterIP"},"serviceAccount":{"annotations":{},"create":true,"name":""},"session":{"create":true,"enforceServerSession":false,"existingSecret":"","idleTimeoutSeconds":"","maxAgeSeconds":"","secretKey":"session-secret","ttlSeconds":"","valkey":{"addr":"","existingSecret":"","secretKey":"valkey-addr"}},"tolerations":[]}` | Configuration for the optional Hibernator Web UI (hibernator-ui Next.js BFF). |
 | ui.affinity | object | `{}` | Affinity rules for hibernator-ui pods. |
 | ui.apiToken | object | `{"expirationSeconds":3600}` | The ServiceAccount token the BFF presents to hibernator-api. |
 | ui.apiToken.expirationSeconds | int | `3600` | Lifetime of the projected token. The kubelet rotates it before it expires. At least 600. |
 | ui.apiUrl | string | `""` | Upstream hibernator-api URL (server-side only). Defaults to the in-cluster apiserver Service URL when empty. |
+| ui.authProxy | object | `{"enabled":false,"jwksUrl":"","jwtAudience":"","jwtIssuer":"","logoutUrl":""}` | Delegate sign-in to an external auth proxy (e.g. oauth2-proxy with Dex) that forwards a verified JWT in `Authorization: Bearer`. When enabled, the chart sets `AUTH_PROXY_*`, skips creating the session Secret and `BFF_SESSION_SECRET`, and omits `ui.session` and `ui.oauth` env vars. |
+| ui.authProxy.enabled | bool | `false` | Enable auth proxy mode (`AUTH_PROXY_ENABLED=true`). Takes precedence over `ui.oauth` and disables BFF cookie sessions. |
+| ui.authProxy.jwksUrl | string | `""` | URL of the JWKS endpoint used to verify forwarded JWTs (`AUTH_PROXY_JWKS_URL`). Required when `ui.authProxy.enabled` is true (unless provided via `ui.extraEnv`). |
+| ui.authProxy.jwtAudience | string | `""` | Audience value that the forwarded JWT's `aud` claim must contain (`AUTH_PROXY_JWT_AUDIENCE`). Required when `ui.authProxy.enabled` is true (unless provided via `ui.extraEnv`). |
+| ui.authProxy.jwtIssuer | string | `""` | Exact `iss` claim expected on forwarded JWTs (`AUTH_PROXY_JWT_ISSUER`). Required when `ui.authProxy.enabled` is true (unless provided via `ui.extraEnv`). |
+| ui.authProxy.logoutUrl | string | `""` | URL where Sign out redirects the browser, e.g. oauth2-proxy's `sign_out` endpoint (`AUTH_PROXY_LOGOUT_URL`). Required when `ui.authProxy.enabled` is true (unless provided via `ui.extraEnv`). |
 | ui.enabled | bool | `false` | Enable the Hibernator Web UI Deployment and Service. |
 | ui.extraEnv | list | `[]` | Additional environment variables to pass to the hibernator-ui container. |
 | ui.nodeSelector | object | `{}` | Node selector for hibernator-ui pods. |
@@ -298,7 +299,7 @@ apiServer:
 | ui.serviceAccount.create | bool | `true` | Create the ServiceAccount. |
 | ui.serviceAccount.name | string | `""` | ServiceAccount name. Defaults to the Web UI fullname; required when create is false. |
 | ui.session | object | `{"create":true,"enforceServerSession":false,"existingSecret":"","idleTimeoutSeconds":"","maxAgeSeconds":"","secretKey":"session-secret","ttlSeconds":"","valkey":{"addr":"","existingSecret":"","secretKey":"valkey-addr"}}` | The BFF's session cookie. Its key is private to the UI and shared with nothing else. |
-| ui.session.create | bool | `true` | Create the session Secret with a random key. Set to false, with `existingSecret` empty, to have the chart create no Secret and set no `BFF_SESSION_SECRET`; you must then provide `BFF_SESSION_SECRET` (at least 32 characters) through `ui.extraEnv`, for example with `valueFrom.secretKeyRef`. The chart fails to render if you do not. Ignored when `existingSecret` is set. |
+| ui.session.create | bool | `true` | Create the session Secret with a random key. Set to false, with `existingSecret` empty, to have the chart create no Secret and set no `BFF_SESSION_SECRET`; you must then provide `BFF_SESSION_SECRET` (at least 32 characters) through `ui.extraEnv`, for example with `valueFrom.secretKeyRef`. The chart fails to render if you do not. Ignored when `existingSecret` is set or `ui.authProxy.enabled` is true. |
 | ui.session.enforceServerSession | bool | `false` | Refresh mode only. When false (default), an unreachable session store falls back to fixed-mode sign-in and clean logout. When true, sets `BFF_ENFORCE_SERVER_SESSION=true` so sign-in, refresh bounce and logout revoke fail closed with 503 and sid-less cookies are rejected. |
 | ui.session.existingSecret | string | `""` | Name of an existing Secret holding the cookie signing key (at least 32 characters). When empty the chart creates `<ui fullname>-session` with a random key and keeps it across upgrades by reading it back from the cluster. `helm template` and Argo CD cannot read the cluster, so they would generate a new key on every render and sign everyone out: set this there. |
 | ui.session.idleTimeoutSeconds | string | `""` | Refresh mode only. How long a session survives without a refresh, so how long a user can be away and return without signing in. Must not be shorter than the access cookie lifetime, or the UI pod is not Ready (the probe names `BFF_SESSION_IDLE_TIMEOUT_SECONDS`). When empty the UI's default of 86400 (1 day) applies. |

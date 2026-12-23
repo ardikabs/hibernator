@@ -343,24 +343,19 @@ An invalid or incomplete configuration stops `hibernator-ui` at startup, and the
 
 ### Enabling it with Helm
 
-The chart has no dedicated values for this mode. Set the variables through `ui.extraEnv`:
+Enable `ui.authProxy` in your Helm values:
 
 ```yaml
 ui:
-  extraEnv:
-    - name: AUTH_PROXY_ENABLED
-      value: "true"
-    - name: AUTH_PROXY_JWKS_URL
-      value: https://dex.example.com/keys
-    - name: AUTH_PROXY_JWT_ISSUER
-      value: https://dex.example.com
-    - name: AUTH_PROXY_JWT_AUDIENCE
-      value: hibernator-gateway
-    - name: AUTH_PROXY_LOGOUT_URL
-      value: https://hibernator.example.com/oauth2/sign_out
+  authProxy:
+    enabled: true
+    jwksUrl: https://dex.example.com/keys
+    jwtIssuer: https://dex.example.com
+    jwtAudience: hibernator-gateway
+    logoutUrl: https://hibernator.example.com/oauth2/sign_out
 ```
 
-Leave `ui.oauth.existingSecret` unset, and `ui.publicUrl` too unless the gateway needs it for something else. The chart still creates `BFF_SESSION_SECRET` by default. `hibernator-ui` ignores it in this mode, so you can leave `ui.session` alone.
+When `ui.authProxy.enabled` is `true`, the chart sets `AUTH_PROXY_ENABLED=true` and the four `AUTH_PROXY_*` variables, skips creating the session Secret (`<ui fullname>-session`), and omits `BFF_SESSION_*` and OAuth environment variables. Leave `ui.publicUrl` unset unless the gateway needs it for something else. If you prefer to inject any of the four `AUTH_PROXY_*` variables from an external ConfigMap or Secret via `ui.extraEnv`, you can leave the corresponding `ui.authProxy.*` field empty.
 
 ### The gateway's part
 

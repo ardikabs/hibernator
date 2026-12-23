@@ -409,7 +409,7 @@ ui:
     # ui.session.existingSecret -- Name of an existing Secret holding the cookie signing key (at least 32 characters). When empty the chart creates `<ui fullname>-session` with a random key and keeps it across upgrades by reading it back from the cluster.
     # `helm template` and Argo CD cannot read the cluster, so they would generate a new key on every render and sign everyone out: set this there.
     existingSecret: ""
-    # ui.session.create -- Create the session Secret with a random key. Set to false, with `existingSecret` empty, to have the chart create no Secret and set no `BFF_SESSION_SECRET`; you must then provide `BFF_SESSION_SECRET` (at least 32 characters) through `ui.extraEnv`, for example with `valueFrom.secretKeyRef`. The chart fails to render if you do not. Ignored when `existingSecret` is set.
+    # ui.session.create -- Create the session Secret with a random key. Set to false, with `existingSecret` empty, to have the chart create no Secret and set no `BFF_SESSION_SECRET`; you must then provide `BFF_SESSION_SECRET` (at least 32 characters) through `ui.extraEnv`, for example with `valueFrom.secretKeyRef`. The chart fails to render if you do not. Ignored when `existingSecret` is set or `ui.authProxy.enabled` is true.
     create: true
     # ui.session.secretKey -- Key within the session Secret holding the signing key.
     secretKey: "session-secret"
@@ -444,6 +444,19 @@ ui:
     gitlab:
       # ui.oauth.gitlab.baseUrl -- GitLab base URL.
       baseUrl: "https://gitlab.com"
+
+  # ui.authProxy -- Delegate sign-in to an external auth proxy (e.g. oauth2-proxy with Dex) that forwards a verified JWT in `Authorization: Bearer`. When enabled, the chart sets `AUTH_PROXY_*`, skips creating the session Secret and `BFF_SESSION_SECRET`, and omits `ui.session` and `ui.oauth` env vars.
+  authProxy:
+    # ui.authProxy.enabled -- Enable auth proxy mode (`AUTH_PROXY_ENABLED=true`). Takes precedence over `ui.oauth` and disables BFF cookie sessions.
+    enabled: false
+    # ui.authProxy.jwksUrl -- URL of the JWKS endpoint used to verify forwarded JWTs (`AUTH_PROXY_JWKS_URL`). Required when `ui.authProxy.enabled` is true (unless provided via `ui.extraEnv`).
+    jwksUrl: ""
+    # ui.authProxy.jwtIssuer -- Exact `iss` claim expected on forwarded JWTs (`AUTH_PROXY_JWT_ISSUER`). Required when `ui.authProxy.enabled` is true (unless provided via `ui.extraEnv`).
+    jwtIssuer: ""
+    # ui.authProxy.jwtAudience -- Audience value that the forwarded JWT's `aud` claim must contain (`AUTH_PROXY_JWT_AUDIENCE`). Required when `ui.authProxy.enabled` is true (unless provided via `ui.extraEnv`).
+    jwtAudience: ""
+    # ui.authProxy.logoutUrl -- URL where Sign out redirects the browser, e.g. oauth2-proxy's `sign_out` endpoint (`AUTH_PROXY_LOGOUT_URL`). Required when `ui.authProxy.enabled` is true (unless provided via `ui.extraEnv`).
+    logoutUrl: ""
 
   # ui.extraEnv -- Additional environment variables to pass to the hibernator-ui container.
   extraEnv: []
