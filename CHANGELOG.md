@@ -1,3 +1,17 @@
+<a name="v1.11.0"></a>
+
+## [v1.11.0](https://github.com/ardikabs/hibernator/compare/v1.10.0...v1.11.0) (2026-12-23)
+
+### ✨ Features
+
+* **ui:** show next scheduled transition and timeline/upcoming shortcuts on plan detail ([#244](https://github.com/ardikabs/hibernator/issues/244))
+* **ui:** allow delegating authentication to an external auth proxy ([#242](https://github.com/ardikabs/hibernator/issues/242))
+
+### 🐛 Bug Fixes
+
+* **ui:** serve favicon and touch icons under asset prefix ([#243](https://github.com/ardikabs/hibernator/issues/243))
+
+
 <a name="v1.10.0"></a>
 
 ## [v1.10.0](https://github.com/ardikabs/hibernator/compare/v1.9.1...v1.10.0) (2026-12-15)
