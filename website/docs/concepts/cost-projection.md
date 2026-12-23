@@ -73,7 +73,7 @@ monthly savings  = weekly savings × 30/7
 ```
 
 - Scheduled off-hours per week is the time the plan's base schedule keeps it hibernated over the next 7 days, in the plan's time zone.
-- Only the base schedule counts. [Schedule exceptions](schedule-exceptions.md) are not reflected, so an active Extend or Suspend exception does not change the weekly and monthly figures.
+- Only the base schedule counts. [Schedule exceptions](schedule-exceptions.md) are not reflected, so an active Replace or Awake exception does not change the weekly and monthly figures.
 
 ### 5. Track the current cycle
 

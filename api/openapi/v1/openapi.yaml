@@ -1987,8 +1987,13 @@ components:
 
     ExceptionType:
       type: string
+      description: |
+        Type of schedule exception:
+        - `awake`: keeps resources awake during specified windows (carve-out from hibernation).
+        - `suspend`: deprecated alias for `awake`; will be removed in a future release.
+        - `replace`: completely replaces the base schedule during the exception period.
       enum:
-        - extend
+        - awake
         - suspend
         - replace
 
@@ -3015,8 +3020,7 @@ components:
       type: string
       enum:
         - base
-        - extend
-        - suspend
+        - awake
         - replace
         - active
 

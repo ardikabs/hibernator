@@ -89,21 +89,12 @@ func hhmmToMinutes(t string) int {
 }
 
 // isAllowedTypePair returns true when two different exception types are allowed to
-// coexist even if their windows collide. Allowed pairs:
-//   - replace + extend  (replace acts as new base, extend adds on top)
-//   - replace + suspend (replace acts as new base, suspend carves out)
-//   - extend  + suspend (orthogonal intents)
+// coexist even if their windows collide. Inputs are canonicalized so the deprecated
+// "suspend" alias is treated identically to "awake".
+// Allowed pair:
+//   - replace + awake (replace acts as new base, awake carves out)
 func isAllowedTypePair(a, b hibernatorv1alpha1.ExceptionType) bool {
-	pair := [2]hibernatorv1alpha1.ExceptionType{a, b}
-	switch pair {
-	case [2]hibernatorv1alpha1.ExceptionType{hibernatorv1alpha1.ExceptionExtend, hibernatorv1alpha1.ExceptionSuspend},
-		[2]hibernatorv1alpha1.ExceptionType{hibernatorv1alpha1.ExceptionSuspend, hibernatorv1alpha1.ExceptionExtend},
-		[2]hibernatorv1alpha1.ExceptionType{hibernatorv1alpha1.ExceptionReplace, hibernatorv1alpha1.ExceptionExtend},
-		[2]hibernatorv1alpha1.ExceptionType{hibernatorv1alpha1.ExceptionExtend, hibernatorv1alpha1.ExceptionReplace},
-		[2]hibernatorv1alpha1.ExceptionType{hibernatorv1alpha1.ExceptionReplace, hibernatorv1alpha1.ExceptionSuspend},
-		[2]hibernatorv1alpha1.ExceptionType{hibernatorv1alpha1.ExceptionSuspend, hibernatorv1alpha1.ExceptionReplace}:
-		return true
-	default:
-		return false
-	}
+	ca, cb := a.Canonical(), b.Canonical()
+	return (ca == hibernatorv1alpha1.ExceptionReplace && cb == hibernatorv1alpha1.ExceptionAwake) ||
+		(ca == hibernatorv1alpha1.ExceptionAwake && cb == hibernatorv1alpha1.ExceptionReplace)
 }

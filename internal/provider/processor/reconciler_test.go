@@ -142,7 +142,7 @@ func TestPlanReconciler_Reconcile_WithException_PopulatesExceptions(t *testing.T
 			PlanRef:    hibernatorv1alpha1.PlanReference{Name: "my-plan"},
 			ValidFrom:  metav1.NewTime(clk.Now().Add(-1 * time.Hour)),
 			ValidUntil: metav1.NewTime(clk.Now().Add(1 * time.Hour)),
-			Type:       hibernatorv1alpha1.ExceptionSuspend,
+			Type:       hibernatorv1alpha1.ExceptionAwake,
 		},
 		Status: hibernatorv1alpha1.ScheduleExceptionStatus{
 			State: hibernatorv1alpha1.ExceptionStateActive,
@@ -175,7 +175,7 @@ func TestFilterActiveExceptions_PendingException_IsExcluded(t *testing.T) {
 			Spec: hibernatorv1alpha1.ScheduleExceptionSpec{
 				ValidFrom:  metav1.NewTime(now.Add(1 * time.Hour)), // future
 				ValidUntil: metav1.NewTime(now.Add(2 * time.Hour)),
-				Type:       hibernatorv1alpha1.ExceptionSuspend,
+				Type:       hibernatorv1alpha1.ExceptionAwake,
 			},
 		},
 	}
@@ -195,7 +195,7 @@ func TestFilterActiveExceptions_ExpiredTimeWindow_IsExcluded(t *testing.T) {
 			Spec: hibernatorv1alpha1.ScheduleExceptionSpec{
 				ValidFrom:  metav1.NewTime(now.Add(-3 * time.Hour)),
 				ValidUntil: metav1.NewTime(now.Add(-1 * time.Hour)), // already expired
-				Type:       hibernatorv1alpha1.ExceptionSuspend,
+				Type:       hibernatorv1alpha1.ExceptionAwake,
 			},
 		},
 	}
@@ -218,7 +218,7 @@ func TestFilterActiveExceptions_SortsNewestFirst(t *testing.T) {
 		Spec: hibernatorv1alpha1.ScheduleExceptionSpec{
 			ValidFrom:  metav1.NewTime(now.Add(-1 * time.Hour)),
 			ValidUntil: metav1.NewTime(now.Add(1 * time.Hour)),
-			Type:       hibernatorv1alpha1.ExceptionSuspend,
+			Type:       hibernatorv1alpha1.ExceptionAwake,
 			Windows:    []hibernatorv1alpha1.OffHourWindow{{Start: "08:00", End: "22:00", DaysOfWeek: []string{"MON"}}},
 		},
 		Status: hibernatorv1alpha1.ScheduleExceptionStatus{
@@ -234,7 +234,7 @@ func TestFilterActiveExceptions_SortsNewestFirst(t *testing.T) {
 		Spec: hibernatorv1alpha1.ScheduleExceptionSpec{
 			ValidFrom:  metav1.NewTime(now.Add(-1 * time.Hour)),
 			ValidUntil: metav1.NewTime(now.Add(1 * time.Hour)),
-			Type:       hibernatorv1alpha1.ExceptionExtend,
+			Type:       hibernatorv1alpha1.ExceptionReplace,
 			Windows:    []hibernatorv1alpha1.OffHourWindow{{Start: "08:00", End: "22:00", DaysOfWeek: []string{"TUE"}}},
 		},
 		Status: hibernatorv1alpha1.ScheduleExceptionStatus{
@@ -258,7 +258,7 @@ func TestConvertException_BasicConversion(t *testing.T) {
 	exc := hibernatorv1alpha1.ScheduleException{
 		ObjectMeta: metav1.ObjectMeta{Name: "exc-basic"},
 		Spec: hibernatorv1alpha1.ScheduleExceptionSpec{
-			Type:       hibernatorv1alpha1.ExceptionSuspend,
+			Type:       hibernatorv1alpha1.ExceptionAwake,
 			ValidFrom:  metav1.NewTime(now.Add(-1 * time.Hour)),
 			ValidUntil: metav1.NewTime(now.Add(2 * time.Hour)),
 			LeadTime:   "15m",
@@ -270,7 +270,7 @@ func TestConvertException_BasicConversion(t *testing.T) {
 	}
 
 	result := convertException(exc)
-	assert.Equal(t, scheduler.ExceptionType(hibernatorv1alpha1.ExceptionSuspend), result.Type)
+	assert.Equal(t, scheduler.ExceptionType(hibernatorv1alpha1.ExceptionAwake), result.Type)
 	assert.Equal(t, now.Add(-1*time.Hour), result.ValidFrom)
 	assert.Equal(t, now.Add(2*time.Hour), result.ValidUntil)
 	assert.Equal(t, 15*time.Minute, result.LeadTime)
@@ -286,7 +286,7 @@ func TestConvertException_NoLeadTime(t *testing.T) {
 
 	exc := hibernatorv1alpha1.ScheduleException{
 		Spec: hibernatorv1alpha1.ScheduleExceptionSpec{
-			Type:       hibernatorv1alpha1.ExceptionExtend,
+			Type:       hibernatorv1alpha1.ExceptionReplace,
 			ValidFrom:  metav1.NewTime(now),
 			ValidUntil: metav1.NewTime(now.Add(1 * time.Hour)),
 			Windows: []hibernatorv1alpha1.OffHourWindow{
@@ -304,7 +304,7 @@ func TestConvertException_InvalidLeadTime_ZeroDuration(t *testing.T) {
 
 	exc := hibernatorv1alpha1.ScheduleException{
 		Spec: hibernatorv1alpha1.ScheduleExceptionSpec{
-			Type:       hibernatorv1alpha1.ExceptionSuspend,
+			Type:       hibernatorv1alpha1.ExceptionAwake,
 			ValidFrom:  metav1.NewTime(now),
 			ValidUntil: metav1.NewTime(now.Add(1 * time.Hour)),
 			LeadTime:   "invalid-duration",

@@ -183,12 +183,16 @@ func parseExceptionTypes(value string) (map[hibernatorv1alpha1.ExceptionType]str
 	}
 
 	valid := map[string]hibernatorv1alpha1.ExceptionType{
+		"awake":   hibernatorv1alpha1.ExceptionAwake,
 		"suspend": hibernatorv1alpha1.ExceptionSuspend,
-		"extend":  hibernatorv1alpha1.ExceptionExtend,
 		"replace": hibernatorv1alpha1.ExceptionReplace,
 	}
 	for _, raw := range strings.Split(value, ",") {
-		typ, ok := valid[strings.ToLower(strings.TrimSpace(raw))]
+		normalized := strings.ToLower(strings.TrimSpace(raw))
+		if normalized == "extend" {
+			return nil, fmt.Errorf("exception type 'extend' has been removed; use 'replace' instead")
+		}
+		typ, ok := valid[normalized]
 		if !ok {
 			return nil, fmt.Errorf("invalid exception type %q", raw)
 		}

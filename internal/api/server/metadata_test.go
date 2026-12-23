@@ -289,7 +289,7 @@ func testException(name, planName string, labels map[string]string) *hibernatorv
 		ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: name, Labels: labels},
 		Spec: hibernatorv1alpha1.ScheduleExceptionSpec{
 			PlanRef:    hibernatorv1alpha1.PlanReference{Name: planName},
-			Type:       hibernatorv1alpha1.ExceptionExtend,
+			Type:       hibernatorv1alpha1.ExceptionReplace,
 			ValidFrom:  metav1.NewTime(from),
 			ValidUntil: metav1.NewTime(from.Add(48 * time.Hour)),
 			Windows:    []hibernatorv1alpha1.OffHourWindow{{Start: "20:00", End: "06:00", DaysOfWeek: []string{"MON"}}},

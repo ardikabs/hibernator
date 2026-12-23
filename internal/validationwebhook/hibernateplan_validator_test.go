@@ -762,8 +762,8 @@ func TestHibernatePlanValidator_SmallGapWindowWarning(t *testing.T) {
 				if !strings.Contains(foundWarning, tt.wantGuidance) {
 					t.Errorf("warning guidance missing %q, got: %s", tt.wantGuidance, foundWarning)
 				}
-				if !strings.Contains(foundWarning, "ScheduleException") || !strings.Contains(foundWarning, "Suspend") {
-					t.Errorf("warning should mention 'ScheduleException' with 'Suspend' type, got: %s", foundWarning)
+				if !strings.Contains(foundWarning, "ScheduleException") || !strings.Contains(foundWarning, "awake") {
+					t.Errorf("warning should mention 'ScheduleException' with 'awake' type, got: %s", foundWarning)
 				}
 			}
 		})

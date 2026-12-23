@@ -316,9 +316,10 @@ spec:
                       - Detached
                       type: string
                     type:
-                      description: Type of the exception (extend, suspend, replace).
+                      description: Type of the exception (awake, replace, or deprecated
+                        alias suspend).
                       enum:
-                      - extend
+                      - awake
                       - suspend
                       - replace
                       type: string

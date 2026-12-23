@@ -4,39 +4,9 @@ Schedule exceptions provide temporary deviations from a plan's base schedule. Th
 
 ## Exception Types
 
-### Extend
+### Awake
 
-Adds additional hibernation windows to the base schedule (OR-union):
-
-```yaml
-apiVersion: hibernator.ardikabs.com/v1alpha1
-kind: ScheduleException
-metadata:
-  name: wednesday-holiday
-  namespace: hibernator-system
-spec:
-  planRef:
-    name: dev-plan
-  type: extend
-  validFrom: "2026-02-11T00:00:00Z"
-  validUntil: "2026-02-11T23:59:59Z"
-  windows:
-    - start: "06:00"
-      end: "20:00"
-      daysOfWeek: ["WED"]
-```
-
-**Use cases**:
-
-- **Public Holiday**: A weekday holiday falls on Wednesday. The base schedule (20:00–06:00 MON–FRI) would wake resources at 06:00, but nobody is working. The extend exception fills the daytime gap (06:00–20:00), creating continuous hibernation from Tuesday 20:00 through Wednesday 20:00.
-- **Full-Day Training**: The entire engineering team is offsite for training on a specific Thursday. You can extend the hibernation to cover the full day (06:00–20:00) so resources don't wake up unnecessarily.
-
-!!! note
-    If your base schedule uses `daysOfWeek: ["MON", "TUE", "WED", "THU", "FRI"]`, weekends are already fully hibernated — wakeup only triggers on listed days. There is no need to extend for weekends.
-
-### Suspend
-
-Prevents hibernation during specified windows (carve-out):
+Keeps resources awake during specified windows (carve-out from hibernation):
 
 ```yaml
 apiVersion: hibernator.ardikabs.com/v1alpha1
@@ -47,7 +17,7 @@ metadata:
 spec:
   planRef:
     name: dev-plan
-  type: suspend
+  type: awake
   validFrom: "2026-02-11T00:00:00Z"
   validUntil: "2026-02-11T23:59:59Z"
   leadTime: "1h"
@@ -57,12 +27,15 @@ spec:
       daysOfWeek: ["WED"]
 ```
 
+!!! note "Deprecated alias: `suspend`"
+    `type: suspend` is retained strictly as a deprecated alias for `awake`. It behaves identically to `awake` across admission, scheduler, timeline, CLI, and Web UI, and emits a deprecation warning advising migration to `awake`.
+
 **Use cases**:
 
-- **Cross-timezone Collaboration**: The base schedule hibernates resources at 20:00 Asia/Jakarta, but a team in Bangalore (IST/UTC+5:30) needs to continue debugging on Wednesday night. The suspend exception holds off hibernation from 20:00–23:59, keeping resources alive past the normal cutoff.
-- **Late Night Maintenance**: An SRE needs to perform a manual database migration starting at 21:00 on a Tuesday. A suspend exception ensures the resources stay awake during the maintenance window.
+- **Cross-timezone Collaboration**: The base schedule hibernates resources at 20:00 Asia/Jakarta, but a team in Bangalore (IST/UTC+5:30) needs to continue debugging on Wednesday night. The `awake` exception holds off hibernation from 20:00–23:59, keeping resources alive past the normal cutoff.
+- **Late Night Maintenance**: An SRE needs to perform a manual database migration starting at 21:00 on a Tuesday. An `awake` exception ensures the resources stay awake during the maintenance window.
 
-The `leadTime` field creates a buffer before the suspension window. With `leadTime: "1h"`, the controller won't start a new hibernation cycle within 1 hour before the suspension begins (i.e., from 19:00 onward).
+The `leadTime` field creates a buffer before the awake window. With `leadTime: "1h"`, the controller won't start a new hibernation cycle within 1 hour before the awake window begins (i.e., from 19:00 onward).
 
 ### Replace
 
@@ -89,7 +62,11 @@ spec:
 **Use cases**:
 
 - **Annual Change Freeze**: Apply a completely different schedule during year-end holidays where resources remain hibernated 24/7.
-- **Migration Period**: During a major infrastructure migration week, you might want a more relaxed hibernation schedule (e.g., only 00:00-04:00) to allow for longer working hours.
+- **Public Holiday**: Replace the weekday schedule with an all-day hibernation window on a specific holiday.
+- **Migration Period**: During a major infrastructure migration week, apply a more relaxed hibernation schedule (e.g., only 00:00–04:00) to allow for longer working hours.
+
+!!! note "Removed type: `extend`"
+    The `extend` exception type has been removed. Use `replace` instead to specify the desired hibernation windows for the exception period.
 
 ## Lifecycle States
 
@@ -110,22 +87,18 @@ If two exceptions target different days or non-overlapping time ranges, they are
 
 | Combination | Windows Collide? | Allowed | Behavior |
 |-------------|-----------------|---------|----------|
-| extend + extend | No | Yes | Windows merged during evaluation |
-| suspend + suspend | No | Yes | Windows merged during evaluation |
+| awake + awake | No | Yes | Windows merged during evaluation |
 | replace + replace | No | Yes | Each replaces for its own days |
-| Any cross-type pair | No | Yes | Each applies independently |
+| replace + awake | No | Yes | Each applies independently |
 
 ### Colliding Windows (Type Pairing Rules)
 
-When windows do collide, only certain cross-type combinations are permitted:
+When windows do collide, only `replace` + `awake` (including the deprecated `suspend` alias) is permitted:
 
 | Combination | Windows Collide? | Allowed | Behavior |
 |-------------|-----------------|---------|----------|
-| extend + suspend | Yes | Yes | Suspend carves out from the extended schedule |
-| replace + extend | Yes | Yes | Replace becomes the new base; extend adds on top |
-| replace + suspend | Yes | Yes | Replace becomes the new base; suspend carves out |
-| extend + extend | Yes | No | Redundant — merge into a single extend exception |
-| suspend + suspend | Yes | No | Redundant — merge into a single suspend exception |
+| replace + awake | Yes | Yes | Replace becomes the new base; awake carves out |
+| awake + awake (or awake + suspend) | Yes | No | Redundant — merge into a single awake exception |
 | replace + replace | Yes | No | Ambiguous — which replacement wins? |
 
 ### Evaluation Order
@@ -133,12 +106,11 @@ When windows do collide, only certain cross-type combinations are permitted:
 When multiple exceptions are active, the controller composes them in this order:
 
 1. **Replace** (if present): overwrites the base schedule entirely
-2. **Extend**: adds windows on top of the effective base (original or replaced)
-3. **Suspend**: carves out windows from the effective result
+2. **Awake** (including deprecated `suspend`): carves out windows from the effective result
 
-The controller uses `mergeByType` semantics — windows of the same type are merged before cross-type composition.
+The controller uses `mergeByType` semantics — windows of the same canonical type are merged before cross-type composition.
 
-For practical scenarios showing how to combine exceptions (extend + suspend, replace + extend, replace + suspend), see the [Composing Multiple Exceptions](../user-guides/composing-multiple-exceptions.md) operational guide.
+For practical scenarios showing how to combine exceptions (`replace` + `awake`), see the [Composing Multiple Exceptions](../user-guides/composing-multiple-exceptions.md) operational guide.
 
 ## Execution Overrides
 
@@ -147,7 +119,7 @@ Schedule exceptions can optionally override the execution properties used during
 Overrideable fields include:
 
 - `targetOverrides`: enable, disable, or parameterize individual targets for the cycle
-- `executionOverride`: change the `strategy`, `behavior`, `maxRetries`, or `retryBackoff` for the cycle
+- `executionOverride`: change the `strategy` or `behavior` for the cycle (`replace` only; forbidden on `awake`)
 
 When a cycle starts while an exception with overrides is active, the controller merges the exception overrides onto the base plan and **locks the result**. The locked intent is recorded in the plan status and used for the remainder of the cycle, regardless of later changes to the exception.
 
@@ -159,10 +131,13 @@ Schedule exceptions participate in the `HibernatePlan` cycle intent locking mech
 
 - `validUntil` must be after `validFrom`
 - At least one window must be specified
-- `leadTime` is only valid for `suspend` type exceptions
+- `type: extend` is rejected with a migration message advising `replace`
+- `type: suspend` is accepted with a deprecation warning advising `awake`
+- `leadTime` is only valid for `awake` (and deprecated alias `suspend`) exceptions
+- `executionOverride` is forbidden on `awake` (and deprecated alias `suspend`) exceptions
 - **Window-level overlap detection**: exceptions with overlapping validity periods are checked for schedule window collisions (time-of-day + day-of-week), not just temporal overlap
-- Same-type exceptions with colliding windows are rejected (merge into one instead)
-- Cross-type exceptions with colliding windows are allowed for permitted pairs (see table above)
+- Same-type exceptions with colliding windows are rejected (including `awake` + `suspend`; merge into one instead)
+- Cross-type colliding windows are allowed only for `replace` + `awake`
 - The controller automatically transitions exception states based on time
 
 ## See Also

@@ -176,7 +176,7 @@ func TestIsStatusEqual_HibernatePlan_DifferentExceptionAppliedAt_ReturnsTrue(t *
 			ExceptionReferences: []hibernatorv1alpha1.ExceptionReference{
 				{
 					Name:       "exc-1",
-					Type:       hibernatorv1alpha1.ExceptionSuspend,
+					Type:       hibernatorv1alpha1.ExceptionAwake,
 					ValidFrom:  validFrom,
 					ValidUntil: validUntil,
 					State:      hibernatorv1alpha1.ExceptionStateActive,

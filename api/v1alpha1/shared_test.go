@@ -108,7 +108,7 @@ func newExceptionRef(name string) ExceptionReference {
 	t1 := metav1.NewTime(time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC))
 	return ExceptionReference{
 		Name:       name,
-		Type:       ExceptionExtend,
+		Type:       ExceptionReplace,
 		State:      ExceptionStatePending,
 		ValidFrom:  t0,
 		ValidUntil: t1,
@@ -153,7 +153,7 @@ func TestExceptionReferencesEqual_DifferentName(t *testing.T) {
 func TestExceptionReferencesEqual_DifferentType(t *testing.T) {
 	ref1 := newExceptionRef("x")
 	ref2 := newExceptionRef("x")
-	ref2.Type = ExceptionSuspend
+	ref2.Type = ExceptionAwake
 	if ExceptionReferencesEqual([]ExceptionReference{ref1}, []ExceptionReference{ref2}) {
 		t.Error("slices with different Type should not be equal")
 	}
@@ -214,5 +214,26 @@ func TestExceptionReferencesEqual_AppliedAt_DifferentValues(t *testing.T) {
 	ref2.AppliedAt = &t2
 	if ExceptionReferencesEqual([]ExceptionReference{ref1}, []ExceptionReference{ref2}) {
 		t.Error("different AppliedAt values should not be equal")
+	}
+}
+
+func TestExceptionType_IsAwakeAndCanonical(t *testing.T) {
+	if !ExceptionAwake.IsAwake() {
+		t.Error("ExceptionAwake.IsAwake() = false, want true")
+	}
+	if !ExceptionSuspend.IsAwake() {
+		t.Error("ExceptionSuspend.IsAwake() = false, want true")
+	}
+	if ExceptionReplace.IsAwake() {
+		t.Error("ExceptionReplace.IsAwake() = true, want false")
+	}
+	if got := ExceptionAwake.Canonical(); got != ExceptionAwake {
+		t.Errorf("ExceptionAwake.Canonical() = %q, want %q", got, ExceptionAwake)
+	}
+	if got := ExceptionSuspend.Canonical(); got != ExceptionAwake {
+		t.Errorf("ExceptionSuspend.Canonical() = %q, want %q", got, ExceptionAwake)
+	}
+	if got := ExceptionReplace.Canonical(); got != ExceptionReplace {
+		t.Errorf("ExceptionReplace.Canonical() = %q, want %q", got, ExceptionReplace)
 	}
 }

@@ -13,7 +13,7 @@
 > **👉 RFC-0003 Implementation Status**
 > This journey covers features from **RFC-0003 Phase 1-3** (✅ Implemented):
 > - Independent ScheduleException CRD
-> - Extend exception type (add additional hibernation windows)
+> - Replace exception type (replaces base hibernation windows; note: `extend` has been removed)
 > - Time-bound exceptions with auto-expiration
 >
 > **NOT covered:** Approval workflow (Phase 4, future work)
@@ -61,9 +61,9 @@ Scenario: On-site event (Jan 29 - Feb 28)
 
 ### 2. **Create ScheduleException resource**
 
-#### 📋 **Semantic Note: Extend Type Follows Base Schedule Semantics**
+#### 📋 **Semantic Note: Replace Type Follows Base Schedule Semantics**
 
-**The `extend` type uses the same "off hours" semantics as the base schedule:**
+**The `replace` type uses the same "off hours" semantics as the base schedule (the former `extend` type has been removed):**
 
 - **`start`** = ⬇️ **Begin hibernation** (shutdown time)
 - **`end`** = ⬆️ **Begin wakeup** (startup time)
@@ -73,8 +73,8 @@ You're defining **additional hibernation windows** (when to sleep), not when to 
 | Type | `start` Semantic | `end` Semantic | Mindset |
 |------|-----------------|----------------|----------|
 | **Base schedule** | ⬇️ Begin hibernation | ⬆️ Begin wakeup | Off hours (when to sleep) |
-| **`extend` exception** | ⬇️ Begin hibernation | ⬆️ Begin wakeup | **Same as base** ✅ |
-| **`suspend` exception** | ✋ Begin stay-awake | ✅ End stay-awake | Inverted (when to stay awake) ⚠️ |
+| **`replace` exception** | ⬇️ Begin hibernation | ⬆️ Begin wakeup | **Same as base** ✅ |
+| **`awake` exception** (deprecated alias: `suspend`) | ✋ Begin stay-awake | ✅ End stay-awake | Inverted (when to stay awake) ⚠️ |
 
 Create independent `ScheduleException` that references the HibernatePlan:
 
@@ -94,8 +94,8 @@ spec:
   validFrom: "2026-01-29T00:00:00Z"
   validUntil: "2026-02-28T23:59:59Z"
 
-  # Exception type: extend (add hibernation windows)
-  type: extend
+  # Exception type: replace (replaces base schedule; "extend" has been removed)
+  type: replace
 
   # Windows to add to base schedule
   windows:
@@ -163,7 +163,7 @@ Expected plan status:
 [
   {
     "name": "on-site-event-q1",
-    "type": "extend",
+    "type": "replace",
     "validFrom": "2026-01-29T00:00:00Z",
     "validUntil": "2026-02-28T23:59:59Z",
     "state": "Active",
@@ -231,7 +231,7 @@ kubectl get hibernateplan event-support -n hibernator-system -o jsonpath='{.stat
 [
   {
     "name": "on-site-event-q1",
-    "type": "extend",
+    "type": "replace",
     "validFrom": "2026-01-29T00:00:00Z",
     "validUntil": "2026-02-28T23:59:59Z",
     "state": "Expired",
@@ -287,7 +287,7 @@ Multiple overlapping extensions:
 exceptions:
   # Event 1: On-site conference (Feb 1-28)
   - name: "conference-2026"
-    type: "extend"
+    type: "replace"
     validFrom: "2026-02-01T00:00:00Z"
     validUntil: "2026-02-28T23:59:59Z"
     windows:
@@ -297,7 +297,7 @@ exceptions:
 
   # Event 2: Quarterly sprint push (Feb 15-28)
   - name: "q1-sprint-push"
-    type: "extend"
+    type: "replace"
     validFrom: "2026-02-15T00:00:00Z"
     validUntil: "2026-02-28T23:59:59Z"
     windows:

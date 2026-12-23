@@ -18,25 +18,25 @@ func TestMergeByType(t *testing.T) {
 	vu := time.Date(2026, 12, 31, 23, 59, 59, 0, time.UTC)
 
 	exceptions := []*Exception{
-		{Type: ExceptionExtend, ValidFrom: vf, ValidUntil: vu},
-		{Type: ExceptionSuspend, ValidFrom: vf, ValidUntil: vu},
+		{Type: ExceptionReplace, ValidFrom: vf, ValidUntil: vu},
+		{Type: ExceptionAwake, ValidFrom: vf, ValidUntil: vu},
 	}
 
-	if got := mergeByType(exceptions, ExceptionExtend); got == nil || got.Type != ExceptionExtend {
-		t.Errorf("mergeByType(extend) = %v, want extend exception", got)
+	if got := mergeByType(exceptions, ExceptionReplace); got == nil || got.Type != ExceptionReplace {
+		t.Errorf("mergeByType(replace) = %v, want replace exception", got)
 	}
-	if got := mergeByType(exceptions, ExceptionSuspend); got == nil || got.Type != ExceptionSuspend {
-		t.Errorf("mergeByType(suspend) = %v, want suspend exception", got)
+	if got := mergeByType(exceptions, ExceptionAwake); got == nil || got.Type != ExceptionAwake {
+		t.Errorf("mergeByType(awake) = %v, want awake exception", got)
 	}
-	if got := mergeByType(exceptions, ExceptionReplace); got != nil {
-		t.Errorf("mergeByType(replace) = %v, want nil", got)
+	if got := mergeByType(exceptions, ExceptionSuspend); got == nil || got.Type != ExceptionAwake {
+		t.Errorf("mergeByType(suspend) = %v, want awake exception", got)
 	}
-	if got := mergeByType(nil, ExceptionExtend); got != nil {
-		t.Errorf("mergeByType(nil, extend) = %v, want nil", got)
+	if got := mergeByType(nil, ExceptionAwake); got != nil {
+		t.Errorf("mergeByType(nil, awake) = %v, want nil", got)
 	}
 }
 
-func TestMergeByType_SameType_MergesWindowsAndExpandsValidity(t *testing.T) {
+func TestMergeByType_AwakeAndDeprecatedSuspend_MergesWindowsAndExpandsValidity(t *testing.T) {
 	vf1 := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
 	vu1 := time.Date(2026, 3, 10, 0, 0, 0, 0, time.UTC)
 	vf2 := time.Date(2026, 3, 5, 0, 0, 0, 0, time.UTC)
@@ -44,7 +44,7 @@ func TestMergeByType_SameType_MergesWindowsAndExpandsValidity(t *testing.T) {
 
 	exceptions := []*Exception{
 		{
-			Type:       ExceptionSuspend,
+			Type:       ExceptionAwake,
 			ValidFrom:  vf1,
 			ValidUntil: vu1,
 			LeadTime:   3 * time.Minute,
@@ -59,9 +59,9 @@ func TestMergeByType_SameType_MergesWindowsAndExpandsValidity(t *testing.T) {
 		},
 	}
 
-	got := mergeByType(exceptions, ExceptionSuspend)
+	got := mergeByType(exceptions, ExceptionAwake)
 	require.NotNil(t, got)
-	assert.Equal(t, ExceptionSuspend, got.Type)
+	assert.Equal(t, ExceptionAwake, got.Type)
 	assert.Equal(t, vf1, got.ValidFrom, "ValidFrom should be the earliest")
 	assert.Equal(t, vu2, got.ValidUntil, "ValidUntil should be the latest")
 	assert.Equal(t, 10*time.Minute, got.LeadTime, "LeadTime should be the max")

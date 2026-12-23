@@ -184,7 +184,7 @@ func suspendedSegment(from, to time.Time) v1.TimelineSegment {
 		Start:          from,
 		End:            to,
 		EffectiveState: v1.TimelineEffectiveStateActive,
-		Layer:          v1.TimelineLayerSuspend,
+		Layer:          v1.TimelineLayerAwake,
 		Cause:          "plan suspended",
 	}
 }

@@ -16,7 +16,11 @@ import {
   exportHibernatePlanYaml,
   exportScheduleExceptionYaml,
 } from "@/lib/yaml/export";
-import { ExceptionForm, withExecutionOverride } from "../exception-form";
+import {
+  buildTargetOverrides,
+  ExceptionForm,
+  withExecutionOverride,
+} from "../exception-form";
 import { buildExecutionStages } from "../plan-dag-view";
 import { PlanForm } from "../plan-form";
 import { ReadinessPanel } from "../readiness-panel";
@@ -109,7 +113,7 @@ function makeException(ownership: OwnershipInfo): ScheduleException {
         name: "staging-app",
         namespace: "staging",
       },
-      type: "suspend",
+      type: "awake",
       validFrom: "2026-12-01T00:00:00Z",
       validUntil: "2026-12-03T00:00:00Z",
       leadTime: "30m",
@@ -363,32 +367,41 @@ describe("ExceptionForm executionOverride preservation", () => {
   };
   const editable: OwnershipInfo = { source: "naked", editable: true, reason: "naked" };
 
-  it("keeps executionOverride in the saved spec unless the type is suspend", () => {
+  it("keeps executionOverride in the saved spec unless the type is awake or deprecated suspend", () => {
     const spec = makeException(editable).spec;
-    expect(withExecutionOverride({ ...spec, type: "extend" }, override).executionOverride).toEqual(
-      override,
-    );
     expect(withExecutionOverride({ ...spec, type: "replace" }, override).executionOverride).toEqual(
       override,
     );
     expect(
+      withExecutionOverride({ ...spec, type: "awake" }, override).executionOverride,
+    ).toBeUndefined();
+    expect(
       withExecutionOverride({ ...spec, type: "suspend" }, override).executionOverride,
     ).toBeUndefined();
-    expect(withExecutionOverride({ ...spec, type: "extend" }, undefined)).not.toHaveProperty(
+    expect(withExecutionOverride({ ...spec, type: "replace" }, undefined)).not.toHaveProperty(
       "executionOverride",
     );
   });
 
-  it("tells the user the override is kept, or warns when suspend will drop it", () => {
+  it("tells the user the override is kept, or warns when awake/suspend will drop it", () => {
     const base = makeException(editable);
-    const extendHtml = renderToStaticMarkup(
+    const replaceHtml = renderToStaticMarkup(
       React.createElement(ExceptionForm, {
         mode: "edit",
-        initialException: { ...base, spec: { ...base.spec, type: "extend", executionOverride: override } },
+        initialException: { ...base, spec: { ...base.spec, type: "replace", executionOverride: override } },
       }),
     );
-    expect(extendHtml).toContain('data-execution-override-preserved="true"');
-    expect(extendHtml).not.toContain('data-execution-override-dropped="true"');
+    expect(replaceHtml).toContain('data-execution-override-preserved="true"');
+    expect(replaceHtml).not.toContain('data-execution-override-dropped="true"');
+
+    const awakeHtml = renderToStaticMarkup(
+      React.createElement(ExceptionForm, {
+        mode: "edit",
+        initialException: { ...base, spec: { ...base.spec, type: "awake", executionOverride: override } },
+      }),
+    );
+    expect(awakeHtml).toContain('data-execution-override-dropped="true"');
+    expect(awakeHtml).not.toContain('data-deprecated-suspend="true"');
 
     const suspendHtml = renderToStaticMarkup(
       React.createElement(ExceptionForm, {
@@ -397,18 +410,32 @@ describe("ExceptionForm executionOverride preservation", () => {
       }),
     );
     expect(suspendHtml).toContain('data-execution-override-dropped="true"');
+    expect(suspendHtml).toContain('data-deprecated-suspend="true"');
 
     const plainHtml = renderToStaticMarkup(
       React.createElement(ExceptionForm, { mode: "edit", initialException: base }),
     );
     expect(plainHtml).not.toContain("data-execution-override-");
+    expect(plainHtml).not.toContain("data-deprecated-suspend=");
+    expect(plainHtml).not.toContain('value="extend"');
+    expect(plainHtml).not.toContain('value="suspend"');
+  });
+
+  it("defaults new exceptions to awake without extend or deprecated suspend options", () => {
+    const createHtml = renderToStaticMarkup(
+      React.createElement(ExceptionForm, { mode: "create" }),
+    );
+    expect(createHtml).toContain('value="awake"');
+    expect(createHtml).toContain('value="replace"');
+    expect(createHtml).not.toContain('value="extend"');
+    expect(createHtml).not.toContain('value="suspend"');
   });
 });
 
 describe("ExceptionForm leadTime applicability", () => {
   const editable: OwnershipInfo = { source: "naked", editable: true, reason: "naked" };
 
-  function renderLeadTimeInput(type: "suspend" | "extend" | "replace"): string {
+  function renderLeadTimeInput(type: "awake" | "suspend" | "replace"): string {
     const base = makeException(editable);
     const html = renderToStaticMarkup(
       React.createElement(ExceptionForm, {
@@ -421,10 +448,81 @@ describe("ExceptionForm leadTime applicability", () => {
     return match![0];
   }
 
-  it("enables leadTime only for suspend exceptions", () => {
+  it("enables leadTime for awake and deprecated suspend exceptions only", () => {
+    expect(renderLeadTimeInput("awake")).not.toContain("disabled");
     expect(renderLeadTimeInput("suspend")).not.toContain("disabled");
-    expect(renderLeadTimeInput("extend")).toContain("disabled");
     expect(renderLeadTimeInput("replace")).toContain("disabled");
+  });
+});
+
+describe("ExceptionForm disabled target override handling", () => {
+  const editable: OwnershipInfo = { source: "naked", editable: true, reason: "naked" };
+
+  it("omits parameters for disabled target overrides even if draft text is blank or invalid", () => {
+    const result = buildTargetOverrides([
+      { targetName: "app-eks", disabled: true, parametersJson: "" },
+      { targetName: "app-ec2", disabled: true, parametersJson: "{ invalid json" },
+      { targetName: "app-rds", disabled: true, parametersJson: '{"selector":{"includeAll":true}}' },
+    ]);
+    expect(result).toEqual({
+      overrides: [
+        { targetName: "app-eks", disabled: true },
+        { targetName: "app-ec2", disabled: true },
+        { targetName: "app-rds", disabled: true },
+      ],
+    });
+  });
+
+  it("keeps optional behavior for enabled target overrides and validates JSON", () => {
+    expect(
+      buildTargetOverrides([
+        { targetName: "app-rds", disabled: false, parametersJson: "" },
+        { targetName: "app-ec2", disabled: false, parametersJson: '{"awaitCompletion":{"enabled":true}}' },
+      ]),
+    ).toEqual({
+      overrides: [
+        { targetName: "app-rds" },
+        { targetName: "app-ec2", parameters: { awaitCompletion: { enabled: true } } },
+      ],
+    });
+
+    expect(
+      buildTargetOverrides([{ targetName: "app-ec2", disabled: false, parametersJson: "{ bad" }]),
+    ).toHaveProperty("error");
+  });
+
+  it("hides Override Parameters editor when a target override is disabled", () => {
+    const base = makeException(editable);
+    const disabledHtml = renderToStaticMarkup(
+      React.createElement(ExceptionForm, {
+        mode: "edit",
+        initialException: {
+          ...base,
+          spec: {
+            ...base.spec,
+            targetOverrides: [{ targetName: "app-eks", disabled: true }],
+          },
+        },
+      }),
+    );
+    expect(disabledHtml).toContain('data-override-params-disabled="true"');
+    expect(disabledHtml).toContain("Parameters are ignored while this target is disabled.");
+    expect(disabledHtml).not.toContain("Override Parameters");
+
+    const enabledHtml = renderToStaticMarkup(
+      React.createElement(ExceptionForm, {
+        mode: "edit",
+        initialException: {
+          ...base,
+          spec: {
+            ...base.spec,
+            targetOverrides: [{ targetName: "app-rds" }],
+          },
+        },
+      }),
+    );
+    expect(enabledHtml).not.toContain('data-override-params-disabled="true"');
+    expect(enabledHtml).toContain("Override Parameters");
   });
 });
 
@@ -564,7 +662,7 @@ describe("GitOps YAML export utilities", () => {
     expect(yaml).toContain("apiVersion: hibernator.ardikabs.com/v1alpha1");
     expect(yaml).toContain("kind: ScheduleException");
     expect(yaml).toContain("name: demo-freeze");
-    expect(yaml).toContain("type: suspend");
+    expect(yaml).toContain("type: awake");
     expect(yaml).toContain('validFrom: "2026-12-01T00:00:00Z"');
     expect(yaml).not.toContain("status:");
   });

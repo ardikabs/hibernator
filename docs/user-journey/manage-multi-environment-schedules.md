@@ -249,8 +249,8 @@ spec:
   schedule:
     exceptions:
       - name: "stg-q1-event"
-        description: "Q1 summit - extend hibernation"
-        type: "extend"
+        description: "Q1 summit - replace schedule"
+        type: "replace"
         validFrom: "2026-02-01T00:00:00Z"
         validUntil: "2026-02-28T23:59:59Z"
         windows:

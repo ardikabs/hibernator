@@ -208,7 +208,7 @@ func (state *idleState) transitionToWakingUp(log logr.Logger, trigger hibernator
 	now := state.Clock.Now()
 
 	// Resolve the wakeup target list: snapshot for cycle intent locking,
-	// live base as fallback. Disabled targets stay listed (D1); a suspend
+	// live base as fallback. Disabled targets stay listed (D1); an awake
 	// override active now only seeds their executions as skipped below.
 	// Snapshot/AppliedExceptionOverride are preserved for Monday revert.
 	var targetList []hibernatorv1alpha1.Target
@@ -226,10 +226,10 @@ func (state *idleState) transitionToWakingUp(log logr.Logger, trigger hibernator
 
 	var wakeOverrides []hibernatorv1alpha1.TargetOverride
 	wakeExcName := ""
-	if sus := state.findActiveSuspendOverride(); sus != nil {
-		wakeOverrides = sus.Spec.TargetOverrides
-		wakeExcName = sus.Name
-		log.V(1).Info("seeding skipped executions for suspend wakeup", "exception", sus.Name)
+	if awake := state.findActiveAwakeOverride(); awake != nil {
+		wakeOverrides = awake.Spec.TargetOverrides
+		wakeExcName = awake.Name
+		log.V(1).Info("seeding skipped executions for awake wakeup", "exception", awake.Name)
 	}
 	executions := buildExecutionsWithSeededSkips(targetList, wakeOverrides, wakeExcName, "Target pending wakeup")
 

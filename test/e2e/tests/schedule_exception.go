@@ -71,13 +71,13 @@ var _ = Describe("ScheduleException E2E", func() {
 		testutil.EnsureDeleted(ctx, k8sClient, cloudProvider)
 	})
 
-	It("ExceptionSuspend: should prevent hibernation during off-hours carve-out window", func() {
+	It("ExceptionAwake: should prevent hibernation during off-hours carve-out window", func() {
 		// 1. Setup: Monday 08:00 UTC (on-hours)
 		baseTime := time.Date(2026, 3, 2, 8, 0, 0, 0, time.UTC) // Monday
 		fakeClock.SetTime(baseTime)
 
 		By("Creating HibernatePlan with 20:00-06:00 hibernation window on all days")
-		plan, _ = testutil.NewHibernatePlanBuilder("exc-suspend-test", testNamespace).
+		plan, _ = testutil.NewHibernatePlanBuilder("exc-awake-test", testNamespace).
 			WithSchedule("20:00", "06:00", "MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN").
 			WithExecutionStrategy(hibernatorv1alpha1.ExecutionStrategy{
 				Type: hibernatorv1alpha1.StrategySequential,
@@ -97,10 +97,10 @@ var _ = Describe("ScheduleException E2E", func() {
 		By("Verifying plan initializes to Active phase")
 		testutil.EventuallyPhase(ctx, k8sClient, plan, hibernatorv1alpha1.PhaseActive)
 
-		By("Creating ExceptionSuspend covering the hibernation window (prevents shutdown Mon night)")
+		By("Creating ExceptionAwake covering the hibernation window (prevents shutdown Mon night)")
 		// ValidFrom is in the past so it activates immediately; ValidUntil is far in the future.
-		exception = testutil.NewScheduleExceptionBuilder("exc-suspend", testNamespace, plan.Name).
-			WithType(hibernatorv1alpha1.ExceptionSuspend).
+		exception = testutil.NewScheduleExceptionBuilder("exc-awake", testNamespace, plan.Name).
+			WithType(hibernatorv1alpha1.ExceptionAwake).
 			WithValidity(baseTime.Add(-1*time.Hour), baseTime.Add(48*time.Hour)).
 			WithWindows(hibernatorv1alpha1.OffHourWindow{
 				Start:      "20:00",
@@ -118,17 +118,16 @@ var _ = Describe("ScheduleException E2E", func() {
 		fakeClock.SetTime(time.Date(2026, 3, 2, 21, 0, 0, 0, time.UTC))
 		testutil.TriggerReconcile(ctx, k8sClient, plan)
 
-		By("Verifying plan remains Active (suspend exception prevents hibernation)")
+		By("Verifying plan remains Active (awake exception prevents hibernation)")
 		testutil.ConsistentllyAtPhase(ctx, k8sClient, plan, hibernatorv1alpha1.PhaseActive, 2*time.Second)
 	})
 
-	It("ExceptionExtend: should trigger hibernation during on-hours extension window", func() {
-		// 1. Setup: Monday 08:00 UTC (on-hours)
+	It("ExceptionExtendRemoved: should reject removed 'extend' type", func() {
 		baseTime := time.Date(2026, 3, 9, 8, 0, 0, 0, time.UTC) // Monday
 		fakeClock.SetTime(baseTime)
 
-		By("Creating HibernatePlan with 20:00-06:00 hibernation window (evenings only)")
-		plan, _ = testutil.NewHibernatePlanBuilder("exc-extend-test", testNamespace).
+		By("Creating HibernatePlan")
+		plan, _ = testutil.NewHibernatePlanBuilder("exc-extend-removed-test", testNamespace).
 			WithSchedule("20:00", "06:00", "MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN").
 			WithExecutionStrategy(hibernatorv1alpha1.ExecutionStrategy{
 				Type: hibernatorv1alpha1.StrategySequential,
@@ -144,14 +143,11 @@ var _ = Describe("ScheduleException E2E", func() {
 			Build()
 
 		Expect(k8sClient.Create(ctx, plan)).To(Succeed())
-
-		By("Verifying plan initializes to Active at 08:00 (on-hours)")
 		testutil.EventuallyPhase(ctx, k8sClient, plan, hibernatorv1alpha1.PhaseActive)
 
-		By("Creating ExceptionExtend that adds a daytime hibernation window (09:00-18:00)")
-		// ValidFrom is in the past so it activates immediately.
-		exception = testutil.NewScheduleExceptionBuilder("exc-extend", testNamespace, plan.Name).
-			WithType(hibernatorv1alpha1.ExceptionExtend).
+		By("Attempting to create removed 'extend' exception")
+		rejected := testutil.NewScheduleExceptionBuilder("exc-extend-removed", testNamespace, plan.Name).
+			WithType(hibernatorv1alpha1.ExceptionType("extend")).
 			WithValidity(baseTime.Add(-1*time.Hour), baseTime.Add(48*time.Hour)).
 			WithWindows(hibernatorv1alpha1.OffHourWindow{
 				Start:      "09:00",
@@ -160,18 +156,9 @@ var _ = Describe("ScheduleException E2E", func() {
 			}).
 			Build()
 
-		Expect(k8sClient.Create(ctx, exception)).To(Succeed())
-
-		By("Waiting for ScheduleException to become Active")
-		testutil.EventuallyExceptionState(ctx, k8sClient, exception, hibernatorv1alpha1.ExceptionStateActive)
-
-		By("Advancing clock to Monday 10:00 (inside extend window, outside base schedule)")
-		fakeClock.SetTime(time.Date(2026, 3, 9, 10, 1, 0, 0, time.UTC))
-		testutil.TriggerReconcile(ctx, k8sClient, plan)
-		testutil.TriggerReconcile(ctx, k8sClient, exception)
-
-		By("Verifying plan transitions to Hibernating (extend exception adds daytime hibernation)")
-		testutil.EventuallyPhase(ctx, k8sClient, plan, hibernatorv1alpha1.PhaseHibernating)
+		err := k8sClient.Create(ctx, rejected)
+		Expect(err).To(HaveOccurred(), "API server / webhook must reject removed 'extend' exception type")
+		Expect(errors.IsInvalid(err)).To(BeTrue(), "Expected 422 Invalid, got: %v", err)
 	})
 
 	It("ExceptionReplace: should hibernate based on replacement schedule, ignoring base schedule", func() {
@@ -249,12 +236,12 @@ var _ = Describe("ScheduleException E2E", func() {
 		Expect(k8sClient.Create(ctx, plan)).To(Succeed())
 		testutil.EventuallyPhase(ctx, k8sClient, plan, hibernatorv1alpha1.PhaseActive)
 
-		By("Creating ExceptionSuspend that expires at 21:00 (1 hour into off-hours)")
+		By("Creating ExceptionAwake that expires at 21:00 (1 hour into off-hours)")
 		// The exception window overlaps off-hours but expires at 21:00.
 		// After expiry, normal schedule resumes and hibernation should trigger.
 		expiryTime := time.Date(2026, 3, 23, 21, 0, 0, 0, time.UTC)
 		exception = testutil.NewScheduleExceptionBuilder("exc-expiring", testNamespace, plan.Name).
-			WithType(hibernatorv1alpha1.ExceptionSuspend).
+			WithType(hibernatorv1alpha1.ExceptionAwake).
 			WithValidity(baseTime.Add(-1*time.Hour), expiryTime).
 			WithWindows(hibernatorv1alpha1.OffHourWindow{
 				Start:      "20:00",
@@ -312,10 +299,10 @@ var _ = Describe("ScheduleException E2E", func() {
 		testutil.EventuallyPhase(ctx, k8sClient, plan, hibernatorv1alpha1.PhaseActive)
 
 		// ValidFrom is 1 hour from now; ValidUntil is far in the future.
-		// The exception extends hibernation to cover 09:00-18:00 daytime windows.
+		// The replace exception switches hibernation to 09:00-18:00 daytime windows.
 		validFrom := baseTime.Add(1 * time.Hour) // 10:00 UTC
 		exception = testutil.NewScheduleExceptionBuilder("exc-future-from", testNamespace, plan.Name).
-			WithType(hibernatorv1alpha1.ExceptionExtend).
+			WithType(hibernatorv1alpha1.ExceptionReplace).
 			WithValidity(validFrom, baseTime.Add(48*time.Hour)).
 			WithWindows(hibernatorv1alpha1.OffHourWindow{
 				Start:      "09:00",
@@ -341,21 +328,19 @@ var _ = Describe("ScheduleException E2E", func() {
 		By("Verifying exception transitions to Active state")
 		testutil.EventuallyExceptionState(ctx, k8sClient, exception, hibernatorv1alpha1.ExceptionStateActive)
 
-		By("Triggering plan reconcile — now-active exception should extend hibernation into daytime")
+		By("Triggering plan reconcile — now-active replace exception should switch schedule to daytime hibernation")
 		testutil.TriggerReconcile(ctx, k8sClient, plan)
 
-		By("Verifying plan transitions to Hibernating (10:05 UTC is inside the 09:00-18:00 extend window)")
+		By("Verifying plan transitions to Hibernating (10:05 UTC is inside the 09:00-18:00 replace window)")
 		testutil.EventuallyPhase(ctx, k8sClient, plan, hibernatorv1alpha1.PhaseHibernating)
 	})
 
-	It("ConflictingExceptions: Suspend takes priority over Extend when both cover the same time window", func() {
+	It("ConflictingExceptions: Awake takes priority over Replace when both cover the same time window", func() {
 		// Two exceptions with overlapping coverage:
-		//   - ExceptionExtend:  09:00-18:00 (adds daytime hibernation)
-		//   - ExceptionSuspend: 09:00-18:00 (prevents any hibernation in that window)
-		// At 11:00 (inside both windows) the Suspend exception must win: plan stays Active.
-		//
-		// This validates that Suspend takes safety-first priority over Extend when they conflict.
-		var exceptionSuspend *hibernatorv1alpha1.ScheduleException
+		//   - ExceptionReplace: 09:00-18:00 (replaces base with daytime hibernation)
+		//   - ExceptionAwake:   09:00-18:00 (keeps resources awake in that window)
+		// At 11:00 (inside both windows) the Awake exception must win: plan stays Active.
+		var exceptionAwake *hibernatorv1alpha1.ScheduleException
 
 		baseTime := time.Date(2026, 4, 13, 8, 0, 0, 0, time.UTC) // Monday 08:00 — on-hours
 		fakeClock.SetTime(baseTime)
@@ -379,10 +364,9 @@ var _ = Describe("ScheduleException E2E", func() {
 		Expect(k8sClient.Create(ctx, plan)).To(Succeed())
 		testutil.EventuallyPhase(ctx, k8sClient, plan, hibernatorv1alpha1.PhaseActive)
 
-		By("Creating ExceptionExtend covering 09:00-18:00 (would trigger hibernation during business hours)")
-		// exception is already declared in the outer test scope; reuse it for the Extend.
-		exception = testutil.NewScheduleExceptionBuilder("exc-conflict-extend", testNamespace, plan.Name).
-			WithType(hibernatorv1alpha1.ExceptionExtend).
+		By("Creating ExceptionReplace covering 09:00-18:00 (would trigger hibernation during business hours)")
+		exception = testutil.NewScheduleExceptionBuilder("exc-conflict-replace", testNamespace, plan.Name).
+			WithType(hibernatorv1alpha1.ExceptionReplace).
 			WithValidity(baseTime.Add(-1*time.Hour), baseTime.Add(48*time.Hour)).
 			WithWindows(hibernatorv1alpha1.OffHourWindow{
 				Start:      "09:00",
@@ -394,9 +378,9 @@ var _ = Describe("ScheduleException E2E", func() {
 		testutil.EventuallyExceptionState(ctx, k8sClient, exception, hibernatorv1alpha1.ExceptionStateActive)
 		testutil.ConsistentllyAtPhase(ctx, k8sClient, plan, hibernatorv1alpha1.PhaseActive, 1*time.Second)
 
-		By("Creating ExceptionSuspend also covering 09:00-18:00 (conflicts with Extend — should win)")
-		exceptionSuspend = testutil.NewScheduleExceptionBuilder("exc-conflict-suspend", testNamespace, plan.Name).
-			WithType(hibernatorv1alpha1.ExceptionSuspend).
+		By("Creating ExceptionAwake also covering 09:00-18:00 (conflicts with Replace — should win)")
+		exceptionAwake = testutil.NewScheduleExceptionBuilder("exc-conflict-awake", testNamespace, plan.Name).
+			WithType(hibernatorv1alpha1.ExceptionAwake).
 			WithValidity(baseTime.Add(-1*time.Hour), baseTime.Add(48*time.Hour)).
 			WithWindows(hibernatorv1alpha1.OffHourWindow{
 				Start:      "09:00",
@@ -404,29 +388,20 @@ var _ = Describe("ScheduleException E2E", func() {
 				DaysOfWeek: []string{"MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"},
 			}).
 			Build()
-		Expect(k8sClient.Create(ctx, exceptionSuspend)).To(Succeed())
-		testutil.EventuallyExceptionState(ctx, k8sClient, exceptionSuspend, hibernatorv1alpha1.ExceptionStateActive)
+		Expect(k8sClient.Create(ctx, exceptionAwake)).To(Succeed())
+		testutil.EventuallyExceptionState(ctx, k8sClient, exceptionAwake, hibernatorv1alpha1.ExceptionStateActive)
 
-		By("Advancing clock to Monday 11:00 (inside both the Extend and Suspend windows)")
+		By("Advancing clock to Monday 11:00 (inside both the Replace and Awake windows)")
 		fakeClock.SetTime(time.Date(2026, 4, 13, 11, 1, 0, 0, time.UTC))
 		testutil.TriggerReconcile(ctx, k8sClient, plan)
 
-		By("Verifying plan remains Active — Suspend takes priority over Extend in the overlapping window")
+		By("Verifying plan remains Active — Awake takes priority over Replace in the overlapping window")
 		testutil.ConsistentllyAtPhase(ctx, k8sClient, plan, hibernatorv1alpha1.PhaseActive, 2*time.Second)
 	})
 
-	It("LeadTime: should prevent hibernation during the lead-time buffer before the suspension window opens", func() {
+	It("LeadTime: should prevent hibernation during the lead-time buffer before the awake window opens", func() {
 		// Schedule: 20:00-06:00 (off-hours every night).
-		// ExceptionSuspend: covers 20:00-06:00 with a 1-hour lead time.
-		// The lead-time buffer means that from 19:00 onward the exception starts
-		// "protecting" the plan — even though the base schedule says hibernate at 20:00,
-		// the system must NOT start hibernation between 19:00 and 20:00 because we are
-		// inside the lead-time window immediately preceding the suspension period.
-		//
-		// Timeline:
-		//   08:00 → plan starts Active (on-hours, exception is Active with lead time)
-		//   19:01 → inside lead-time buffer (1 h before 20:00 suspension) — must stay Active
-		//   21:00 → inside suspension window — must stay Active (suspend exception wins)
+		// ExceptionAwake: covers 20:00-06:00 with a 1-hour lead time.
 		baseTime := time.Date(2026, 5, 11, 8, 0, 0, 0, time.UTC) // Monday 08:00
 		fakeClock.SetTime(baseTime)
 
@@ -449,12 +424,9 @@ var _ = Describe("ScheduleException E2E", func() {
 		Expect(k8sClient.Create(ctx, plan)).To(Succeed())
 		testutil.EventuallyPhase(ctx, k8sClient, plan, hibernatorv1alpha1.PhaseActive)
 
-		By("Creating ExceptionSuspend covering 20:00-06:00 with a 1-hour lead time")
-		// ValidFrom is already in the past so the exception is active immediately.
-		// LeadTime=1h means the suspension buffer starts at 19:00, 1 h before the
-		// first window opens at 20:00.
+		By("Creating ExceptionAwake covering 20:00-06:00 with a 1-hour lead time")
 		exception = testutil.NewScheduleExceptionBuilder("exc-leadtime", testNamespace, plan.Name).
-			WithType(hibernatorv1alpha1.ExceptionSuspend).
+			WithType(hibernatorv1alpha1.ExceptionAwake).
 			WithValidity(baseTime.Add(-1*time.Hour), baseTime.Add(48*time.Hour)).
 			WithLeadTime("1h").
 			WithWindows(hibernatorv1alpha1.OffHourWindow{
@@ -468,21 +440,17 @@ var _ = Describe("ScheduleException E2E", func() {
 		testutil.EventuallyExceptionState(ctx, k8sClient, exception, hibernatorv1alpha1.ExceptionStateActive)
 
 		By("Advancing clock to Monday 19:01 — inside the 1-hour lead-time buffer before the 20:00 window")
-		// Base schedule says: not in hibernation window yet (20:00 hasn't fired).
-		// But the lead-time buffer (19:00-20:00) must prevent any new hibernation from starting.
 		fakeClock.SetTime(time.Date(2026, 5, 11, 19, 1, 0, 0, time.UTC))
 		testutil.TriggerReconcile(ctx, k8sClient, plan)
 
 		By("Verifying plan remains Active at 19:01 (lead-time buffer prevents hibernation start)")
 		testutil.ConsistentllyAtPhase(ctx, k8sClient, plan, hibernatorv1alpha1.PhaseActive, 2*time.Second)
 
-		By("Advancing clock into the suspension window proper (Monday 21:00)")
-		// Now both the base schedule (ShouldHibernate=true) AND the suspension window
-		// are active. The Suspend exception must still win — plan stays Active.
+		By("Advancing clock into the awake window proper (Monday 21:00)")
 		fakeClock.SetTime(time.Date(2026, 5, 11, 21, 1, 0, 0, time.UTC))
 		testutil.TriggerReconcile(ctx, k8sClient, plan)
 
-		By("Verifying plan remains Active at 21:00 (suspend exception prevents hibernation)")
+		By("Verifying plan remains Active at 21:00 (awake exception prevents hibernation)")
 		testutil.ConsistentllyAtPhase(ctx, k8sClient, plan, hibernatorv1alpha1.PhaseActive, 2*time.Second)
 	})
 
@@ -521,7 +489,7 @@ var _ = Describe("ScheduleException E2E", func() {
 		validFromTime := baseTime.Add(1 * time.Hour)  // 09:00 UTC
 		validUntilTime := baseTime.Add(3 * time.Hour) // 11:00 UTC
 		exception = testutil.NewScheduleExceptionBuilder("exc-lifecycle", testNamespace, plan.Name).
-			WithType(hibernatorv1alpha1.ExceptionExtend).
+			WithType(hibernatorv1alpha1.ExceptionReplace).
 			WithValidity(validFromTime, validUntilTime).
 			WithWindows(hibernatorv1alpha1.OffHourWindow{
 				Start:      "09:00",
@@ -634,7 +602,7 @@ var _ = Describe("ScheduleException E2E", func() {
 		validFromTime := baseTime.Add(2 * time.Hour)  // 12:00 UTC
 		validUntilTime := baseTime.Add(4 * time.Hour) // 14:00 UTC
 		exception = testutil.NewScheduleExceptionBuilder("exc-states-test", testNamespace, plan.Name).
-			WithType(hibernatorv1alpha1.ExceptionSuspend).
+			WithType(hibernatorv1alpha1.ExceptionAwake).
 			WithValidity(validFromTime, validUntilTime).
 			WithWindows(hibernatorv1alpha1.OffHourWindow{
 				Start:      "20:00",
@@ -733,7 +701,7 @@ var _ = Describe("ScheduleException E2E", func() {
 
 		By("Creating ScheduleException WITH ownerref to plan (managed exception)")
 		exception = testutil.NewScheduleExceptionBuilder("exc-managed", testNamespace, plan.Name).
-			WithType(hibernatorv1alpha1.ExceptionExtend).
+			WithType(hibernatorv1alpha1.ExceptionReplace).
 			WithValidity(baseTime.Add(-1*time.Hour), baseTime.Add(2*time.Hour)).
 			WithWindows(hibernatorv1alpha1.OffHourWindow{
 				Start:      "09:00",
@@ -829,25 +797,17 @@ var _ = Describe("ScheduleException E2E", func() {
 	// Composable Multi-Exception Tests
 	// ─────────────────────────────────────────────────────────────────────────────
 
-	It("MultiException_ExtendPlusSuspend_PartialWindowOverlap: suspend carves out its window from an extend-extended schedule", func() {
-		// RFC-0003 Phase 5: Two simultaneously active exceptions of different types.
-		//   - ExceptionExtend:  adds hibernation during 09:00-18:00 every day
-		//   - ExceptionSuspend: blocks hibernation during 11:00-14:00 every day
-		//
-		// Composition (replace → extend → suspend):
-		//   effective = base ∪ extend.windows = 09:00-18:00 ∪ 20:00-06:00
-		//   final     = effective ∖ suspend.windows = … ∖ 11:00-14:00
-		//
-		// Expected behaviour:
-		//   10:00 → inside extend window, outside suspend → plan Hibernates
-		//   12:00 → inside extend window AND inside suspend → plan stays Active (suspend wins)
-		var exceptionSuspend *hibernatorv1alpha1.ScheduleException
+	It("MultiException_ReplacePlusAwake_PartialWindowOverlap: awake carves out its window from a replace schedule", func() {
+		// Two simultaneously active exceptions: Replace + Awake.
+		//   - ExceptionReplace: replaces base with 09:00-18:00 every day
+		//   - ExceptionAwake:   keeps resources awake during 11:00-14:00 every day
+		var exceptionAwake *hibernatorv1alpha1.ScheduleException
 
 		baseTime := time.Date(2026, 6, 1, 8, 0, 0, 0, time.UTC) // Monday 08:00
 		fakeClock.SetTime(baseTime)
 
 		By("Creating HibernatePlan with 20:00-06:00 base hibernation window")
-		plan, _ = testutil.NewHibernatePlanBuilder("multi-ext-sus-partial", testNamespace).
+		plan, _ = testutil.NewHibernatePlanBuilder("multi-rep-awake-partial", testNamespace).
 			WithSchedule("20:00", "06:00", "MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN").
 			WithExecutionStrategy(hibernatorv1alpha1.ExecutionStrategy{
 				Type: hibernatorv1alpha1.StrategySequential,
@@ -865,9 +825,9 @@ var _ = Describe("ScheduleException E2E", func() {
 		Expect(k8sClient.Create(ctx, plan)).To(Succeed())
 		testutil.EventuallyPhase(ctx, k8sClient, plan, hibernatorv1alpha1.PhaseActive)
 
-		By("Creating ExceptionExtend adding 09:00-18:00 daytime hibernation")
-		exception = testutil.NewScheduleExceptionBuilder("multi-ext-partial-extend", testNamespace, plan.Name).
-			WithType(hibernatorv1alpha1.ExceptionExtend).
+		By("Creating ExceptionReplace setting 09:00-18:00 daytime hibernation")
+		exception = testutil.NewScheduleExceptionBuilder("multi-rep-partial-replace", testNamespace, plan.Name).
+			WithType(hibernatorv1alpha1.ExceptionReplace).
 			WithValidity(baseTime.Add(-1*time.Hour), baseTime.Add(48*time.Hour)).
 			WithWindows(hibernatorv1alpha1.OffHourWindow{
 				Start:      "09:00",
@@ -878,10 +838,9 @@ var _ = Describe("ScheduleException E2E", func() {
 		Expect(k8sClient.Create(ctx, exception)).To(Succeed())
 		testutil.EventuallyExceptionState(ctx, k8sClient, exception, hibernatorv1alpha1.ExceptionStateActive)
 
-		By("Creating ExceptionSuspend blocking hibernation during 11:00-14:00 (carve-out from extend window)")
-		// Allowed by Phase 5 webhook: extend+suspend is a permitted cross-type pair.
-		exceptionSuspend = testutil.NewScheduleExceptionBuilder("multi-ext-partial-suspend", testNamespace, plan.Name).
-			WithType(hibernatorv1alpha1.ExceptionSuspend).
+		By("Creating ExceptionAwake keeping resources awake during 11:00-14:00 (carve-out from replace window)")
+		exceptionAwake = testutil.NewScheduleExceptionBuilder("multi-rep-partial-awake", testNamespace, plan.Name).
+			WithType(hibernatorv1alpha1.ExceptionAwake).
 			WithValidity(baseTime.Add(-1*time.Hour), baseTime.Add(48*time.Hour)).
 			WithWindows(hibernatorv1alpha1.OffHourWindow{
 				Start:      "11:00",
@@ -889,53 +848,36 @@ var _ = Describe("ScheduleException E2E", func() {
 				DaysOfWeek: []string{"MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"},
 			}).
 			Build()
-		Expect(k8sClient.Create(ctx, exceptionSuspend)).To(Succeed())
-		testutil.EventuallyExceptionState(ctx, k8sClient, exceptionSuspend, hibernatorv1alpha1.ExceptionStateActive)
+		Expect(k8sClient.Create(ctx, exceptionAwake)).To(Succeed())
+		testutil.EventuallyExceptionState(ctx, k8sClient, exceptionAwake, hibernatorv1alpha1.ExceptionStateActive)
 
-		By("Advancing clock to Monday 10:00 — inside extend window, outside suspend window")
+		By("Advancing clock to Monday 10:00 — inside replace window, outside awake window")
 		fakeClock.SetTime(time.Date(2026, 6, 1, 10, 1, 0, 0, time.UTC))
-
-		By("Simulating full hibernation execution cycle (Hibernating → Hibernated): extend window applies, no suspend interference")
 		testutil.SimulateHibernation(ctx, k8sClient, plan, restoreManager, fakeClock.Now(), "database")
 
 		By("Advancing clock to Monday 08:30 — outside all hibernation windows — to trigger wakeup")
 		fakeClock.SetTime(time.Date(2026, 6, 1, 8, 30, 0, 0, time.UTC))
-
-		By("Simulating full wakeup execution cycle (WakingUp → Active)")
 		testutil.SimulateWakeup(ctx, k8sClient, plan, fakeClock.Now(), "database")
 
-		By("Advancing clock to Monday 12:00 — inside BOTH extend and suspend windows")
+		By("Advancing clock to Monday 12:00 — inside BOTH replace and awake windows")
 		fakeClock.SetTime(time.Date(2026, 6, 1, 12, 1, 0, 0, time.UTC))
 		testutil.TriggerReconcile(ctx, k8sClient, plan)
 
-		By("Verifying plan remains Active — suspend carve-out overrides extend hibernation at 12:00")
+		By("Verifying plan remains Active — awake carve-out overrides replace hibernation at 12:00")
 		testutil.ConsistentllyAtPhase(ctx, k8sClient, plan, hibernatorv1alpha1.PhaseActive, 2*time.Second)
 
 		By("Cleaning up second exception (first is cleaned up in AfterEach)")
-		testutil.EnsureDeleted(ctx, k8sClient, exceptionSuspend)
+		testutil.EnsureDeleted(ctx, k8sClient, exceptionAwake)
 	})
 
-	It("MultiException_TwoExtend_NonCollidingWindows_MergedByEvaluator: two extend exceptions merge their windows", func() {
-		// RFC-0003 Phase 5: Two simultaneously active Extend exceptions with non-colliding windows.
-		// The webhook allows this (window collision check passes), and the evaluator merges their
-		// windows via mergeByType before evaluation.
-		//
-		// Exceptions:
-		//   - extend-morning: 09:00-12:00 Mon-Fri
-		//   - extend-evening: 14:00-17:00 Mon-Fri
-		//
-		// Expected behaviour:
-		//   10:00 → inside extend-morning → Hibernating
-		//   <off-hours reset>
-		//   15:00 → inside extend-evening → Hibernating
-		//   13:00 → in gap between both extend windows → Active
-		var exceptionExtend2 *hibernatorv1alpha1.ScheduleException
+	It("MultiException_TwoReplace_NonCollidingWindows_MergedByEvaluator: two replace exceptions merge their windows", func() {
+		var exceptionReplace2 *hibernatorv1alpha1.ScheduleException
 
 		baseTime := time.Date(2026, 6, 8, 8, 0, 0, 0, time.UTC) // Monday 08:00
 		fakeClock.SetTime(baseTime)
 
 		By("Creating HibernatePlan with 20:00-06:00 base hibernation window (evenings only)")
-		plan, _ = testutil.NewHibernatePlanBuilder("multi-two-extend-merge", testNamespace).
+		plan, _ = testutil.NewHibernatePlanBuilder("multi-two-replace-merge", testNamespace).
 			WithSchedule("20:00", "06:00", "MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN").
 			WithExecutionStrategy(hibernatorv1alpha1.ExecutionStrategy{
 				Type: hibernatorv1alpha1.StrategySequential,
@@ -953,9 +895,9 @@ var _ = Describe("ScheduleException E2E", func() {
 		Expect(k8sClient.Create(ctx, plan)).To(Succeed())
 		testutil.EventuallyPhase(ctx, k8sClient, plan, hibernatorv1alpha1.PhaseActive)
 
-		By("Creating ExceptionExtend-morning: adds 09:00-12:00 hibernation window")
-		exception = testutil.NewScheduleExceptionBuilder("multi-extend-morning", testNamespace, plan.Name).
-			WithType(hibernatorv1alpha1.ExceptionExtend).
+		By("Creating ExceptionReplace-morning: 09:00-12:00 hibernation window")
+		exception = testutil.NewScheduleExceptionBuilder("multi-replace-morning", testNamespace, plan.Name).
+			WithType(hibernatorv1alpha1.ExceptionReplace).
 			WithValidity(baseTime.Add(-1*time.Hour), baseTime.Add(48*time.Hour)).
 			WithWindows(hibernatorv1alpha1.OffHourWindow{
 				Start:      "09:00",
@@ -966,11 +908,9 @@ var _ = Describe("ScheduleException E2E", func() {
 		Expect(k8sClient.Create(ctx, exception)).To(Succeed())
 		testutil.EventuallyExceptionState(ctx, k8sClient, exception, hibernatorv1alpha1.ExceptionStateActive)
 
-		By("Creating ExceptionExtend-evening: adds 14:00-17:00 hibernation window (non-colliding with morning)")
-		// Webhook should ACCEPT this because the two extend windows don't collide
-		// (09:00-12:00 and 14:00-17:00 are disjoint).
-		exceptionExtend2 = testutil.NewScheduleExceptionBuilder("multi-extend-evening", testNamespace, plan.Name).
-			WithType(hibernatorv1alpha1.ExceptionExtend).
+		By("Creating ExceptionReplace-evening: 14:00-17:00 hibernation window (non-colliding with morning)")
+		exceptionReplace2 = testutil.NewScheduleExceptionBuilder("multi-replace-evening", testNamespace, plan.Name).
+			WithType(hibernatorv1alpha1.ExceptionReplace).
 			WithValidity(baseTime.Add(-1*time.Hour), baseTime.Add(48*time.Hour)).
 			WithWindows(hibernatorv1alpha1.OffHourWindow{
 				Start:      "14:00",
@@ -978,36 +918,33 @@ var _ = Describe("ScheduleException E2E", func() {
 				DaysOfWeek: []string{"MON", "TUE", "WED", "THU", "FRI"},
 			}).
 			Build()
-		Expect(k8sClient.Create(ctx, exceptionExtend2)).To(Succeed(), "Webhook must accept two extend exceptions with non-colliding windows")
-		testutil.EventuallyExceptionState(ctx, k8sClient, exceptionExtend2, hibernatorv1alpha1.ExceptionStateActive)
+		Expect(k8sClient.Create(ctx, exceptionReplace2)).To(Succeed(), "Webhook must accept two replace exceptions with non-colliding windows")
+		testutil.EventuallyExceptionState(ctx, k8sClient, exceptionReplace2, hibernatorv1alpha1.ExceptionStateActive)
 
-		By("Advancing clock to Monday 10:00 — inside extend-morning window: should trigger hibernation")
+		By("Advancing clock to Monday 10:00 — inside replace-morning window: should trigger hibernation")
 		fakeClock.SetTime(time.Date(2026, 6, 8, 10, 1, 0, 0, time.UTC))
 		testutil.SimulateHibernation(ctx, k8sClient, plan, restoreManager, fakeClock.Now(), "database")
 
-		By("Moving clock to 13:00 — gap between both extend windows, should be on-hours")
+		By("Moving clock to 13:00 — gap between both replace windows, should be on-hours")
 		fakeClock.SetTime(time.Date(2026, 6, 8, 13, 1, 0, 0, time.UTC))
 		testutil.SimulateWakeup(ctx, k8sClient, plan, fakeClock.Now(), "database")
 
-		By("Advancing clock to Monday 15:00 — inside extend-evening window: should trigger hibernation")
+		By("Advancing clock to Monday 15:00 — inside replace-evening window: should trigger hibernation")
 		fakeClock.SetTime(time.Date(2026, 6, 8, 15, 1, 0, 0, time.UTC))
 		testutil.SimulateHibernation(ctx, k8sClient, plan, restoreManager, fakeClock.Now(), "database")
 
-		By("Moving clock to 18:00 — gap between both extend windows, should be on-hours")
+		By("Moving clock to 18:00 — outside both replace windows, should be on-hours")
 		fakeClock.SetTime(time.Date(2026, 6, 8, 18, 1, 0, 0, time.UTC))
 		testutil.SimulateWakeup(ctx, k8sClient, plan, fakeClock.Now(), "database")
 
 		By("Confirming gap stays Active for a sustained period (no false triggers)")
 		testutil.ConsistentllyAtPhase(ctx, k8sClient, plan, hibernatorv1alpha1.PhaseActive, 2*time.Second)
 
-		By("Cleaning up second extend exception (first is cleaned up in AfterEach)")
-		testutil.EnsureDeleted(ctx, k8sClient, exceptionExtend2)
+		By("Cleaning up second replace exception (first is cleaned up in AfterEach)")
+		testutil.EnsureDeleted(ctx, k8sClient, exceptionReplace2)
 	})
 
 	It("MultiException_WebhookRejects_SameType_CollidingWindows: same-type colliding exceptions are rejected", func() {
-		// RFC-0003 Phase 5 validation: Same-type exceptions whose windows collide within the same
-		// validity period must be rejected by the webhook.
-		// Two Extend exceptions both covering Mon 10:00-15:00 → second creation rejected.
 		baseTime := time.Date(2026, 6, 15, 8, 0, 0, 0, time.UTC) // Monday 08:00
 		fakeClock.SetTime(baseTime)
 
@@ -1030,9 +967,9 @@ var _ = Describe("ScheduleException E2E", func() {
 		Expect(k8sClient.Create(ctx, plan)).To(Succeed())
 		testutil.EventuallyPhase(ctx, k8sClient, plan, hibernatorv1alpha1.PhaseActive)
 
-		By("Creating first ExceptionExtend: 10:00-15:00 Mon-Fri")
-		exception = testutil.NewScheduleExceptionBuilder("multi-reject-extend-1", testNamespace, plan.Name).
-			WithType(hibernatorv1alpha1.ExceptionExtend).
+		By("Creating first ExceptionReplace: 10:00-15:00 Mon-Fri")
+		exception = testutil.NewScheduleExceptionBuilder("multi-reject-replace-1", testNamespace, plan.Name).
+			WithType(hibernatorv1alpha1.ExceptionReplace).
 			WithValidity(baseTime.Add(-1*time.Hour), baseTime.Add(48*time.Hour)).
 			WithWindows(hibernatorv1alpha1.OffHourWindow{
 				Start:      "10:00",
@@ -1043,10 +980,9 @@ var _ = Describe("ScheduleException E2E", func() {
 		Expect(k8sClient.Create(ctx, exception)).To(Succeed())
 		testutil.EventuallyExceptionState(ctx, k8sClient, exception, hibernatorv1alpha1.ExceptionStateActive)
 
-		By("Attempting to create a second ExceptionExtend whose window collides with the first (12:00-18:00)")
-		// 10:00-15:00 and 12:00-18:00 overlap → same type + colliding windows → webhook must reject.
-		conflicting := testutil.NewScheduleExceptionBuilder("multi-reject-extend-2", testNamespace, plan.Name).
-			WithType(hibernatorv1alpha1.ExceptionExtend).
+		By("Attempting to create a second ExceptionReplace whose window collides with the first (12:00-18:00)")
+		conflicting := testutil.NewScheduleExceptionBuilder("multi-reject-replace-2", testNamespace, plan.Name).
+			WithType(hibernatorv1alpha1.ExceptionReplace).
 			WithValidity(baseTime.Add(-1*time.Hour), baseTime.Add(48*time.Hour)).
 			WithWindows(hibernatorv1alpha1.OffHourWindow{
 				Start:      "12:00",
@@ -1056,16 +992,13 @@ var _ = Describe("ScheduleException E2E", func() {
 			Build()
 
 		err := k8sClient.Create(ctx, conflicting)
-		Expect(err).To(HaveOccurred(), "Webhook must reject same-type Extend exceptions with colliding windows")
+		Expect(err).To(HaveOccurred(), "Webhook must reject same-type Replace exceptions with colliding windows")
 		Expect(errors.IsInvalid(err) || errors.IsForbidden(err)).To(BeTrue(),
 			"Expected 422 Invalid or 403 Forbidden, got: %v", err)
 	})
 
 	It("MultiException_WebhookAccepts_SameType_NonCollidingWindows: same-type non-colliding exceptions are accepted", func() {
-		// RFC-0003 Phase 5 validation: Same-type exceptions whose windows do NOT collide within the same
-		// validity period must be accepted by the webhook.
-		// Two Extend exceptions with disjoint windows (09:00-12:00 and 14:00-17:00) → second accepted.
-		var exceptionExtend2 *hibernatorv1alpha1.ScheduleException
+		var exceptionReplace2 *hibernatorv1alpha1.ScheduleException
 
 		baseTime := time.Date(2026, 6, 22, 8, 0, 0, 0, time.UTC) // Monday 08:00
 		fakeClock.SetTime(baseTime)
@@ -1089,9 +1022,9 @@ var _ = Describe("ScheduleException E2E", func() {
 		Expect(k8sClient.Create(ctx, plan)).To(Succeed())
 		testutil.EventuallyPhase(ctx, k8sClient, plan, hibernatorv1alpha1.PhaseActive)
 
-		By("Creating first ExceptionExtend: 09:00-12:00 Mon-Fri")
-		exception = testutil.NewScheduleExceptionBuilder("multi-accept-extend-1", testNamespace, plan.Name).
-			WithType(hibernatorv1alpha1.ExceptionExtend).
+		By("Creating first ExceptionReplace: 09:00-12:00 Mon-Fri")
+		exception = testutil.NewScheduleExceptionBuilder("multi-accept-replace-1", testNamespace, plan.Name).
+			WithType(hibernatorv1alpha1.ExceptionReplace).
 			WithValidity(baseTime.Add(-1*time.Hour), baseTime.Add(48*time.Hour)).
 			WithWindows(hibernatorv1alpha1.OffHourWindow{
 				Start:      "09:00",
@@ -1102,10 +1035,9 @@ var _ = Describe("ScheduleException E2E", func() {
 		Expect(k8sClient.Create(ctx, exception)).To(Succeed())
 		testutil.EventuallyExceptionState(ctx, k8sClient, exception, hibernatorv1alpha1.ExceptionStateActive)
 
-		By("Creating second ExceptionExtend: 14:00-17:00 Mon-Fri (non-colliding windows)")
-		// 09:00-12:00 and 14:00-17:00 are disjoint → same type but no collision → webhook MUST accept.
-		exceptionExtend2 = testutil.NewScheduleExceptionBuilder("multi-accept-extend-2", testNamespace, plan.Name).
-			WithType(hibernatorv1alpha1.ExceptionExtend).
+		By("Creating second ExceptionReplace: 14:00-17:00 Mon-Fri (non-colliding windows)")
+		exceptionReplace2 = testutil.NewScheduleExceptionBuilder("multi-accept-replace-2", testNamespace, plan.Name).
+			WithType(hibernatorv1alpha1.ExceptionReplace).
 			WithValidity(baseTime.Add(-1*time.Hour), baseTime.Add(48*time.Hour)).
 			WithWindows(hibernatorv1alpha1.OffHourWindow{
 				Start:      "14:00",
@@ -1114,121 +1046,28 @@ var _ = Describe("ScheduleException E2E", func() {
 			}).
 			Build()
 
-		Expect(k8sClient.Create(ctx, exceptionExtend2)).To(Succeed(),
-			"Webhook must accept two Extend exceptions with non-colliding windows (Phase 5 relaxed constraint)")
+		Expect(k8sClient.Create(ctx, exceptionReplace2)).To(Succeed(),
+			"Webhook must accept two Replace exceptions with non-colliding windows")
 
 		By("Verifying both exceptions reach Active state")
 		testutil.EventuallyExceptionState(ctx, k8sClient, exception, hibernatorv1alpha1.ExceptionStateActive)
-		testutil.EventuallyExceptionState(ctx, k8sClient, exceptionExtend2, hibernatorv1alpha1.ExceptionStateActive)
+		testutil.EventuallyExceptionState(ctx, k8sClient, exceptionReplace2, hibernatorv1alpha1.ExceptionStateActive)
 
-		By("Cleaning up second extend exception (first is cleaned up in AfterEach)")
-		testutil.EnsureDeleted(ctx, k8sClient, exceptionExtend2)
+		By("Cleaning up second replace exception (first is cleaned up in AfterEach)")
+		testutil.EnsureDeleted(ctx, k8sClient, exceptionReplace2)
 	})
 
-	It("MultiException_ExtendPlusReplace_ComposedSchedule: replace overrides base and extend adds further windows", func() {
-		// RFC-0003 Phase 5: two simultaneously active exceptions — Replace + Extend.
-		// Composition order: replace → extend → suspend
-		//
-		//   ExceptionReplace: replaces base with 10:00-14:00 Mon-Fri only
-		//   ExceptionExtend:  adds 18:00-20:00 Mon-Fri on top of the replaced schedule
-		//
-		// Expected behaviour at various clock positions:
-		//   12:00 → inside replace window        → Hibernating (from replace)
-		//   19:00 → inside extend window, outside replace → Hibernating (from extend)
-		//   15:00 → outside both windows          → Active (original base 20:00-06:00 is overridden)
-		var exceptionReplace *hibernatorv1alpha1.ScheduleException
-
-		baseTime := time.Date(2026, 7, 6, 9, 0, 0, 0, time.UTC) // Monday 09:00
-		fakeClock.SetTime(baseTime)
-
-		By("Creating HibernatePlan with 20:00-06:00 base hibernation window")
-		plan, _ = testutil.NewHibernatePlanBuilder("multi-ext-replace", testNamespace).
-			WithSchedule("20:00", "06:00", "MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN").
-			WithExecutionStrategy(hibernatorv1alpha1.ExecutionStrategy{
-				Type: hibernatorv1alpha1.StrategySequential,
-			}).
-			WithTarget(hibernatorv1alpha1.Target{
-				Name: "database",
-				Type: "noop",
-				ConnectorRef: hibernatorv1alpha1.ConnectorRef{
-					Kind: "CloudProvider",
-					Name: "exception-aws",
-				},
-			}).
-			Build()
-
-		Expect(k8sClient.Create(ctx, plan)).To(Succeed())
-		testutil.EventuallyPhase(ctx, k8sClient, plan, hibernatorv1alpha1.PhaseActive)
-
-		By("Creating ExceptionReplace: replaces base with 10:00-14:00 Mon-Fri")
-		// Replace exception completely overrides the base 20:00-06:00 schedule.
-		exceptionReplace = testutil.NewScheduleExceptionBuilder("multi-ext-replace-rep", testNamespace, plan.Name).
-			WithType(hibernatorv1alpha1.ExceptionReplace).
-			WithValidity(baseTime.Add(-1*time.Hour), baseTime.Add(48*time.Hour)).
-			WithWindows(hibernatorv1alpha1.OffHourWindow{
-				Start:      "10:00",
-				End:        "14:00",
-				DaysOfWeek: []string{"MON", "TUE", "WED", "THU", "FRI"},
-			}).
-			Build()
-		Expect(k8sClient.Create(ctx, exceptionReplace)).To(Succeed())
-		testutil.EventuallyExceptionState(ctx, k8sClient, exceptionReplace, hibernatorv1alpha1.ExceptionStateActive)
-
-		By("Creating ExceptionExtend: adds 18:00-20:00 window on top of replacement schedule")
-		// Allowed by Phase 5 webhook: replace+extend is a permitted cross-type pair.
-		exception = testutil.NewScheduleExceptionBuilder("multi-ext-replace-ext", testNamespace, plan.Name).
-			WithType(hibernatorv1alpha1.ExceptionExtend).
-			WithValidity(baseTime.Add(-1*time.Hour), baseTime.Add(48*time.Hour)).
-			WithWindows(hibernatorv1alpha1.OffHourWindow{
-				Start:      "18:00",
-				End:        "20:00",
-				DaysOfWeek: []string{"MON", "TUE", "WED", "THU", "FRI"},
-			}).
-			Build()
-		Expect(k8sClient.Create(ctx, exception)).To(Succeed())
-		testutil.EventuallyExceptionState(ctx, k8sClient, exception, hibernatorv1alpha1.ExceptionStateActive)
-
-		By("Advancing clock to Monday 12:00 — inside replace window, should hibernate")
-		fakeClock.SetTime(time.Date(2026, 7, 6, 12, 1, 0, 0, time.UTC))
-		testutil.SimulateHibernation(ctx, k8sClient, plan, restoreManager, fakeClock.Now(), "database")
-
-		By("Advancing clock to 15:00 — outside both replace and extend windows, should wake up")
-		// With replace active, base 20:00-06:00 is ignored entirely; 15:00 is outside replace(10:00-14:00)
-		// and outside extend(18:00-20:00) → Active.
-		fakeClock.SetTime(time.Date(2026, 7, 6, 15, 1, 0, 0, time.UTC))
-		testutil.SimulateWakeup(ctx, k8sClient, plan, fakeClock.Now(), "database")
-
-		By("Verifying plan stays Active at 15:00 — original base window is replaced, only replace+extend matter now")
-		testutil.ConsistentllyAtPhase(ctx, k8sClient, plan, hibernatorv1alpha1.PhaseActive, 2*time.Second)
-
-		By("Advancing clock to 19:00 — inside extend window (18:00-20:00), should hibernate")
-		fakeClock.SetTime(time.Date(2026, 7, 6, 19, 1, 0, 0, time.UTC))
-		testutil.TriggerReconcile(ctx, k8sClient, plan)
-
-		By("Verifying plan transitions to Hibernating — extend window fires on top of replaced schedule")
-		testutil.EventuallyPhase(ctx, k8sClient, plan, hibernatorv1alpha1.PhaseHibernating)
-
-		By("Cleaning up replace exception (extend exception is cleaned up in AfterEach)")
-		testutil.EnsureDeleted(ctx, k8sClient, exceptionReplace)
-	})
-
-	It("MultiException_SuspendPlusReplace_SuspendCarvesOutFromReplacedSchedule: suspend carves out window from replace-overridden schedule", func() {
-		// RFC-0003 Phase 5: two simultaneously active exceptions — Replace + Suspend.
-		// Composition order: replace → extend → suspend
-		//
-		//   ExceptionReplace: replaces base with 20:00-06:00 Mon-Fri (same as base for clarity)
-		//   ExceptionSuspend: blocks hibernation during 22:00-02:00 Mon-Fri
-		//
-		// Expected behaviour:
-		//   21:00 → inside replace window, outside suspend → Hibernating (from replace)
-		//   23:00 → inside replace window, inside suspend  → Active (suspend carves out)
+	It("MultiException_AwakePlusReplace_AwakeCarvesOutFromReplacedSchedule: awake carves out window from replace-overridden schedule", func() {
+		// Two simultaneously active exceptions — Replace + Awake.
+		//   ExceptionReplace: replaces base with 18:00-04:00 Mon-Fri
+		//   ExceptionAwake:   keeps resources awake during 22:00-02:00 Mon-Fri
 		var exceptionReplace *hibernatorv1alpha1.ScheduleException
 
 		baseTime := time.Date(2026, 7, 13, 8, 0, 0, 0, time.UTC) // Monday 08:00
 		fakeClock.SetTime(baseTime)
 
 		By("Creating HibernatePlan with 20:00-06:00 base hibernation window")
-		plan, _ = testutil.NewHibernatePlanBuilder("multi-suspend-replace", testNamespace).
+		plan, _ = testutil.NewHibernatePlanBuilder("multi-awake-replace", testNamespace).
 			WithSchedule("20:00", "06:00", "MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN").
 			WithExecutionStrategy(hibernatorv1alpha1.ExecutionStrategy{
 				Type: hibernatorv1alpha1.StrategySequential,
@@ -1246,8 +1085,8 @@ var _ = Describe("ScheduleException E2E", func() {
 		Expect(k8sClient.Create(ctx, plan)).To(Succeed())
 		testutil.EventuallyPhase(ctx, k8sClient, plan, hibernatorv1alpha1.PhaseActive)
 
-		By("Creating ExceptionReplace: replaces base with 20:00-04:00 Mon-Fri window")
-		exceptionReplace = testutil.NewScheduleExceptionBuilder("multi-sus-replace-rep", testNamespace, plan.Name).
+		By("Creating ExceptionReplace: replaces base with 18:00-04:00 Mon-Fri window")
+		exceptionReplace = testutil.NewScheduleExceptionBuilder("multi-awake-replace-rep", testNamespace, plan.Name).
 			WithType(hibernatorv1alpha1.ExceptionReplace).
 			WithValidity(baseTime.Add(-1*time.Hour), baseTime.Add(48*time.Hour)).
 			WithWindows(hibernatorv1alpha1.OffHourWindow{
@@ -1259,10 +1098,9 @@ var _ = Describe("ScheduleException E2E", func() {
 		Expect(k8sClient.Create(ctx, exceptionReplace)).To(Succeed())
 		testutil.EventuallyExceptionState(ctx, k8sClient, exceptionReplace, hibernatorv1alpha1.ExceptionStateActive)
 
-		By("Creating ExceptionSuspend: carves out 22:00-02:00 from the replace window")
-		// Allowed by Phase 5 webhook: replace+suspend is a permitted cross-type pair.
-		exception = testutil.NewScheduleExceptionBuilder("multi-sus-replace-sus", testNamespace, plan.Name).
-			WithType(hibernatorv1alpha1.ExceptionSuspend).
+		By("Creating ExceptionAwake: carves out 22:00-02:00 from the replace window")
+		exception = testutil.NewScheduleExceptionBuilder("multi-awake-replace-awake", testNamespace, plan.Name).
+			WithType(hibernatorv1alpha1.ExceptionAwake).
 			WithValidity(baseTime.Add(-1*time.Hour), baseTime.Add(48*time.Hour)).
 			WithWindows(hibernatorv1alpha1.OffHourWindow{
 				Start:      "22:00",
@@ -1273,22 +1111,22 @@ var _ = Describe("ScheduleException E2E", func() {
 		Expect(k8sClient.Create(ctx, exception)).To(Succeed())
 		testutil.EventuallyExceptionState(ctx, k8sClient, exception, hibernatorv1alpha1.ExceptionStateActive)
 
-		By("Advancing clock to Monday 19:00 — inside replace window, outside suspend → Hibernating")
+		By("Advancing clock to Monday 19:00 — inside replace window, outside awake → Hibernating")
 		fakeClock.SetTime(time.Date(2026, 7, 13, 19, 1, 0, 0, time.UTC))
 		testutil.SimulateHibernation(ctx, k8sClient, plan, restoreManager, fakeClock.Now(), "database")
 
-		By("Advancing clock to Monday 23:00 — inside BOTH replace and suspend windows → Active (wakeup)")
+		By("Advancing clock to Monday 23:00 — inside BOTH replace and awake windows → Active (wakeup)")
 		fakeClock.SetTime(time.Date(2026, 7, 13, 23, 1, 0, 0, time.UTC))
 		testutil.SimulateWakeup(ctx, k8sClient, plan, fakeClock.Now(), "database")
 
-		By("Cleaning up replace exception (suspend exception is cleaned up in AfterEach)")
+		By("Cleaning up replace exception (awake exception is cleaned up in AfterEach)")
 		testutil.EnsureDeleted(ctx, k8sClient, exceptionReplace)
 	})
 
-	It("ExceptionActivationTriggersReevaluation: Hibernated plan wakes up when a suspend exception activates, without any manual plan poke", func() {
+	It("ExceptionActivationTriggersReevaluation: Hibernated plan wakes up when an awake exception activates, without any manual plan poke", func() {
 		// Regression test for the missing trigger where a ScheduleException
 		// status transition (Pending → Active) never re-reconciled the plan:
-		// the plan stayed Hibernated past the suspend window until a human
+		// the plan stayed Hibernated past the awake window until a human
 		// poked it. With exceptionStateChangedPredicate the activation alone
 		// must drive Hibernated → WakingUp.
 		//
@@ -1319,9 +1157,9 @@ var _ = Describe("ScheduleException E2E", func() {
 		By("Driving plan to Hibernated (still 20:30, base schedule says hibernate)")
 		testutil.SimulateHibernation(ctx, k8sClient, plan, restoreManager, fakeClock.Now(), "database")
 
-		By("Creating ExceptionSuspend carving out 20:00-23:00 (additional up hours)")
-		exception = testutil.NewScheduleExceptionBuilder("exc-activation-suspend", testNamespace, plan.Name).
-			WithType(hibernatorv1alpha1.ExceptionSuspend).
+		By("Creating ExceptionAwake carving out 20:00-23:00 (additional up hours)")
+		exception = testutil.NewScheduleExceptionBuilder("exc-activation-awake", testNamespace, plan.Name).
+			WithType(hibernatorv1alpha1.ExceptionAwake).
 			WithValidity(baseTime.Add(-1*time.Hour), baseTime.Add(48*time.Hour)).
 			WithWindows(hibernatorv1alpha1.OffHourWindow{
 				Start:      "20:00",
@@ -1342,9 +1180,9 @@ var _ = Describe("ScheduleException E2E", func() {
 		testutil.SimulateWakeup(ctx, k8sClient, plan, fakeClock.Now(), "database")
 	})
 
-	It("ExceptionExpiryTriggersReevaluation: Active plan hibernates when a suspend exception expires, without any manual plan poke", func() {
+	It("ExceptionExpiryTriggersReevaluation: Active plan hibernates when an awake exception expires, without any manual plan poke", func() {
 		// Mirror of the activation case for the Active → Expired transition:
-		// at 23:00 the suspend window lapses and the base schedule must take
+		// at 21:00 the awake window lapses and the base schedule must take
 		// over on its own.
 		baseTime := time.Date(2026, 4, 20, 8, 0, 0, 0, time.UTC) // Monday 08:00 — on-hours
 		fakeClock.SetTime(baseTime)
@@ -1368,10 +1206,10 @@ var _ = Describe("ScheduleException E2E", func() {
 		Expect(k8sClient.Create(ctx, plan)).To(Succeed())
 		testutil.EventuallyPhase(ctx, k8sClient, plan, hibernatorv1alpha1.PhaseActive)
 
-		By("Creating ExceptionSuspend covering 20:00-06:00 but expiring at 21:00")
+		By("Creating ExceptionAwake covering 20:00-06:00 but expiring at 21:00")
 		expiryTime := time.Date(2026, 4, 20, 21, 0, 0, 0, time.UTC)
-		exception = testutil.NewScheduleExceptionBuilder("exc-expiry-suspend", testNamespace, plan.Name).
-			WithType(hibernatorv1alpha1.ExceptionSuspend).
+		exception = testutil.NewScheduleExceptionBuilder("exc-expiry-awake", testNamespace, plan.Name).
+			WithType(hibernatorv1alpha1.ExceptionAwake).
 			WithValidity(baseTime.Add(-1*time.Hour), expiryTime).
 			WithWindows(hibernatorv1alpha1.OffHourWindow{
 				Start:      "20:00",

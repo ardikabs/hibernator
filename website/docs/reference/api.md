@@ -234,7 +234,7 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `name` _string_ | Name of the ScheduleException. |  |  |
-| `type` _[ExceptionType](#exceptiontype)_ | Type of the exception (extend, suspend, replace). |  | Enum: [extend suspend replace] <br /> |
+| `type` _[ExceptionType](#exceptiontype)_ | Type of the exception (awake, replace, or deprecated alias suspend). |  | Enum: [awake suspend replace] <br /> |
 | `validFrom` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#time-v1-meta)_ | ValidFrom is when the exception period starts. |  |  |
 | `validUntil` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#time-v1-meta)_ | ValidUntil is when the exception period ends. |  |  |
 | `state` _[ExceptionState](#exceptionstate)_ | State is the current state of the exception. |  | Enum: [Pending Active Expired Detached] <br /> |
@@ -269,7 +269,7 @@ _Underlying type:_ _string_
 ExceptionType defines the type of schedule exception.
 
 _Validation:_
-- Enum: [extend suspend replace]
+- Enum: [awake suspend replace]
 
 _Appears in:_
 - [ExceptionReference](#exceptionreference)
@@ -277,8 +277,8 @@ _Appears in:_
 
 | Field | Description |
 | --- | --- |
-| `extend` | ExceptionExtend adds hibernation windows to the base schedule.<br /> |
-| `suspend` | ExceptionSuspend prevents hibernation during specified windows (carve-out).<br /> |
+| `awake` | ExceptionAwake keeps resources awake during specified windows (carve-out from hibernation).<br /> |
+| `suspend` | ExceptionSuspend is a deprecated alias for ExceptionAwake.<br />Deprecated: Use ExceptionAwake ("awake") instead.<br /> |
 | `replace` | ExceptionReplace completely replaces the base schedule during the exception period.<br /> |
 
 
@@ -1085,11 +1085,11 @@ _Appears in:_
 | `planRef` _[PlanReference](#planreference)_ | PlanRef references the HibernatePlan this exception applies to. |  | Required: \{\} <br /> |
 | `validFrom` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#time-v1-meta)_ | ValidFrom is the start time of the exception period (RFC3339 format). |  | Format: date-time <br />Required: \{\} <br />Type: string <br /> |
 | `validUntil` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#time-v1-meta)_ | ValidUntil is the end time of the exception period (RFC3339 format). |  | Format: date-time <br />Required: \{\} <br />Type: string <br /> |
-| `type` _[ExceptionType](#exceptiontype)_ | Type specifies the exception type: extend, suspend, or replace. |  | Enum: [extend suspend replace] <br />Required: \{\} <br /> |
-| `leadTime` _string_ | LeadTime specifies buffer period before suspension window.<br />Only valid when Type is "suspend".<br />Format: duration string (e.g., "30m", "1h", "3600s").<br />Prevents NEW hibernation starts within this buffer before suspension. |  | Optional: \{\} <br />Pattern: `^([0-9]+(\.[0-9]+)?(ns\|us\|µs\|ms\|s\|m\|h))+$` <br /> |
-| `windows` _[OffHourWindow](#offhourwindow) array_ | Windows defines the time windows for this exception.<br />Meaning depends on Type:<br />- extend: Additional hibernation windows (union with base schedule)<br />- suspend: Windows to prevent hibernation (carve-out from schedule)<br />- replace: Complete replacement schedule (ignore base schedule) |  | MinItems: 1 <br /> |
-| `targetOverrides` _[TargetOverride](#targetoverride) array_ | TargetOverrides defines per-target overrides for the exception window.<br />Valid when Type is "extend", "replace", or "suspend".<br />For "suspend", only per-target disabled/parameters are honored; see ExecutionOverride.<br />Unlisted targets and unlisted fields follow the base HibernatePlan spec as-is. |  | Optional: \{\} <br />Optional: \{\} <br /> |
-| `executionOverride` _[ExecutionOverride](#executionoverride)_ | ExecutionOverride defines a full replacement of the execution strategy<br />and behavior for the exception window.<br />Only valid when Type is "extend" or "replace". Forbidden on "suspend". |  | Optional: \{\} <br />Optional: \{\} <br /> |
+| `type` _[ExceptionType](#exceptiontype)_ | Type specifies the exception type: awake, replace, or suspend (deprecated alias for awake). |  | Enum: [awake suspend replace] <br />Required: \{\} <br /> |
+| `leadTime` _string_ | LeadTime specifies buffer period before an awake window.<br />Only valid when Type is "awake" (or deprecated alias "suspend").<br />Format: duration string (e.g., "30m", "1h", "3600s").<br />Prevents NEW hibernation starts within this buffer before the awake window. |  | Optional: \{\} <br />Pattern: `^([0-9]+(\.[0-9]+)?(ns\|us\|µs\|ms\|s\|m\|h))+$` <br /> |
+| `windows` _[OffHourWindow](#offhourwindow) array_ | Windows defines the time windows for this exception.<br />Meaning depends on Type:<br />- awake (or deprecated alias "suspend"): Windows to keep resources awake (carve-out from schedule)<br />- replace: Complete replacement schedule (ignore base schedule) |  | MinItems: 1 <br /> |
+| `targetOverrides` _[TargetOverride](#targetoverride) array_ | TargetOverrides defines per-target overrides for the exception window.<br />Valid when Type is "awake" (or deprecated alias "suspend") or "replace".<br />For "awake", only per-target disabled/parameters are honored; see ExecutionOverride.<br />Unlisted targets and unlisted fields follow the base HibernatePlan spec as-is. |  | Optional: \{\} <br />Optional: \{\} <br /> |
+| `executionOverride` _[ExecutionOverride](#executionoverride)_ | ExecutionOverride defines a full replacement of the execution strategy<br />and behavior for the exception window.<br />Only valid when Type is "replace". Forbidden on "awake" (and deprecated alias "suspend"). |  | Optional: \{\} <br />Optional: \{\} <br /> |
 
 
 #### ScheduleExceptionStatus

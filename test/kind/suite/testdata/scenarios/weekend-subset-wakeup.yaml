@@ -47,7 +47,7 @@ metadata:
 spec:
   planRef:
     name: subset
-  type: suspend
+  type: awake
   windows:
     - start: "00:00"
       end: "23:59"

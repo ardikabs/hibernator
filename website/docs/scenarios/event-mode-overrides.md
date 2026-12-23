@@ -11,7 +11,7 @@ All of this without editing the base plan. That is what `ScheduleException` with
 ## Goal
 
 - Keep the base plan untouched and reusable after the event.
-- Add windows with `type: extend`.
+- Replace windows with `type: replace`.
 - Per target, for the exception window only: swap the frontend target's parameters to the event fleet; exclude the database entirely.
 
 ## Base Plan (unchanged)
@@ -90,7 +90,7 @@ metadata:
 spec:
   planRef:
     name: production-plan
-  type: extend
+  type: replace
   validFrom: "2026-11-23T00:00:00Z"
   validUntil: "2026-11-30T23:59:59Z"
   windows:
@@ -113,7 +113,7 @@ kubectl apply -f black-friday-exception.yaml
 
 ## How It Works
 
-- **`type: extend`** — the exception windows are *added* to the base schedule (union). Weeknights still hibernate 20:00→06:00; the weekend now also hibernates 06:00→11:00. See [Schedule Exceptions](../user-guides/schedule-exceptions.md).
+- **`type: replace`** — the exception windows completely replace the base schedule during the validity period (the former `extend` type has been removed). See [Schedule Exceptions](../user-guides/schedule-exceptions.md).
 - **`targetOverrides[].parameters` is a FULL replacement, not a merge.** The `frontend` target receives *exactly* the parameters above during exception cycles — anything you omit is gone. Restate the complete parameter block for that executor.
 - **`disabled: true`** excludes the target from **both shutdown and wakeup** for the entire exception window. The database simply does not cycle.
 - Overrides apply while the exception is active (`validFrom` → `validUntil`). When it expires, the base plan resumes untouched.
@@ -147,9 +147,9 @@ kubectl get hibernateplan production-plan -n hibernator-system \
 
 ## Variations
 
-- **No hibernation at all during the event** — use `type: suspend` with a full-day window instead. `suspend` supports `targetOverrides` (partial wakeup subset) but not `executionOverride`.
+- **No hibernation at all during the event** — use `type: awake` (deprecated alias `suspend`) with a full-day window instead. `awake` supports `targetOverrides` (partial wakeup subset) but not `executionOverride`.
 - **Different schedule AND different strategy** — use `type: replace` with an `executionOverride`: see [Holiday Schedule Replacement](holiday-schedule-replacement.md).
-- **Stack multiple exceptions** — an extend plus a suspend can coexist on one plan (see [Composing Multiple Exceptions](../user-guides/composing-multiple-exceptions.md)) — but only if at most one of them carries overrides (`targetOverrides`/`executionOverride`).
+- **Stack multiple exceptions** — a replace plus an awake can coexist on one plan (see [Composing Multiple Exceptions](../user-guides/composing-multiple-exceptions.md)) — but only if at most one of them carries overrides (`targetOverrides`/`executionOverride`).
 
 ## Next Steps
 

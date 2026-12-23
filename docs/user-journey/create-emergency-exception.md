@@ -69,7 +69,7 @@ During hibernation window, incident occurs:
 | Context | `start` Semantic | `end` Semantic | Mindset |
 |---------|-----------------|----------------|----------|
 | **Base schedule** | ⬇️ Begin hibernation | ⬆️ Begin wakeup | Off hours (when to sleep) |
-| **`suspend` exception** | ✋ Begin stay-awake | ✅ End stay-awake | **On hours (when to stay awake)** ⚠️ |
+| **`awake` exception** (deprecated alias: `suspend`) | ✋ Begin stay-awake | ✅ End stay-awake | **On hours (when to stay awake)** ⚠️ |
 
 **In suspend exceptions, you define WHEN to STAY AWAKE (not when to sleep).**
 
@@ -90,8 +90,8 @@ spec:
   validFrom: "2026-02-01T21:30:00Z"   # Lead time starts 1h before window
   validUntil: "2026-02-02T00:30:00Z"
 
-  # Exception type: suspend (keep services awake)
-  type: suspend
+  # Exception type: awake (keep services awake; "suspend" is deprecated)
+  type: awake
 
   # Lead time: don't start hibernation 1h before suspension
   leadTime: "1h"

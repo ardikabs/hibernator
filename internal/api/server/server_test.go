@@ -518,7 +518,7 @@ func TestStatusBoardFilteringCacheAndTenantIsolation(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "release-freeze"},
 		Spec: hibernatorv1alpha1.ScheduleExceptionSpec{
 			PlanRef:    hibernatorv1alpha1.PlanReference{Name: "app-a"},
-			Type:       hibernatorv1alpha1.ExceptionSuspend,
+			Type:       hibernatorv1alpha1.ExceptionAwake,
 			ValidFrom:  metav1.NewTime(now.Add(-time.Hour)),
 			ValidUntil: metav1.NewTime(now.Add(2 * time.Hour)),
 			Windows:    []hibernatorv1alpha1.OffHourWindow{{Start: "20:00", End: "06:00", DaysOfWeek: []string{"MON"}}},
@@ -637,7 +637,7 @@ func TestTimelineAndUpcomingEvents(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "late-release"},
 		Spec: hibernatorv1alpha1.ScheduleExceptionSpec{
 			PlanRef:    hibernatorv1alpha1.PlanReference{Name: "nightly"},
-			Type:       hibernatorv1alpha1.ExceptionSuspend,
+			Type:       hibernatorv1alpha1.ExceptionAwake,
 			ValidFrom:  metav1.NewTime(now),
 			ValidUntil: metav1.NewTime(now.Add(24 * time.Hour)),
 			Windows:    []hibernatorv1alpha1.OffHourWindow{{Start: "21:00", End: "23:00", DaysOfWeek: []string{"MON"}}},
@@ -652,20 +652,20 @@ func TestTimelineAndUpcomingEvents(t *testing.T) {
 	rec := doReq(t, env.handler, http.MethodGet, "/api/v1/timeline?from=2026-12-01T00:00:00Z&to=2026-11-30T00:00:00Z", token, nil)
 	require.Equal(t, http.StatusBadRequest, rec.Code)
 
-	// Valid timeline projects base + suspend segments.
+	// Valid timeline projects base + awake segments.
 	rec = doReq(t, env.handler, http.MethodGet, "/api/v1/timeline?from=2026-11-30T18:00:00Z&to=2026-12-01T08:00:00Z", token, nil)
 	require.Equal(t, http.StatusOK, rec.Code)
 	var tl v1.TimelineResponse
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &tl))
 	require.Len(t, tl.Plans, 1)
-	var sawSuspend bool
+	var sawAwake bool
 	for _, seg := range tl.Plans[0].Segments {
-		if seg.Layer == v1.TimelineLayerSuspend {
-			sawSuspend = true
+		if seg.Layer == v1.TimelineLayerAwake {
+			sawAwake = true
 			assert.Equal(t, "late-release", ptr.Deref(seg.ExceptionName, ""))
 		}
 	}
-	assert.True(t, sawSuspend)
+	assert.True(t, sawAwake)
 
 	// Upcoming events returns chronological events.
 	rec = doReq(t, env.handler, http.MethodGet, "/api/v1/events/upcoming?limit=3", token, nil)
@@ -677,13 +677,13 @@ func TestTimelineAndUpcomingEvents(t *testing.T) {
 	assert.Equal(t, v1.ScheduleEventOperationWakeUp, upcoming.Events[1].Operation)
 	assert.True(t, upcoming.Events[1].Time.After(upcoming.Events[0].Time))
 
-	// The suspend is valid all day, but its 21:00-23:00 window does not cover
+	// The awake exception is valid all day, but its 21:00-23:00 window does not cover
 	// the 20:00 base hibernate, so only the 21:00 wakeup is blamed on it.
 	assert.True(t, upcoming.Events[0].Time.Equal(time.Date(2026, 11, 30, 20, 0, 0, 0, time.UTC)))
 	assert.Equal(t, "base schedule", upcoming.Events[0].Cause)
 	assert.Nil(t, upcoming.Events[0].ExceptionName)
 	assert.True(t, upcoming.Events[1].Time.Equal(time.Date(2026, 11, 30, 21, 0, 0, 0, time.UTC)))
-	assert.Equal(t, "suspend exception late-release", upcoming.Events[1].Cause)
+	assert.Equal(t, "awake exception late-release", upcoming.Events[1].Cause)
 	assert.Equal(t, "late-release", ptr.Deref(upcoming.Events[1].ExceptionName, ""))
 }
 
@@ -701,7 +701,7 @@ func TestGetPlanNextEventAndUpcomingPlanFilter(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "early-off"},
 		Spec: hibernatorv1alpha1.ScheduleExceptionSpec{
 			PlanRef:    hibernatorv1alpha1.PlanReference{Name: "nightly"},
-			Type:       hibernatorv1alpha1.ExceptionExtend,
+			Type:       hibernatorv1alpha1.ExceptionReplace,
 			ValidFrom:  metav1.NewTime(now),
 			ValidUntil: metav1.NewTime(now.Add(24 * time.Hour)),
 			Windows:    []hibernatorv1alpha1.OffHourWindow{{Start: "18:00", End: "20:00", DaysOfWeek: []string{"MON"}}},
@@ -720,7 +720,7 @@ func TestGetPlanNextEventAndUpcomingPlanFilter(t *testing.T) {
 	require.NotNil(t, gotNightly.NextEvent)
 	assert.Equal(t, v1.ScheduleEventOperationHibernate, gotNightly.NextEvent.Operation)
 	assert.True(t, gotNightly.NextEvent.Time.Equal(time.Date(2026, 11, 30, 18, 0, 0, 0, time.UTC)))
-	assert.Equal(t, "extend exception early-off", ptr.Deref(gotNightly.NextEvent.Cause, ""))
+	assert.Equal(t, "replace exception early-off", ptr.Deref(gotNightly.NextEvent.Cause, ""))
 	assert.Equal(t, "early-off", ptr.Deref(gotNightly.NextEvent.ExceptionName, ""))
 
 	// Suspended plans omit nextEvent.
@@ -756,7 +756,7 @@ func TestListExceptionsStateFilterTreatsEmptyStateAsPending(t *testing.T) {
 			ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: name},
 			Spec: hibernatorv1alpha1.ScheduleExceptionSpec{
 				PlanRef:    hibernatorv1alpha1.PlanReference{Name: "nightly"},
-				Type:       hibernatorv1alpha1.ExceptionSuspend,
+				Type:       hibernatorv1alpha1.ExceptionAwake,
 				ValidFrom:  metav1.NewTime(now.Add(time.Hour)),
 				ValidUntil: metav1.NewTime(now.Add(48 * time.Hour)),
 				Windows:    []hibernatorv1alpha1.OffHourWindow{{Start: "21:00", End: "23:00", DaysOfWeek: []string{"MON"}}},
@@ -890,7 +890,7 @@ func TestExceptionsCRUDAndConnectors(t *testing.T) {
 		},
 		Spec: hibernatorv1alpha1.ScheduleExceptionSpec{
 			PlanRef:    hibernatorv1alpha1.PlanReference{Name: "argo-plan"},
-			Type:       hibernatorv1alpha1.ExceptionSuspend,
+			Type:       hibernatorv1alpha1.ExceptionAwake,
 			ValidFrom:  metav1.NewTime(now.Add(-48 * time.Hour)),
 			ValidUntil: metav1.NewTime(now.Add(-1 * time.Hour)),
 			Windows:    []hibernatorv1alpha1.OffHourWindow{{Start: "20:00", End: "06:00", DaysOfWeek: []string{"MON"}}},
@@ -924,7 +924,7 @@ func TestExceptionsCRUDAndConnectors(t *testing.T) {
 		},
 		Spec: v1.ScheduleExceptionSpec{
 			PlanRef:    v1.PlanReference{Name: "argo-plan"},
-			Type:       v1.ExceptionTypeSuspend,
+			Type:       v1.ExceptionTypeAwake,
 			ValidFrom:  now,
 			ValidUntil: now.Add(4 * time.Hour),
 			Windows:    []v1.OffHourWindow{{Start: "00:00", End: "23:59", DaysOfWeek: []v1.DayOfWeek{v1.DayOfWeekMON}}},
@@ -967,7 +967,7 @@ func TestUpdateExceptionGuardsAndPlanLabel(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "naked-exc"},
 		Spec: hibernatorv1alpha1.ScheduleExceptionSpec{
 			PlanRef:    hibernatorv1alpha1.PlanReference{Name: "old-plan"},
-			Type:       hibernatorv1alpha1.ExceptionSuspend,
+			Type:       hibernatorv1alpha1.ExceptionAwake,
 			ValidFrom:  metav1.NewTime(now),
 			ValidUntil: metav1.NewTime(now.Add(4 * time.Hour)),
 			Windows:    []hibernatorv1alpha1.OffHourWindow{{Start: "20:00", End: "06:00", DaysOfWeek: []string{"MON"}}},
@@ -979,7 +979,7 @@ func TestUpdateExceptionGuardsAndPlanLabel(t *testing.T) {
 	spec := func(plan string) v1.ScheduleExceptionSpec {
 		return v1.ScheduleExceptionSpec{
 			PlanRef:    v1.PlanReference{Name: plan},
-			Type:       v1.ExceptionTypeSuspend,
+			Type:       v1.ExceptionTypeAwake,
 			ValidFrom:  now,
 			ValidUntil: now.Add(4 * time.Hour),
 			Windows:    []v1.OffHourWindow{{Start: "20:00", End: "06:00", DaysOfWeek: []v1.DayOfWeek{v1.DayOfWeekMON}}},
@@ -1040,7 +1040,7 @@ func TestWriteEndpointsRejectOversizedBodies(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "naked-exc"},
 		Spec: hibernatorv1alpha1.ScheduleExceptionSpec{
 			PlanRef:    hibernatorv1alpha1.PlanReference{Name: "naked-plan"},
-			Type:       hibernatorv1alpha1.ExceptionSuspend,
+			Type:       hibernatorv1alpha1.ExceptionAwake,
 			ValidFrom:  metav1.NewTime(now),
 			ValidUntil: metav1.NewTime(now.Add(time.Hour)),
 			Windows:    []hibernatorv1alpha1.OffHourWindow{{Start: "20:00", End: "06:00", DaysOfWeek: []string{"MON"}}},

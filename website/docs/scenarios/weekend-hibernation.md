@@ -129,7 +129,7 @@ kubectl get hibernateplan dev-weekender -n hibernator-system \
 
 ## Variations
 
-- **Public holiday on a weekday** — weekends are handled by `daysOfWeek`, but holidays are not. Add an `extend` exception to keep resources down for the holiday: see [Schedule Exceptions](../user-guides/schedule-exceptions.md).
+- **Public holiday on a weekday** — weekends are handled by `daysOfWeek`, but holidays are not. Add a `replace` exception to keep resources down for the holiday (note: `extend` has been removed): see [Schedule Exceptions](../user-guides/schedule-exceptions.md).
 - **Different weekend hours** — e.g., awake only Saturday morning: add a separate window for `["SAT", "SUN"]`. See [Multi-Window Schedules](../user-guides/multi-window-schedules.md).
 - **Edge cases** (windows touching midnight, overlapping days) — see [Schedule Boundaries](../user-guides/schedule-boundaries.md).
 

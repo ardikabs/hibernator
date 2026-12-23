@@ -202,7 +202,7 @@ g, group:shared-readers, role:shared-reader
 		now := clk.Now().UTC()
 		spec := v1.ScheduleExceptionSpec{
 			PlanRef:    v1.PlanReference{Name: "web"},
-			Type:       v1.ExceptionTypeSuspend,
+			Type:       v1.ExceptionTypeAwake,
 			ValidFrom:  now,
 			ValidUntil: now.Add(2 * time.Hour),
 			Windows:    []v1.OffHourWindow{{Start: "00:00", End: "23:59", DaysOfWeek: []v1.DayOfWeek{v1.DayOfWeekMON}}},

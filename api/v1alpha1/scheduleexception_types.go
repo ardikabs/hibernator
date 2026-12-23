@@ -10,17 +10,33 @@ import (
 )
 
 // ExceptionType defines the type of schedule exception.
-// +kubebuilder:validation:Enum=extend;suspend;replace
+// +kubebuilder:validation:Enum=awake;suspend;replace
 type ExceptionType string
 
 const (
-	// ExceptionExtend adds hibernation windows to the base schedule.
-	ExceptionExtend ExceptionType = "extend"
-	// ExceptionSuspend prevents hibernation during specified windows (carve-out).
+	// ExceptionAwake keeps resources awake during specified windows (carve-out from hibernation).
+	ExceptionAwake ExceptionType = "awake"
+	// ExceptionSuspend is a deprecated alias for ExceptionAwake.
+	// Deprecated: Use ExceptionAwake ("awake") instead.
 	ExceptionSuspend ExceptionType = "suspend"
 	// ExceptionReplace completely replaces the base schedule during the exception period.
 	ExceptionReplace ExceptionType = "replace"
 )
+
+// IsAwake reports whether the exception type keeps resources awake during its
+// windows (either the canonical "awake" type or the deprecated "suspend" alias).
+func (t ExceptionType) IsAwake() bool {
+	return t == ExceptionAwake || t == ExceptionSuspend
+}
+
+// Canonical returns the canonical ExceptionType, normalizing the deprecated
+// "suspend" alias to "awake".
+func (t ExceptionType) Canonical() ExceptionType {
+	if t.IsAwake() {
+		return ExceptionAwake
+	}
+	return t
+}
 
 // ExceptionState represents the lifecycle state of an exception.
 // +kubebuilder:validation:Enum=Pending;Active;Expired;Detached
@@ -105,29 +121,28 @@ type ScheduleExceptionSpec struct {
 	// +kubebuilder:validation:Format=date-time
 	ValidUntil metav1.Time `json:"validUntil"`
 
-	// Type specifies the exception type: extend, suspend, or replace.
+	// Type specifies the exception type: awake, replace, or suspend (deprecated alias for awake).
 	// +kubebuilder:validation:Required
 	Type ExceptionType `json:"type"`
 
-	// LeadTime specifies buffer period before suspension window.
-	// Only valid when Type is "suspend".
+	// LeadTime specifies buffer period before an awake window.
+	// Only valid when Type is "awake" (or deprecated alias "suspend").
 	// Format: duration string (e.g., "30m", "1h", "3600s").
-	// Prevents NEW hibernation starts within this buffer before suspension.
+	// Prevents NEW hibernation starts within this buffer before the awake window.
 	// +kubebuilder:validation:Optional
 	// +kubebuilder:validation:Pattern=`^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$`
 	LeadTime string `json:"leadTime,omitempty"`
 
 	// Windows defines the time windows for this exception.
 	// Meaning depends on Type:
-	// - extend: Additional hibernation windows (union with base schedule)
-	// - suspend: Windows to prevent hibernation (carve-out from schedule)
+	// - awake (or deprecated alias "suspend"): Windows to keep resources awake (carve-out from schedule)
 	// - replace: Complete replacement schedule (ignore base schedule)
 	// +kubebuilder:validation:MinItems=1
 	Windows []OffHourWindow `json:"windows"`
 
 	// TargetOverrides defines per-target overrides for the exception window.
-	// Valid when Type is "extend", "replace", or "suspend".
-	// For "suspend", only per-target disabled/parameters are honored; see ExecutionOverride.
+	// Valid when Type is "awake" (or deprecated alias "suspend") or "replace".
+	// For "awake", only per-target disabled/parameters are honored; see ExecutionOverride.
 	// Unlisted targets and unlisted fields follow the base HibernatePlan spec as-is.
 	// +kubebuilder:validation:Optional
 	// +optional
@@ -135,7 +150,7 @@ type ScheduleExceptionSpec struct {
 
 	// ExecutionOverride defines a full replacement of the execution strategy
 	// and behavior for the exception window.
-	// Only valid when Type is "extend" or "replace". Forbidden on "suspend".
+	// Only valid when Type is "replace". Forbidden on "awake" (and deprecated alias "suspend").
 	// +kubebuilder:validation:Optional
 	// +optional
 	ExecutionOverride *ExecutionOverride `json:"executionOverride,omitempty"`

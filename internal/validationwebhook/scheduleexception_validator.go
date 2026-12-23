@@ -188,7 +188,8 @@ func (v *ScheduleExceptionValidator) validate(ctx context.Context, exception *hi
 	timeErrs := v.validateTimeRange(exception)
 	allErrs = append(allErrs, timeErrs...)
 
-	typeErrs := v.validateTypeSpecificFields(exception)
+	typeWarnings, typeErrs := v.validateTypeSpecificFields(exception)
+	warnings = append(warnings, typeWarnings...)
 	allErrs = append(allErrs, typeErrs...)
 
 	windowErrs := v.validateWindows(exception)
@@ -286,15 +287,30 @@ func (v *ScheduleExceptionValidator) validateTimeRange(exception *hibernatorv1al
 }
 
 // validateTypeSpecificFields validates fields specific to exception type.
-func (v *ScheduleExceptionValidator) validateTypeSpecificFields(exception *hibernatorv1alpha1.ScheduleException) field.ErrorList {
-	var allErrs field.ErrorList
+func (v *ScheduleExceptionValidator) validateTypeSpecificFields(exception *hibernatorv1alpha1.ScheduleException) (admission.Warnings, field.ErrorList) {
+	var (
+		allErrs  field.ErrorList
+		warnings admission.Warnings
+	)
 	specPath := field.NewPath("spec")
 
-	if exception.Spec.LeadTime != "" && exception.Spec.Type != hibernatorv1alpha1.ExceptionSuspend {
+	if string(exception.Spec.Type) == "extend" {
+		allErrs = append(allErrs, field.Invalid(
+			specPath.Child("type"),
+			string(exception.Spec.Type),
+			"exception type 'extend' has been removed; use 'replace' instead",
+		))
+	}
+
+	if exception.Spec.Type == hibernatorv1alpha1.ExceptionSuspend {
+		warnings = append(warnings, "exception type 'suspend' is deprecated and will be removed in a future release; migrate to 'awake'")
+	}
+
+	if exception.Spec.LeadTime != "" && !exception.Spec.Type.IsAwake() {
 		allErrs = append(allErrs, field.Invalid(
 			specPath.Child("leadTime"),
 			exception.Spec.LeadTime,
-			fmt.Sprintf("leadTime is only valid when type is 'suspend' (current type: %s)", exception.Spec.Type),
+			fmt.Sprintf("leadTime is only valid when type is 'awake' (current type: %s)", exception.Spec.Type),
 		))
 	}
 
@@ -308,7 +324,7 @@ func (v *ScheduleExceptionValidator) validateTypeSpecificFields(exception *hiber
 		}
 	}
 
-	return allErrs
+	return warnings, allErrs
 }
 
 // validateWindows validates the time windows.
@@ -376,20 +392,20 @@ func (v *ScheduleExceptionValidator) validateWindows(exception *hibernatorv1alph
 }
 
 // validateExecutionOverrides validates the execution override fields.
-// It rejects overrides on suspend exceptions, validates target existence,
-// and validates parameters using executor-specific validators.
+// It rejects executionOverride on awake exceptions (including deprecated suspend),
+// validates target existence, and validates parameters using executor-specific validators.
 func (v *ScheduleExceptionValidator) validateExecutionOverrides(ctx context.Context, exception *hibernatorv1alpha1.ScheduleException) field.ErrorList {
 	var allErrs field.ErrorList
 	specPath := field.NewPath("spec")
 
-	// Rule 1: executionOverride is forbidden on suspend. targetOverrides fall
-	// through to Rule 2 below so all field errors are reported together.
-	// suspend without any overrides returns clean.
-	if exception.Spec.Type == hibernatorv1alpha1.ExceptionSuspend {
+	// Rule 1: executionOverride is forbidden on awake (and deprecated suspend).
+	// targetOverrides fall through to Rule 2 below so all field errors are reported together.
+	// awake without any overrides returns clean.
+	if exception.Spec.Type.IsAwake() {
 		if exception.Spec.ExecutionOverride != nil {
 			allErrs = append(allErrs, field.Forbidden(
 				specPath.Child("executionOverride"),
-				"executionOverride is not allowed for 'suspend' type exceptions",
+				"executionOverride is not allowed for 'awake' type exceptions",
 			))
 		}
 		if len(exception.Spec.TargetOverrides) == 0 {
@@ -531,9 +547,9 @@ func (v *ScheduleExceptionValidator) validateExecutionOverrides(ctx context.Cont
 //  1. Window collision — if validity periods overlap, check whether any pair of
 //     schedule windows across the two exceptions collide (shared day + overlapping
 //     time range). Non-colliding exceptions can always coexist.
-//  2. Type pairing — when windows DO collide, only certain cross-type combinations
-//     are allowed (extend+suspend, replace+extend, replace+suspend). Same-type
-//     collisions are always rejected.
+//  2. Type pairing — when windows DO collide, only replace+awake (including
+//     the deprecated suspend alias) is allowed. Same-type collisions (including
+//     awake+suspend) are always rejected.
 func (v *ScheduleExceptionValidator) validateNoOverlappingExceptions(ctx context.Context, exception *hibernatorv1alpha1.ScheduleException) field.ErrorList {
 	var allErrs field.ErrorList
 
@@ -583,13 +599,15 @@ func (v *ScheduleExceptionValidator) validateNoOverlappingExceptions(ctx context
 			continue // Non-colliding windows — allowed regardless of type.
 		}
 
-		// Tier 2: windows DO collide — check type pairing.
-		if exception.Spec.Type == existing.Spec.Type {
+		// Tier 2: windows DO collide — check canonical type pairing.
+		incomingCanonical := exception.Spec.Type.Canonical()
+		existingCanonical := existing.Spec.Type.Canonical()
+		if incomingCanonical == existingCanonical {
 			allErrs = append(allErrs, field.Forbidden(
 				field.NewPath("spec", "planRef", "name"),
 				fmt.Sprintf(
 					"colliding same-type %q exceptions cannot coexist; merge windows into a single exception (conflicts with %s exception %q)",
-					exception.Spec.Type,
+					incomingCanonical,
 					existing.Status.State,
 					existing.Name,
 				),
@@ -611,7 +629,7 @@ func (v *ScheduleExceptionValidator) validateNoOverlappingExceptions(ctx context
 			break
 		}
 
-		// Allowed cross-type collision (e.g., extend+suspend) — intentional composition.
+		// Allowed cross-type collision (e.g., replace+awake) — intentional composition.
 	}
 
 	return allErrs

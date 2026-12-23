@@ -101,31 +101,31 @@ func TestRunListFiltersByPlanAndCombinesWithSelector(t *testing.T) {
 
 func TestRunListFiltersByType(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(common.Scheme).WithObjects(
-		typeException("exc-suspend", "team-a", "plan-a", hibernatorv1alpha1.ExceptionSuspend, nil),
-		typeException("exc-extend", "team-a", "plan-b", hibernatorv1alpha1.ExceptionExtend, nil),
+		typeException("exc-awake", "team-a", "plan-a", hibernatorv1alpha1.ExceptionAwake, nil),
+		typeException("exc-suspend", "team-a", "plan-b", hibernatorv1alpha1.ExceptionSuspend, nil),
 		typeException("exc-replace", "team-a", "plan-c", hibernatorv1alpha1.ExceptionReplace, nil),
 	).Build()
 	useCreateClient(t, c)
 
-	opts := &listOptions{root: &common.RootOptions{Namespace: "team-a"}, types: "suspend,EXTEND"}
+	opts := &listOptions{root: &common.RootOptions{Namespace: "team-a"}, types: "awake,SUSPEND"}
 	ctx, buf := createTestContext()
 	require.NoError(t, runList(ctx, opts))
 	out := buf.String()
+	assert.Contains(t, out, "exc-awake")
 	assert.Contains(t, out, "exc-suspend")
-	assert.Contains(t, out, "exc-extend")
 	assert.NotContains(t, out, "exc-replace")
 }
 
 func TestRunListCombinesTypeWithPlanAndSelector(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(common.Scheme).WithObjects(
-		typeException("exc-a", "team-a", "plan-a", hibernatorv1alpha1.ExceptionSuspend, map[string]string{"env": "prod"}),
-		typeException("exc-b", "team-a", "plan-b", hibernatorv1alpha1.ExceptionSuspend, map[string]string{"env": "prod"}),
-		typeException("exc-c", "team-a", "plan-a", hibernatorv1alpha1.ExceptionExtend, map[string]string{"env": "prod"}),
-		typeException("exc-d", "team-a", "plan-a", hibernatorv1alpha1.ExceptionSuspend, map[string]string{"env": "dev"}),
+		typeException("exc-a", "team-a", "plan-a", hibernatorv1alpha1.ExceptionAwake, map[string]string{"env": "prod"}),
+		typeException("exc-b", "team-a", "plan-b", hibernatorv1alpha1.ExceptionAwake, map[string]string{"env": "prod"}),
+		typeException("exc-c", "team-a", "plan-a", hibernatorv1alpha1.ExceptionReplace, map[string]string{"env": "prod"}),
+		typeException("exc-d", "team-a", "plan-a", hibernatorv1alpha1.ExceptionAwake, map[string]string{"env": "dev"}),
 	).Build()
 	useCreateClient(t, c)
 
-	opts := &listOptions{root: &common.RootOptions{Namespace: "team-a"}, selector: "env=prod", plan: "plan-a", types: "suspend"}
+	opts := &listOptions{root: &common.RootOptions{Namespace: "team-a"}, selector: "env=prod", plan: "plan-a", types: "awake"}
 	ctx, buf := createTestContext()
 	require.NoError(t, runList(ctx, opts))
 	out := buf.String()
@@ -142,7 +142,7 @@ func TestRunListRejectsInvalidTypeBeforeClient(t *testing.T) {
 		return nil, errors.New("client must not be created")
 	})
 
-	opts := &listOptions{root: &common.RootOptions{Namespace: "team-a"}, types: "suspend,bogus"}
+	opts := &listOptions{root: &common.RootOptions{Namespace: "team-a"}, types: "awake,bogus"}
 	require.ErrorContains(t, runList(context.Background(), opts), "invalid exception type")
 	assert.Zero(t, calls)
 }

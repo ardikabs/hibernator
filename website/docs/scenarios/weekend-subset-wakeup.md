@@ -2,7 +2,7 @@
 
 Ten RDS instances hibernate every night to save cost. This weekend, developers need just two of them back online for testing — waking all ten wastes money, and hand-patching the restore point is slow and easy to forget to revert.
 
-The answer is a `suspend` exception with `targetOverrides`: for the weekend window only, the wakeup runs a subset. On Monday everything reverts automatically.
+The answer is an `awake` exception (deprecated alias `suspend`) with `targetOverrides`: for the weekend window only, the wakeup runs a subset. On Monday everything reverts automatically.
 
 ## Goal
 
@@ -86,7 +86,7 @@ metadata:
 spec:
   planRef:
     name: rds-fleet
-  type: suspend
+  type: awake
   validFrom: "2026-09-06T00:00:00Z"
   validUntil: "2026-09-07T23:59:59Z"
   windows:
@@ -108,11 +108,11 @@ kubectl apply -f weekend-dev-subset.yaml
 
 ## How It Works
 
-- **`type: suspend`** is a carve-out: while active, the plan stays awake instead of hibernating. Because the fleet is already `Hibernated` from Friday night, the suspend window triggers a `Hibernated → WakingUp` transition — but only for the enabled targets.
-- **`disabled: true` means "stay stopped", not "hibernate".** There is no partial hibernation via suspend. A disabled target keeps its Friday restore data untouched and is marked `Completed` with a `Skipped: disabled by exception ...` message in `status.executions` — visibly skipped, never run.
+- **`type: awake`** is a carve-out: while active, the plan stays awake instead of hibernating. Because the fleet is already `Hibernated` from Friday night, the awake window triggers a `Hibernated → WakingUp` transition — but only for the enabled targets.
+- **`disabled: true` means "stay stopped", not "hibernate".** There is no partial hibernation via awake. A disabled target keeps its Friday restore data untouched and is marked `Completed` with a `Skipped: disabled by exception ...` message in `status.executions` — visibly skipped, never run.
 - **Only what you list changes.** Unlisted targets (`db-dev-01`, `db-dev-02`) and unlisted fields follow the base plan exactly. `parameters`, when set, is a FULL replacement for that target — restate the complete block.
 - **Monday is automatic.** Expiry rebuilds from the base plan, so the next wakeup covers all 10; the 2 already-running instances no-op via runner idempotency.
-- **`executionOverride` is forbidden on `suspend`.** Weekend subsets change *which* targets run, never the strategy or behavior.
+- **`executionOverride` is forbidden on `awake` (and deprecated alias `suspend`).** Weekend subsets change *which* targets run, never the strategy or behavior.
 
 ## All Suspend + Override Possibilities
 
@@ -155,12 +155,12 @@ kubectl get jobs -n hibernator-system \
 
 ## Variations
 
-- **Different weekend fleet** — use `parameters` instead of `disabled` to point a target at a different selector (e.g. a weekend replica) while keeping all ten running. See [Event-Mode Overrides](event-mode-overrides.md) for the parameters pattern on `extend`.
-- **No hibernation at all this weekend** — use a plain `type: suspend` with no `targetOverrides`. See [Suspend Scheduled Shutdown](suspend-scheduled-shutdown.md).
+- **Different weekend fleet** — use `parameters` instead of `disabled` to point a target at a different selector (e.g. a weekend replica) while keeping all ten running. See [Event-Mode Overrides](event-mode-overrides.md) for the parameters pattern on `replace`.
+- **No hibernation at all this weekend** — use a plain `type: awake` with no `targetOverrides`. See [Suspend Scheduled Shutdown](suspend-scheduled-shutdown.md).
 - **Different schedule AND different targets** — use `type: replace` instead. See [Holiday Schedule Replacement](holiday-schedule-replacement.md).
 
 ## Next Steps
 
 - [Schedule Exceptions](../user-guides/schedule-exceptions.md) — all exception types, override rules, and operational semantics
 - [Suspend Scheduled Shutdown](suspend-scheduled-shutdown.md) — plain carve-outs without overrides
-- [Event-Mode Overrides](event-mode-overrides.md) — overrides on `extend` (extra windows + subset)
+- [Event-Mode Overrides](event-mode-overrides.md) — overrides on `replace` (replacement windows + subset)

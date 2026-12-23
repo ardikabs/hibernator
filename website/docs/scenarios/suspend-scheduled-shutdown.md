@@ -2,7 +2,7 @@
 
 Your base plan hibernates a service every night from 20:00 to 07:00 — reliable, cost-effective, and automated.
 
-Tonight is different: the QA team is running a long load-test suite that must run until morning. You do not want to edit the base plan (it is shared infrastructure-as-code), and you do not want to remember to re-enable it tomorrow. A `suspend` exception carves out exactly one night.
+Tonight is different: the QA team is running a long load-test suite that must run until morning. You do not want to edit the base plan (it is shared infrastructure-as-code), and you do not want to remember to re-enable it tomorrow. An `awake` exception (deprecated alias `suspend`) carves out exactly one night.
 
 ## Goal
 
@@ -55,7 +55,7 @@ metadata:
 spec:
   planRef:
     name: nightly-service
-  type: suspend
+  type: awake
   validFrom: "2026-08-12T00:00:00Z"
   validUntil: "2026-08-13T23:59:59Z"
   leadTime: "30m"
@@ -71,7 +71,7 @@ kubectl apply -f qa-test-exception.yaml
 
 ## How It Works
 
-- **`type: suspend`** — prevents hibernation during the specified windows. The base schedule is carved out, not replaced.
+- **`type: awake`** — prevents hibernation during the specified windows. The base schedule is carved out, not replaced. (`type: suspend` is kept strictly as a deprecated alias.)
 - **`leadTime: "30m"`** — no **new** hibernation cycle may start within 30 minutes before the suspension window begins. Here: no shutdown starts from **19:30** onward on Wednesday, so the test runner is not interrupted mid-setup.
 - The window `20:00 → 07:00` on Wednesday matches the base window exactly — the entire night is suppressed. Thursday night resumes normally with zero manual steps.
 - The exception expires automatically at `validUntil` and transitions to `Expired`.
@@ -100,7 +100,7 @@ kubectl get hibernateplan nightly-service -n hibernator-system \
 - **Partial evening only** — if the team only needs until 23:59, use `end: "23:59"`. After midnight the base schedule resumes and the plan hibernates 00:00–07:00.
 - **Recurring testing window** — e.g., every Tuesday and Thursday: add both days to `daysOfWeek` and extend `validFrom/validUntil` to cover the recurring period.
 - **Suspend without leadTime** — for unplanned incidents where you need immediate suppression.
-- **Compose with an extend** — a `suspend` and an `extend` can coexist on the same plan: see [Composing Multiple Exceptions](../user-guides/composing-multiple-exceptions.md).
+- **Compose with a replace** — an `awake` and a `replace` can coexist on the same plan: see [Composing Multiple Exceptions](../user-guides/composing-multiple-exceptions.md).
 
 ## Next Steps
 

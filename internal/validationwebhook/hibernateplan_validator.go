@@ -231,7 +231,7 @@ func (v *HibernatePlanValidator) validateSchedule(plan *hibernatorv1alpha1.Hiber
 
 					if gap > 0 && gap <= 1 {
 						guidance := fmt.Sprintf("offHours[%d]: detected wakeup window within 1 minute gap from hibernation (start=%s, end=%s). "+
-							"If the intention is to apply full-day wakeup operation, consider using ScheduleException with type=Suspend, start=00:00, end=23:59",
+							"If the intention is to apply full-day wakeup operation, consider using ScheduleException with type=awake, start=00:00, end=23:59",
 							i, window.Start, window.End)
 						warnings = append(warnings, guidance)
 					}

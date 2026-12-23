@@ -29,9 +29,9 @@ func TestExceptionListConsole(t *testing.T) {
 	require.NoError(t, (&ConsolePrinter{}).PrintObj(out, &buf))
 
 	expected := fmt.Sprintf(
-		"NAME           PLAN       TYPE     STATE   VALID FROM           VALID UNTIL          AGE\n"+
-			"z-maintenance  plan-main  suspend  Active  %s  %s  %s\n"+
-			"a-maintenance  plan-main  suspend  Active  %s  %s  %s\n",
+		"NAME           PLAN       TYPE   STATE   VALID FROM           VALID UNTIL          AGE\n"+
+			"z-maintenance  plan-main  awake  Active  %s  %s  %s\n"+
+			"a-maintenance  plan-main  awake  Active  %s  %s  %s\n",
 		formatLocalTime(first.Spec.ValidFrom.Time),
 		formatLocalTime(first.Spec.ValidUntil.Time),
 		FormatAge(time.Since(first.CreationTimestamp.Time)),
@@ -113,7 +113,7 @@ func TestExceptionStatusConsole(t *testing.T) {
 		"Namespace:   operations",
 		"Plan:        plan-main",
 		"Plan Phase:  Hibernated",
-		"Type:        suspend",
+		"Type:        awake",
 		"State:       Active",
 		"Valid From:  " + formatLocalTime(exception.Spec.ValidFrom.Time),
 		"Valid Until: " + formatLocalTime(exception.Spec.ValidUntil.Time),
@@ -172,7 +172,7 @@ func TestExceptionListJSON(t *testing.T) {
 	assert.Equal(t, "operations", item["namespace"])
 	assert.Equal(t, map[string]any{"env": "prod"}, item["labels"])
 	assert.Equal(t, "plan-main", item["plan"])
-	assert.Equal(t, "suspend", item["type"])
+	assert.Equal(t, "awake", item["type"])
 	assert.Equal(t, "Active", item["state"])
 	assert.Equal(t, "2026-02-03T04:05:06Z", item["validFrom"])
 	assert.Equal(t, "2026-02-04T05:06:07Z", item["validUntil"])
@@ -287,7 +287,7 @@ func exceptionForPrinter(name, namespace string, created time.Time) hibernatorv1
 			PlanRef:    hibernatorv1alpha1.PlanReference{Name: "plan-main"},
 			ValidFrom:  metav1.NewTime(time.Date(2026, time.February, 3, 4, 5, 6, 0, time.UTC)),
 			ValidUntil: metav1.NewTime(time.Date(2026, time.February, 4, 5, 6, 7, 0, time.UTC)),
-			Type:       hibernatorv1alpha1.ExceptionSuspend,
+			Type:       hibernatorv1alpha1.ExceptionAwake,
 			Windows: []hibernatorv1alpha1.OffHourWindow{{
 				Start: "22:00", End: "06:00", DaysOfWeek: []string{"MON", "TUE"},
 			}},

@@ -228,26 +228,25 @@ func (b *state) plan() *hibernatorv1alpha1.HibernatePlan {
 	return b.PlanCtx.Plan
 }
 
-// findActiveExceptionOverride finds the active exception with execution overrides
-// findActiveExceptionOverride finds the active non-suspend exception carrying
+// findActiveExceptionOverride finds the active non-awake exception carrying
 // execution intent for the current plan. See findActiveOverride.
 func (s *state) findActiveExceptionOverride() *hibernatorv1alpha1.ScheduleException {
 	return s.findActiveOverride(false)
 }
 
-// findActiveSuspendOverride finds the active suspend exception with target overrides.
-// Only suspend exceptions with TargetOverrides are returned; suspend without
-// overrides has no execution impact. See findActiveOverride.
-func (s *state) findActiveSuspendOverride() *hibernatorv1alpha1.ScheduleException {
+// findActiveAwakeOverride finds the active awake exception (including deprecated
+// suspend alias) with target overrides. Only awake exceptions with TargetOverrides
+// are returned; awake without overrides has no execution impact. See findActiveOverride.
+func (s *state) findActiveAwakeOverride() *hibernatorv1alpha1.ScheduleException {
 	return s.findActiveOverride(true)
 }
 
 // findActiveOverride returns the most recently created active exception matching
-// the suspend predicate that carries execution intent (target and/or execution
+// the awake predicate that carries execution intent (target and/or execution
 // overrides), or nil. Most-recent-wins keeps overlapping matches deterministic.
-// The combined empty-check is exact for both sides: suspend can never carry an
+// The combined empty-check is exact for both sides: awake can never carry an
 // ExecutionOverride (rejected by the webhook), so it reduces to TargetOverrides.
-func (s *state) findActiveOverride(wantSuspend bool) *hibernatorv1alpha1.ScheduleException {
+func (s *state) findActiveOverride(wantAwake bool) *hibernatorv1alpha1.ScheduleException {
 	now := s.Clock.Now()
 
 	var result *hibernatorv1alpha1.ScheduleException
@@ -256,7 +255,7 @@ func (s *state) findActiveOverride(wantSuspend bool) *hibernatorv1alpha1.Schedul
 		if exc.Status.State != hibernatorv1alpha1.ExceptionStateActive {
 			continue
 		}
-		if (exc.Spec.Type == hibernatorv1alpha1.ExceptionSuspend) != wantSuspend {
+		if exc.Spec.Type.IsAwake() != wantAwake {
 			continue
 		}
 		if !exc.Spec.ValidFrom.Time.Before(now) || !now.Before(exc.Spec.ValidUntil.Time) {
@@ -370,20 +369,20 @@ func freezeToExecutions(effective *hibernatorv1alpha1.HibernatePlan, plan *hiber
 
 // effectivePlan returns the plan to use for execution.
 // Precedence is intentionally flat and ordered — read top to bottom:
-//  1. WakeUp + live suspend override → suspend params, frozen to executions.
+//  1. WakeUp + live awake override → awake params, frozen to executions.
 //  2. WakeUp + started cycle, exception gone → frozen executions, base params.
 //  3. Snapshot for this cycle → locked hibernate intent.
-//  4. Live extend/replace overrides → fresh intent.
+//  4. Live replace overrides → fresh intent.
 //  5. Base plan.
 //
 // Splitting these branches further would scatter the precedence; keep them here.
 func (s *state) effectivePlan(plan *hibernatorv1alpha1.HibernatePlan) *hibernatorv1alpha1.HibernatePlan {
 	if plan.Status.CurrentOperation == hibernatorv1alpha1.OperationWakeUp {
-		if sus := s.findActiveSuspendOverride(); sus != nil {
-			log := s.Log.WithValues("plan", s.Key.String(), "exception", sus.Name)
-			log.V(1).Info("applying suspend parameter overrides for wakeup")
+		if awake := s.findActiveAwakeOverride(); awake != nil {
+			log := s.Log.WithValues("plan", s.Key.String(), "exception", awake.Name)
+			log.V(1).Info("applying awake parameter overrides for wakeup")
 			effective := plan.DeepCopy()
-			effective.Spec.Targets = applyParameterOverrides(effective.Spec.Targets, sus.Spec.TargetOverrides, log)
+			effective.Spec.Targets = applyParameterOverrides(effective.Spec.Targets, awake.Spec.TargetOverrides, log)
 			return freezeToExecutions(effective, plan)
 		}
 		if len(plan.Status.Executions) > 0 {

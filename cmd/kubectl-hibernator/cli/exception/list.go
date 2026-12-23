@@ -36,7 +36,7 @@ func newListCommand(root *common.RootOptions) *cobra.Command {
 		Long: `Compact kubectl-get style listing of ScheduleExceptions.
 
 Filter by referenced plan (--plan), label selector (-l/--selector), or exception
-type (--type, comma-separated: suspend,extend,replace). Use -A/--all-namespaces
+type (--type, comma-separated: awake,replace,suspend). Use -A/--all-namespaces
 to list across namespaces.`,
 		Example: `# List exceptions in the current namespace
 kubectl hibernator exception list
@@ -45,7 +45,7 @@ kubectl hibernator exception list -A
 # List exceptions scoped to a plan
 kubectl hibernator exception list --plan my-plan
 # List exceptions filtered by label selector and type
-kubectl hibernator exception list -l env=prod --type suspend,replace`,
+kubectl hibernator exception list -l env=prod --type awake,replace`,
 		Args: cobra.NoArgs,
 		RunE: output.WrapRunE(func(ctx context.Context, args []string) error {
 			return runList(ctx, opts)
@@ -55,7 +55,7 @@ kubectl hibernator exception list -l env=prod --type suspend,replace`,
 	cmd.Flags().BoolVarP(&opts.allNamespaces, "all-namespaces", "A", false, "List exceptions from all namespaces")
 	cmd.Flags().StringVarP(&opts.selector, "selector", "l", "", "Filter exceptions by Kubernetes label selector")
 	cmd.Flags().StringVar(&opts.plan, "plan", "", "Filter exceptions referencing this HibernatePlan")
-	cmd.Flags().StringVar(&opts.types, "type", "", "Filter by exception type (comma-separated: suspend,extend,replace)")
+	cmd.Flags().StringVar(&opts.types, "type", "", "Filter by exception type (comma-separated: awake,replace,suspend)")
 
 	return cmd
 }

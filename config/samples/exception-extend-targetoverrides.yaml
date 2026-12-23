@@ -1,5 +1,5 @@
-# Sample: Extend Exception with Target Overrides
-# This example shows how to add additional hibernation windows while overriding
+# Sample: Replace Exception with Target Overrides
+# This example shows how to replace the hibernation schedule while overriding
 # target parameters for a specific event.
 
 apiVersion: hibernator.ardikabs.com/v1alpha1
@@ -10,7 +10,7 @@ metadata:
 spec:
   planRef:
     name: production-plan
-  type: extend
+  type: replace
   validFrom: "2026-06-15T00:00:00Z"
   validUntil: "2026-06-20T23:59:59Z"
   windows:

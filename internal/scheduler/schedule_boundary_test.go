@@ -70,7 +70,7 @@ func TestFullDayHibernation(t *testing.T) {
 	}
 }
 
-func TestFullDayWakeupWithSuspend(t *testing.T) {
+func TestFullDayWakeupWithAwake(t *testing.T) {
 	// Scenario:
 	// Base Window: 00:00 - 23:59 (Full day hibernation)
 	// Suspend Exception: 14:00 - 16:00 (Suspend hibernation for 2 hours)
@@ -87,8 +87,8 @@ func TestFullDayWakeupWithSuspend(t *testing.T) {
 		},
 	}
 
-	suspension := &Exception{
-		Type:       ExceptionSuspend,
+	awakeWindow := &Exception{
+		Type:       ExceptionAwake,
 		ValidFrom:  time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
 		ValidUntil: time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC),
 		Windows: []OffHourWindow{
@@ -130,7 +130,7 @@ func TestFullDayWakeupWithSuspend(t *testing.T) {
 			fakeClock := clocktesting.NewFakeClock(tt.time)
 			evaluator := NewScheduleEvaluator(fakeClock, WithScheduleBuffer(buffer))
 
-			result, err := evaluator.Evaluate(windows, timezone, []*Exception{suspension})
+			result, err := evaluator.Evaluate(windows, timezone, []*Exception{awakeWindow})
 			if err != nil {
 				t.Fatalf("Evaluate failed: %v", err)
 			}
@@ -143,12 +143,12 @@ func TestFullDayWakeupWithSuspend(t *testing.T) {
 	}
 }
 
-func TestSuspendExceptionBackwardWindows(t *testing.T) {
-	// Scenario: Suspend with backward/overnight window
+func TestAwakeExceptionBackwardWindows(t *testing.T) {
+	// Scenario: Awake with backward/overnight window
 	// Base Window: 20:00 - 06:00 (Nightly hibernation)
-	// Suspend Exception: 22:00 - 03:00 (Keep awake during this overnight period)
+	// Awake Exception: 22:00 - 03:00 (Keep awake during this overnight period)
 	// Result: System stays active from 22:00 to 03:00, hibernates outside this window
-	// This confirms evaluateSuspend accepts backward windows correctly.
+	// This confirms applyAwake accepts backward windows correctly.
 
 	windowsBase := []OffHourWindow{
 		{
@@ -161,8 +161,8 @@ func TestSuspendExceptionBackwardWindows(t *testing.T) {
 	timezone := "UTC"
 	buffer := "1m"
 
-	suspensionBackward := &Exception{
-		Type:       ExceptionSuspend,
+	awakeBackward := &Exception{
+		Type:       ExceptionAwake,
 		ValidFrom:  time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC),
 		ValidUntil: time.Date(2026, time.December, 31, 0, 0, 0, 0, time.UTC),
 		Windows: []OffHourWindow{
@@ -231,7 +231,7 @@ func TestSuspendExceptionBackwardWindows(t *testing.T) {
 			fakeClock := clocktesting.NewFakeClock(tt.time)
 			evaluator := NewScheduleEvaluator(fakeClock, WithScheduleBuffer(buffer))
 
-			result, err := evaluator.Evaluate(windowsBase, timezone, []*Exception{suspensionBackward})
+			result, err := evaluator.Evaluate(windowsBase, timezone, []*Exception{awakeBackward})
 			if err != nil {
 				t.Fatalf("Evaluate failed: %v", err)
 			}
@@ -332,19 +332,19 @@ func TestFullDayWakeup(t *testing.T) {
 	}
 }
 
-// TestSuspendNextWakeUpAdjustedForUpcomingSuspension validates that when the system is
-// currently hibernating and a suspension window is scheduled later the same day,
-// NextWakeUpTime is pulled forward to the suspension start instead of staying at the
+// TestAwakeNextWakeUpAdjustedForUpcomingWindow validates that when the system is
+// currently hibernating and an awake window is scheduled later the same day,
+// NextWakeUpTime is pulled forward to the awake start instead of staying at the
 // base-schedule wakeup time.  Without this fix the controller would requeue far in the
-// future (e.g. 18:00) and silently skip the suspension carve-out at 09:00.
+// future (e.g. 18:00) and silently skip the awake carve-out at 09:00.
 //
 // Scenario
 //   - Base window : Monday-Friday 20:00 → 18:00 (long overnight window)
-//   - Suspension  : weekdays 09:00 → 10:00
-//   - Clock       : Wednesday 06:00 (hibernating, suspension starts in 3 h)
+//   - Awake       : weekdays 09:00 → 10:00
+//   - Clock       : Wednesday 06:00 (hibernating, awake window starts in 3 h)
 //
 // Expected: ShouldHibernate=true, NextWakeUpTime=09:00 (not 18:00).
-func TestSuspendNextWakeUpAdjustedForUpcomingSuspension(t *testing.T) {
+func TestAwakeNextWakeUpAdjustedForUpcomingWindow(t *testing.T) {
 	timezone := "UTC"
 
 	baseWindows := []OffHourWindow{
@@ -352,7 +352,7 @@ func TestSuspendNextWakeUpAdjustedForUpcomingSuspension(t *testing.T) {
 	}
 
 	exception := &Exception{
-		Type:       ExceptionSuspend,
+		Type:       ExceptionAwake,
 		ValidFrom:  time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
 		ValidUntil: time.Date(2026, 12, 31, 23, 59, 59, 0, time.UTC),
 		Windows: []OffHourWindow{
@@ -424,20 +424,20 @@ func TestSuspendNextWakeUpAdjustedForUpcomingSuspension(t *testing.T) {
 	}
 }
 
-// TestSuspendExceptionWeekendCarveOut validates a weekend suspension carve-out against a
+// TestAwakeExceptionWeekendCarveOut validates a weekend awake carve-out against a
 // weekday-only base schedule.  The system hibernates from Friday 20:00 through Monday 06:00;
-// on Saturday and Sunday the suspension window (09:00-17:00) must keep it active.
+// on Saturday and Sunday the awake window (09:00-17:00) must keep it active.
 //
 // Base window   : 20:00 → 06:00, MON-FRI
-// Suspension    : 09:00 → 17:00, SAT-SUN
+// Awake         : 09:00 → 17:00, SAT-SUN
 // Schedule buffer: 1 minute
 //
 // Scenarios
-//  1. Friday 20:10   – just entered Friday night hibernation; outside all suspension windows → hibernated
-//  2. Saturday 17:10 – suspension window ended at 17:00, grace (1m) expired → hibernated
-//  3. Sunday 16:10   – inside Sunday suspension window → active
+//  1. Friday 20:10   – just entered Friday night hibernation; outside all awake windows → hibernated
+//  2. Saturday 17:10 – awake window ended at 17:00, grace (1m) expired → hibernated
+//  3. Sunday 16:10   – inside Sunday awake window → active
 //  4. Sunday 17:01:10 – 1m grace from 17:00 ends at 17:01:00; 17:01:10 is past grace → hibernated
-func TestSuspendExceptionWeekendCarveOut(t *testing.T) {
+func TestAwakeExceptionWeekendCarveOut(t *testing.T) {
 	timezone := "UTC"
 
 	// January 30 2026 is a Friday.
@@ -446,7 +446,7 @@ func TestSuspendExceptionWeekendCarveOut(t *testing.T) {
 	}
 
 	exception := &Exception{
-		Type:       ExceptionSuspend,
+		Type:       ExceptionAwake,
 		ValidFrom:  time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
 		ValidUntil: time.Date(2026, 12, 31, 23, 59, 59, 0, time.UTC),
 		Windows: []OffHourWindow{
@@ -461,7 +461,7 @@ func TestSuspendExceptionWeekendCarveOut(t *testing.T) {
 		wantRequeue   time.Duration
 	}{
 		{
-			// Hibernated. findNextSuspensionStart returns Sat 09:00 (12h50m away),
+			// Hibernated. findNextAwakeStart returns Sat 09:00 (12h50m away),
 			// pulling nextWakeUp forward from Mon 06:00. Requeue = 12h50m + 1m + 10s.
 			name:          "Friday 20:10 - just entered base hibernation window, no suspension today",
 			now:           time.Date(2026, 1, 30, 20, 10, 0, 0, time.UTC),
@@ -516,16 +516,16 @@ func TestSuspendExceptionWeekendCarveOut(t *testing.T) {
 	}
 }
 
-// TestSuspendExceptionOvernightWindowCapsAtDayBoundary verifies that an overnight
-// suspend window does not overrun into a calendar day that is excluded from the
-// window's DaysOfWeek. Without this cap, findSuspensionEnd() would report the WED
+// TestAwakeExceptionOvernightWindowCapsAtDayBoundary verifies that an overnight
+// awake window does not overrun into a calendar day that is excluded from the
+// window's DaysOfWeek. Without this cap, findAwakeEnd() would report the WED
 // 20:00→19:59 window as ending at THU 19:59, arming the requeue processor for the
 // wrong transition and keeping resources awake through THU.
 //
 // It also verifies the complementary cases: when the following day IS included in
 // DaysOfWeek the overnight end is not capped, and when multiple windows overlap
 // the latest end time is returned.
-func TestSuspendExceptionOvernightWindowCapsAtDayBoundary(t *testing.T) {
+func TestAwakeExceptionOvernightWindowCapsAtDayBoundary(t *testing.T) {
 	timezone := "UTC"
 
 	// January 28, 2026 is a Wednesday.
@@ -571,7 +571,7 @@ func TestSuspendExceptionOvernightWindowCapsAtDayBoundary(t *testing.T) {
 			}
 
 			exception := &Exception{
-				Type:       ExceptionSuspend,
+				Type:       ExceptionAwake,
 				ValidFrom:  time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
 				ValidUntil: time.Date(2026, 12, 31, 23, 59, 59, 0, time.UTC),
 				Windows:    tt.exceptionWindows,

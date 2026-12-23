@@ -61,10 +61,42 @@ import { DEFAULT_NAMESPACE } from "@/lib/forms/defaults";
 
 const ALL_DAYS: DayOfWeek[] = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"];
 
-interface TargetOverrideDraft {
+export interface TargetOverrideDraft {
   targetName: string;
   disabled: boolean;
   parametersJson: string;
+}
+
+/**
+ * Converts target override form drafts into API TargetOverride entries.
+ * Disabled targets omit parameters completely because the controller ignores
+ * parameters on disabled entries.
+ */
+export function buildTargetOverrides(
+  drafts: TargetOverrideDraft[],
+): { overrides: TargetOverride[] } | { error: string } {
+  const overrides: TargetOverride[] = [];
+  for (let i = 0; i < drafts.length; i += 1) {
+    const ov = drafts[i];
+    const targetName = ov.targetName.trim();
+    if (!targetName) {
+      return { error: `Target override #${i + 1} requires a target name.` };
+    }
+    if (ov.disabled) {
+      overrides.push({ targetName, disabled: true });
+      continue;
+    }
+    const parsed = parseParams(ov.parametersJson);
+    if (!parsed.ok) {
+      return { error: `Target override "${ov.targetName}" has invalid JSON parameters: ${parsed.error}` };
+    }
+    const parsedParams = Object.keys(parsed.value).length > 0 ? parsed.value : undefined;
+    overrides.push({
+      targetName,
+      ...(parsedParams ? { parameters: parsedParams } : {}),
+    });
+  }
+  return { overrides };
 }
 
 export interface ExceptionFormProps {
@@ -119,14 +151,14 @@ function toTargetOverrideDrafts(overrides?: TargetOverride[]): TargetOverrideDra
 
 /**
  * Carries an executionOverride the form cannot edit into the outgoing spec, so
- * saving does not erase it. Suspend exceptions drop it because the admission
- * webhook rejects executionOverride on that type.
+ * saving does not erase it. Awake (and deprecated suspend) exceptions drop it
+ * because the admission webhook rejects executionOverride on that type.
  */
 export function withExecutionOverride(
   spec: ScheduleExceptionSpec,
   executionOverride: ExecutionOverride | undefined,
 ): ScheduleExceptionSpec {
-  if (!executionOverride || spec.type === "suspend") {
+  if (!executionOverride || spec.type === "awake" || spec.type === "suspend") {
     return spec;
   }
   return { ...spec, executionOverride };
@@ -158,7 +190,7 @@ export function ExceptionForm({
   );
 
   const [exceptionType, setExceptionType] = useState<ExceptionType>(
-    initialException?.spec.type ?? "suspend",
+    initialException?.spec.type ?? "awake",
   );
   // Validity times are typed as wall times in a zone and kept as typed; they become UTC instants
   // on save. They start out in UTC (stored values, or the defaults) and follow the entry zone.
@@ -195,7 +227,9 @@ export function ExceptionForm({
   );
 
   const executionOverride = initialException?.spec.executionOverride;
-  const dropsExecutionOverride = Boolean(executionOverride) && exceptionType === "suspend";
+  const isAwakeType = exceptionType === "awake" || exceptionType === "suspend";
+  const dropsExecutionOverride = Boolean(executionOverride) && isAwakeType;
+  const showDeprecatedSuspendOption = initialException?.spec.type === "suspend";
   const leadTimeEnabled = leadTimeApplies(exceptionType);
 
   const [availablePlans, setAvailablePlans] = useState<HibernatePlan[]>([]);
@@ -331,23 +365,11 @@ export function ExceptionForm({
       return { error: resolvedLeadTime.error };
     }
 
-    const builtOverrides: TargetOverride[] = [];
-    for (let i = 0; i < targetOverrides.length; i += 1) {
-      const ov = targetOverrides[i];
-      if (!ov.targetName.trim()) {
-        return { error: `Target override #${i + 1} requires a target name.` };
-      }
-      const parsed = parseParams(ov.parametersJson);
-      if (!parsed.ok) {
-        return { error: `Target override "${ov.targetName}" has invalid JSON parameters: ${parsed.error}` };
-      }
-      const parsedParams = Object.keys(parsed.value).length > 0 ? parsed.value : undefined;
-      builtOverrides.push({
-        targetName: ov.targetName.trim(),
-        ...(ov.disabled ? { disabled: true } : {}),
-        ...(parsedParams ? { parameters: parsedParams } : {}),
-      });
+    const builtOverridesResult = buildTargetOverrides(targetOverrides);
+    if ("error" in builtOverridesResult) {
+      return { error: builtOverridesResult.error };
     }
+    const builtOverrides = builtOverridesResult.overrides;
 
     const spec: ScheduleExceptionSpec = {
       planRef: {
@@ -653,7 +675,7 @@ export function ExceptionForm({
                 onChange={(e) => setName(e.target.value)}
                 readOnly={isEdit}
                 disabled={isEdit || isReadOnly}
-                placeholder="e.g. release-window-suspend"
+                placeholder="e.g. release-window-awake"
                 required
               />
             </label>
@@ -747,13 +769,26 @@ export function ExceptionForm({
                 value={exceptionType}
                 onChange={(e) => setExceptionType(e.target.value as ExceptionType)}
               >
-                <option value="suspend">suspend (keep environment active during window)</option>
-                <option value="extend">extend (add additional off-hours hibernation)</option>
+                <option value="awake">awake (keep environment awake during window)</option>
                 <option value="replace">replace (override base schedule completely)</option>
+                {showDeprecatedSuspendOption ? (
+                  <option value="suspend">suspend (deprecated: migrate to awake)</option>
+                ) : null}
               </select>
+              {exceptionType === "suspend" ? (
+                <div
+                  className="banner banner--warning"
+                  role="alert"
+                  data-deprecated-suspend="true"
+                  style={{ marginTop: "0.45rem" }}
+                >
+                  The <code>suspend</code> exception type is deprecated. Switch to{" "}
+                  <code>awake</code> and save to migrate this exception.
+                </div>
+              ) : null}
               {dropsExecutionOverride ? (
                 <span className="field__hint" role="alert" data-execution-override-dropped="true">
-                  Suspend exceptions cannot carry an execution override. Saving will remove the
+                  Awake exceptions cannot carry an execution override. Saving will remove the
                   existing execution override from this exception.
                 </span>
               ) : executionOverride ? (
@@ -776,7 +811,7 @@ export function ExceptionForm({
               />
               {!leadTimeEnabled ? (
                 <span className="field__hint">
-                  Lead time applies only to suspend exceptions and is not saved for this type.
+                  Lead time applies only to awake exceptions and is not saved for this type.
                 </span>
               ) : null}
             </label>
@@ -1028,7 +1063,15 @@ export function ExceptionForm({
                     </label>
                   </div>
 
-                  {(() => {
+                  {ov.disabled ? (
+                    <p
+                      className="field__hint"
+                      data-override-params-disabled="true"
+                      style={{ margin: "0.5rem 0 0" }}
+                    >
+                      Parameters are ignored while this target is disabled.
+                    </p>
+                  ) : (() => {
                     const type = selectedPlan?.spec.targets.find((t) => t.name === ov.targetName.trim())?.type ?? "";
                     return (
                       <ParamsEditor
@@ -1044,6 +1087,7 @@ export function ExceptionForm({
                         }
                         placeholder='{"awaitCompletion": {"enabled": true}}'
                         missingTypeHint="Pick one of the plan's targets to get a form for its parameters."
+                        allowEmpty
                       />
                     );
                   })()}

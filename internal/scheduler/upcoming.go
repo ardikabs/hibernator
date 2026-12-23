@@ -23,10 +23,8 @@ const (
 
 	// TimelineLayerBase indicates hibernation driven by the plan's base offHours.
 	TimelineLayerBase = "base"
-	// TimelineLayerExtend indicates hibernation added by an extend exception.
-	TimelineLayerExtend = "extend"
-	// TimelineLayerSuspend indicates an active carve-out driven by a suspend exception.
-	TimelineLayerSuspend = "suspend"
+	// TimelineLayerAwake indicates an active carve-out driven by an awake (or deprecated suspend) exception.
+	TimelineLayerAwake = "awake"
 	// TimelineLayerReplace indicates state driven by a replace exception.
 	TimelineLayerReplace = "replace"
 	// TimelineLayerActive indicates an active window outside all hibernation windows.
@@ -428,7 +426,7 @@ const causeLookback = time.Second
 
 // DescribeEventCause attributes the transition at `at` to the schedule layer
 // that drives it, using the same precedence as ComputeTimeline. An exception
-// is blamed only when its windows (or suspend lead time) explain the state
+// is blamed only when its windows (or awake lead time) explain the state
 // just after the transition (a window opening) or just before it (a window
 // closing, or its validity ending mid-window). An exception whose validity
 // merely spans `at` is not blamed. Without an exception cause the result is
@@ -436,9 +434,9 @@ const causeLookback = time.Second
 //
 // The state entered at `at` takes precedence over the state left. So when
 // overlapping exceptions both touch the event, the one holding the plan in its
-// new state is named. For example, with extend 12:00-16:00 and suspend
-// 13:00-14:00, the 14:00 Hibernate is blamed on the extend that keeps the plan
-// hibernated, not on the suspend whose window just closed.
+// new state is named. For example, with replace 12:00-16:00 and awake
+// 13:00-14:00, the 14:00 Hibernate is blamed on the replace that keeps the plan
+// hibernated, not on the awake exception whose window just closed.
 func DescribeEventCause(at time.Time, baseWindows []OffHourWindow, timezone string, exceptions []*Exception) (cause, exceptionName string, err error) {
 	loc, err := loadLocation(timezone)
 	if err != nil {
@@ -451,7 +449,7 @@ func DescribeEventCause(at time.Time, baseWindows []OffHourWindow, timezone stri
 			return "", "", err
 		}
 		switch view.layer {
-		case TimelineLayerExtend, TimelineLayerSuspend, TimelineLayerReplace:
+		case TimelineLayerAwake, TimelineLayerReplace:
 			return view.cause, view.excName, nil
 		}
 	}
@@ -470,40 +468,27 @@ func classifyTimelineSegment(
 ) (state, layer, cause, excName string, err error) {
 
 	hasRep := hasExceptionType(activeExceptions, ExceptionReplace)
-	hasExt := hasExceptionType(activeExceptions, ExceptionExtend)
-	hasSus := hasExceptionType(activeExceptions, ExceptionSuspend)
+	hasAwake := hasExceptionType(activeExceptions, ExceptionAwake)
 	localCursor := cursor.In(loc)
 
 	if result.ShouldHibernate {
 		state = TimelineStateHibernated
 		if hasRep {
-			repOnly, repErr := eval.Evaluate(baseWindows, timezone, filterExceptionsByType(activeExceptions, ExceptionReplace))
-			if repErr != nil {
-				return "", "", "", "", fmt.Errorf("evaluate replace schedule: %w", repErr)
-			}
-			if !hasExt || repOnly.ShouldHibernate {
-				excName = matchExceptionNames(activeExceptions, ExceptionReplace, localCursor)
-				return state, TimelineLayerReplace, formatExceptionCause("replace", excName), excName, nil
-			}
-			excName = matchExceptionNames(activeExceptions, ExceptionExtend, localCursor)
-			return state, TimelineLayerExtend, formatExceptionCause("extend", excName), excName, nil
+			excName = matchExceptionNames(activeExceptions, ExceptionReplace, localCursor)
+			return state, TimelineLayerReplace, formatExceptionCause("replace", excName), excName, nil
 		}
-		if baseResult.ShouldHibernate {
-			return state, TimelineLayerBase, "base schedule", "", nil
-		}
-		excName = matchExceptionNames(activeExceptions, ExceptionExtend, localCursor)
-		return state, TimelineLayerExtend, formatExceptionCause("extend", excName), excName, nil
+		return state, TimelineLayerBase, "base schedule", "", nil
 	}
 
 	state = TimelineStateActive
-	if hasSus {
-		preSuspend, preErr := eval.Evaluate(baseWindows, timezone, excludeExceptionType(activeExceptions, ExceptionSuspend))
+	if hasAwake {
+		preAwake, preErr := eval.Evaluate(baseWindows, timezone, excludeExceptionType(activeExceptions, ExceptionAwake))
 		if preErr != nil {
-			return "", "", "", "", fmt.Errorf("evaluate pre-suspend schedule: %w", preErr)
+			return "", "", "", "", fmt.Errorf("evaluate pre-awake schedule: %w", preErr)
 		}
-		if preSuspend.ShouldHibernate {
-			excName = matchExceptionNames(activeExceptions, ExceptionSuspend, localCursor)
-			return state, TimelineLayerSuspend, formatExceptionCause("suspend", excName), excName, nil
+		if preAwake.ShouldHibernate {
+			excName = matchExceptionNames(activeExceptions, ExceptionAwake, localCursor)
+			return state, TimelineLayerAwake, formatExceptionCause("awake", excName), excName, nil
 		}
 	}
 	if hasRep && baseResult.ShouldHibernate {
@@ -521,28 +506,20 @@ func sameSegmentMeta(a, b TimelineSegment) bool {
 }
 
 func hasExceptionType(exceptions []*Exception, t ExceptionType) bool {
+	canonical := t.Canonical()
 	for _, exc := range exceptions {
-		if exc != nil && exc.Type == t {
+		if exc != nil && exc.Type.Canonical() == canonical {
 			return true
 		}
 	}
 	return false
 }
 
-func filterExceptionsByType(exceptions []*Exception, t ExceptionType) []*Exception {
-	var out []*Exception
-	for _, exc := range exceptions {
-		if exc != nil && exc.Type == t {
-			out = append(out, exc)
-		}
-	}
-	return out
-}
-
 func excludeExceptionType(exceptions []*Exception, t ExceptionType) []*Exception {
+	canonical := t.Canonical()
 	var out []*Exception
 	for _, exc := range exceptions {
-		if exc != nil && exc.Type != t {
+		if exc != nil && exc.Type.Canonical() != canonical {
 			out = append(out, exc)
 		}
 	}
@@ -550,18 +527,19 @@ func excludeExceptionType(exceptions []*Exception, t ExceptionType) []*Exception
 }
 
 func matchExceptionNames(exceptions []*Exception, t ExceptionType, localCursor time.Time) string {
+	canonical := t.Canonical()
 	var matched, fallback []string
 	for _, exc := range exceptions {
-		if exc == nil || exc.Type != t || exc.Name == "" {
+		if exc == nil || exc.Type.Canonical() != canonical || exc.Name == "" {
 			continue
 		}
 		fallback = append(fallback, exc.Name)
-		if t == ExceptionReplace {
+		if canonical == ExceptionReplace {
 			matched = append(matched, exc.Name)
 			continue
 		}
 		if isInTimeWindows(exc.Windows, localCursor) ||
-			(t == ExceptionSuspend && exc.LeadTime > 0 && isInLeadTimeWindow(exc.Windows, localCursor, exc.LeadTime)) {
+			(canonical == ExceptionAwake && exc.LeadTime > 0 && isInLeadTimeWindow(exc.Windows, localCursor, exc.LeadTime)) {
 			matched = append(matched, exc.Name)
 		}
 	}

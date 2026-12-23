@@ -1,4 +1,4 @@
-# Sample: Extend Exception with Both Target Overrides and Execution Override
+# Sample: Replace Exception with Both Target Overrides and Execution Override
 # This example shows a comprehensive override for a special event where both
 # target parameters and execution strategy are modified.
 
@@ -10,7 +10,7 @@ metadata:
 spec:
   planRef:
     name: production-plan
-  type: extend
+  type: replace
   validFrom: "2026-07-01T00:00:00Z"
   validUntil: "2026-07-07T23:59:59Z"
   windows:

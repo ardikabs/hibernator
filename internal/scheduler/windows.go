@@ -79,10 +79,10 @@ func isInTimeWindows(windows []OffHourWindow, now time.Time) bool {
 	return false
 }
 
-// isInLeadTimeWindow checks if we're within lead time before any hibernation window.
-// Primarily used for suspend exceptions, which measure the given start window within leading time from given time.
-// E.g., for a window 20:00-06:00 (base schedule) with 60-minute lead time, for a suspend exception from 21:00 - 23:59,
-// at 20:00 - 21:00 it prevents a hibernation to kick in
+// isInLeadTimeWindow checks if we're within lead time before an awake window.
+// Primarily used for awake exceptions (and deprecated suspend alias), which measure the given start window within leading time from given time.
+// E.g., for a window 20:00-06:00 (base schedule) with 60-minute lead time, for an awake exception from 21:00 - 23:59,
+// at 20:00 - 21:00 it prevents a hibernation from kicking in.
 func isInLeadTimeWindow(windows []OffHourWindow, now time.Time, leadTime time.Duration) bool {
 	currentTimeMinutes := now.Hour()*60 + now.Minute()
 	leadTimeMinutes := int(leadTime.Minutes())

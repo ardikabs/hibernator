@@ -47,7 +47,7 @@ metadata:
 spec:
   planRef:
     name: event-plan
-  type: extend
+  type: replace
   windows:
     - start: "00:00"
       end: "23:59"

@@ -149,7 +149,7 @@ func TestGetStatusBoardPaginationFiltersGroupByAndRBAC(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "release-freeze-exc"},
 		Spec: hibernatorv1alpha1.ScheduleExceptionSpec{
 			PlanRef:    hibernatorv1alpha1.PlanReference{Name: "alpha"},
-			Type:       hibernatorv1alpha1.ExceptionSuspend,
+			Type:       hibernatorv1alpha1.ExceptionAwake,
 			ValidFrom:  metav1.NewTime(time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)),
 			ValidUntil: metav1.NewTime(time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)),
 			Windows:    []hibernatorv1alpha1.OffHourWindow{{Start: "20:00", End: "06:00", DaysOfWeek: []string{"MON"}}},

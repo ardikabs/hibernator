@@ -71,12 +71,12 @@ var _ = Describe("TargetOverride E2E", func() {
 		testutil.EnsureDeleted(ctx, k8sClient, cloudProvider)
 	})
 
-	It("SuspendDisabled: should wake only enabled targets and seed skipped executions", func() {
+	It("AwakeDisabled: should wake only enabled targets and seed skipped executions", func() {
 		baseTime := time.Date(2026, 3, 2, 8, 0, 0, 0, time.UTC) // Monday
 		fakeClock.SetTime(baseTime)
 
 		By("Creating HibernatePlan with two noop targets")
-		plan, _ = testutil.NewHibernatePlanBuilder("override-suspend-test", testNamespace).
+		plan, _ = testutil.NewHibernatePlanBuilder("override-awake-test", testNamespace).
 			WithSchedule("20:00", "06:00", "MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN").
 			WithExecutionStrategy(hibernatorv1alpha1.ExecutionStrategy{
 				Type: hibernatorv1alpha1.StrategySequential,
@@ -108,9 +108,9 @@ var _ = Describe("TargetOverride E2E", func() {
 		fakeClock.SetTime(time.Date(2026, 3, 2, 21, 0, 0, 0, time.UTC))
 		testutil.SimulateHibernation(ctx, k8sClient, plan, restoreManager, fakeClock.Now(), "db-0", "db-1")
 
-		By("Creating suspend exception disabling db-1")
-		exception = testutil.NewScheduleExceptionBuilder("override-suspend", testNamespace, plan.Name).
-			WithType(hibernatorv1alpha1.ExceptionSuspend).
+		By("Creating awake exception disabling db-1")
+		exception = testutil.NewScheduleExceptionBuilder("override-awake", testNamespace, plan.Name).
+			WithType(hibernatorv1alpha1.ExceptionAwake).
 			WithValidity(baseTime.Add(-1*time.Hour), baseTime.Add(48*time.Hour)).
 			WithWindows(hibernatorv1alpha1.OffHourWindow{
 				Start:      "00:00",
@@ -126,7 +126,7 @@ var _ = Describe("TargetOverride E2E", func() {
 		Expect(k8sClient.Create(ctx, exception)).To(Succeed())
 		testutil.EventuallyExceptionState(ctx, k8sClient, exception, hibernatorv1alpha1.ExceptionStateActive)
 
-		By("Triggering wakeup while suspend is active")
+		By("Triggering wakeup while awake exception is active")
 		testutil.TriggerReconcile(ctx, k8sClient, plan)
 		testutil.EventuallyPhase(ctx, k8sClient, plan, hibernatorv1alpha1.PhaseWakingUp)
 
@@ -166,7 +166,7 @@ var _ = Describe("TargetOverride E2E", func() {
 		Expect(jl.Items).To(BeEmpty(), "no wakeup Job must be created for disabled target db-1")
 	})
 
-	It("SuspendDisabledOnDAGUpstream: should treat disabled as succeeded and complete", func() {
+	It("AwakeDisabledOnDAGUpstream: should treat disabled as succeeded and complete", func() {
 		baseTime := time.Date(2026, 3, 2, 8, 0, 0, 0, time.UTC) // Monday
 		fakeClock.SetTime(baseTime)
 
@@ -206,9 +206,9 @@ var _ = Describe("TargetOverride E2E", func() {
 		fakeClock.SetTime(time.Date(2026, 3, 2, 21, 0, 0, 0, time.UTC))
 		testutil.SimulateHibernation(ctx, k8sClient, plan, restoreManager, fakeClock.Now(), "a", "b")
 
-		By("Creating suspend exception disabling upstream target a")
+		By("Creating awake exception disabling upstream target a")
 		exception = testutil.NewScheduleExceptionBuilder("override-dag", testNamespace, plan.Name).
-			WithType(hibernatorv1alpha1.ExceptionSuspend).
+			WithType(hibernatorv1alpha1.ExceptionAwake).
 			WithValidity(baseTime.Add(-1*time.Hour), baseTime.Add(48*time.Hour)).
 			WithWindows(hibernatorv1alpha1.OffHourWindow{
 				Start:      "00:00",
@@ -224,7 +224,7 @@ var _ = Describe("TargetOverride E2E", func() {
 		Expect(k8sClient.Create(ctx, exception)).To(Succeed())
 		testutil.EventuallyExceptionState(ctx, k8sClient, exception, hibernatorv1alpha1.ExceptionStateActive)
 
-		By("Triggering wakeup while suspend is active")
+		By("Triggering wakeup while awake exception is active")
 		testutil.TriggerReconcile(ctx, k8sClient, plan)
 		testutil.EventuallyPhase(ctx, k8sClient, plan, hibernatorv1alpha1.PhaseWakingUp)
 
@@ -236,7 +236,7 @@ var _ = Describe("TargetOverride E2E", func() {
 		testutil.EventuallyPhase(ctx, k8sClient, plan, hibernatorv1alpha1.PhaseActive)
 	})
 
-	It("SuspendParamsOnStagedNoDisabled: should override specified params, leave others as-is", func() {
+	It("AwakeParamsOnStagedNoDisabled: should override specified params, leave others as-is", func() {
 		baseTime := time.Date(2026, 3, 2, 8, 0, 0, 0, time.UTC) // Monday
 		fakeClock.SetTime(baseTime)
 
@@ -264,9 +264,9 @@ var _ = Describe("TargetOverride E2E", func() {
 		fakeClock.SetTime(time.Date(2026, 3, 2, 21, 0, 0, 0, time.UTC))
 		testutil.SimulateHibernation(ctx, k8sClient, plan, restoreManager, fakeClock.Now(), "t0", "t1", "t2")
 
-		By("Creating suspend exception overriding params on t2 only")
+		By("Creating awake exception overriding params on t2 only")
 		exception = testutil.NewScheduleExceptionBuilder("override-staged-p", testNamespace, plan.Name).
-			WithType(hibernatorv1alpha1.ExceptionSuspend).
+			WithType(hibernatorv1alpha1.ExceptionAwake).
 			WithValidity(baseTime.Add(-1*time.Hour), baseTime.Add(48*time.Hour)).
 			WithWindows(hibernatorv1alpha1.OffHourWindow{
 				Start:      "00:00",
@@ -282,7 +282,7 @@ var _ = Describe("TargetOverride E2E", func() {
 		Expect(k8sClient.Create(ctx, exception)).To(Succeed())
 		testutil.EventuallyExceptionState(ctx, k8sClient, exception, hibernatorv1alpha1.ExceptionStateActive)
 
-		By("Triggering wakeup while suspend is active (wakeup runs stages reversed: t2 first)")
+		By("Triggering wakeup while awake exception is active (wakeup runs stages reversed: t2 first)")
 		testutil.TriggerReconcile(ctx, k8sClient, plan)
 		testutil.EventuallyPhase(ctx, k8sClient, plan, hibernatorv1alpha1.PhaseWakingUp)
 
@@ -304,7 +304,7 @@ var _ = Describe("TargetOverride E2E", func() {
 		testutil.EventuallyPhase(ctx, k8sClient, plan, hibernatorv1alpha1.PhaseActive)
 	})
 
-	It("SuspendDisabledOnStaged: should skip disabled in stage and keep others as-is", func() {
+	It("AwakeDisabledOnStaged: should skip disabled in stage and keep others as-is", func() {
 		baseTime := time.Date(2026, 3, 2, 8, 0, 0, 0, time.UTC) // Monday
 		fakeClock.SetTime(baseTime)
 
@@ -332,9 +332,9 @@ var _ = Describe("TargetOverride E2E", func() {
 		fakeClock.SetTime(time.Date(2026, 3, 2, 21, 0, 0, 0, time.UTC))
 		testutil.SimulateHibernation(ctx, k8sClient, plan, restoreManager, fakeClock.Now(), "t0", "t1", "t2")
 
-		By("Creating suspend exception disabling t1 and overriding params on t2")
+		By("Creating awake exception disabling t1 and overriding params on t2")
 		exception = testutil.NewScheduleExceptionBuilder("override-staged-d", testNamespace, plan.Name).
-			WithType(hibernatorv1alpha1.ExceptionSuspend).
+			WithType(hibernatorv1alpha1.ExceptionAwake).
 			WithValidity(baseTime.Add(-1*time.Hour), baseTime.Add(48*time.Hour)).
 			WithWindows(hibernatorv1alpha1.OffHourWindow{
 				Start:      "00:00",
@@ -353,7 +353,7 @@ var _ = Describe("TargetOverride E2E", func() {
 		Expect(k8sClient.Create(ctx, exception)).To(Succeed())
 		testutil.EventuallyExceptionState(ctx, k8sClient, exception, hibernatorv1alpha1.ExceptionStateActive)
 
-		By("Triggering wakeup while suspend is active (wakeup runs stages reversed: t2 first)")
+		By("Triggering wakeup while awake exception is active (wakeup runs stages reversed: t2 first)")
 		testutil.TriggerReconcile(ctx, k8sClient, plan)
 		testutil.EventuallyPhase(ctx, k8sClient, plan, hibernatorv1alpha1.PhaseWakingUp)
 
@@ -376,89 +376,6 @@ var _ = Describe("TargetOverride E2E", func() {
 			wellknown.LabelTarget:    "t1",
 		})
 		Expect(jl.Items).To(BeEmpty(), "no wakeup Job must be created for disabled target t1")
-	})
-
-	It("ExtendDisabledAndParams: should skip disabled target and apply params override on extend-triggered hibernate", func() {
-		baseTime := time.Date(2026, 3, 2, 8, 0, 0, 0, time.UTC) // Monday
-		fakeClock.SetTime(baseTime)
-
-		By("Creating HibernatePlan with base params on two targets")
-		plan, _ = testutil.NewHibernatePlanBuilder("override-extend-test", testNamespace).
-			WithSchedule("20:00", "06:00", "MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN").
-			WithExecutionStrategy(hibernatorv1alpha1.ExecutionStrategy{
-				Type: hibernatorv1alpha1.StrategySequential,
-			}).
-			WithTarget(
-				stagedNoopTarget("db-0", `{"env":"base"}`),
-				stagedNoopTarget("db-1", `{"env":"base"}`),
-			).
-			Build()
-
-		Expect(k8sClient.Create(ctx, plan)).To(Succeed())
-		testutil.EventuallyPhase(ctx, k8sClient, plan, hibernatorv1alpha1.PhaseActive)
-
-		By("Creating extend exception with daytime window plus target overrides")
-		exception = testutil.NewScheduleExceptionBuilder("override-extend", testNamespace, plan.Name).
-			WithType(hibernatorv1alpha1.ExceptionExtend).
-			WithValidity(baseTime.Add(-1*time.Hour), baseTime.Add(48*time.Hour)).
-			WithWindows(hibernatorv1alpha1.OffHourWindow{
-				Start:      "09:00",
-				End:        "18:00",
-				DaysOfWeek: []string{"MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"},
-			}).
-			WithTargetOverrides(
-				hibernatorv1alpha1.TargetOverride{TargetName: "db-1", Disabled: true},
-				hibernatorv1alpha1.TargetOverride{
-					TargetName: "db-0",
-					Parameters: &hibernatorv1alpha1.Parameters{Raw: []byte(`{"env":"event"}`)},
-				},
-			).
-			Build()
-
-		Expect(k8sClient.Create(ctx, exception)).To(Succeed())
-		testutil.EventuallyExceptionState(ctx, k8sClient, exception, hibernatorv1alpha1.ExceptionStateActive)
-
-		By("Advancing clock into extend window to trigger hibernation")
-		fakeClock.SetTime(time.Date(2026, 3, 2, 10, 0, 0, 0, time.UTC))
-		testutil.TriggerReconcile(ctx, k8sClient, plan)
-		testutil.TriggerReconcile(ctx, k8sClient, exception)
-		testutil.EventuallyPhase(ctx, k8sClient, plan, hibernatorv1alpha1.PhaseHibernating)
-
-		By("Verifying db-1 is seeded skipped and stays listed")
-		Eventually(func() bool {
-			_ = k8sClient.Get(ctx, client.ObjectKeyFromObject(plan), plan)
-			if len(plan.Status.Executions) != 2 {
-				return false
-			}
-			for _, e := range plan.Status.Executions {
-				if e.Target == "db-1" {
-					return e.State == hibernatorv1alpha1.StateSkipped &&
-						strings.Contains(e.Message, "Skipped: disabled by exception")
-				}
-			}
-			return false
-		}).
-			WithTimeout(testutil.DefaultTimeout).
-			WithPolling(testutil.DefaultInterval).
-			Should(BeTrueBecause("db-1 should be seeded skipped"))
-
-		By("Verifying hibernate Job for db-0 carries overridden params")
-		job := testutil.EventuallyJobCreated(ctx, k8sClient, testNamespace, plan.Name, hibernatorv1alpha1.OperationHibernate, "db-0")
-		Expect(job).NotTo(BeNil())
-		assertJobParams([]*batchv1.Job{job}, "db-0", `{"env":"event"}`)
-
-		By("Completing hibernate and verifying Hibernated")
-		testutil.SimulateJobSuccess(ctx, k8sClient, job, fakeClock.Now())
-		testutil.EventuallyPhase(ctx, k8sClient, plan, hibernatorv1alpha1.PhaseHibernated)
-
-		By("Confirming no hibernate Job was ever created for db-1")
-		var jl batchv1.JobList
-		_ = k8sClient.List(ctx, &jl, client.InNamespace(testNamespace), client.MatchingLabels{
-			wellknown.LabelPlan:      plan.Name,
-			wellknown.LabelOperation: string(hibernatorv1alpha1.OperationHibernate),
-			wellknown.LabelTarget:    "db-1",
-		})
-		Expect(jl.Items).To(BeEmpty(), "no hibernate Job must be created for disabled target db-1")
 	})
 
 	It("ReplaceDisabledAndParams: should skip disabled target and apply params override on replace-triggered hibernate", func() {

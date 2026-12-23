@@ -25,8 +25,8 @@ function NewExceptionContent() {
           <div>
             <h1 className="page-title">Create ScheduleException</h1>
             <p className="page-subtitle">
-              Temporarily suspend, extend, or replace a HibernatePlan schedule without editing the
-              base plan manifest.
+              Temporarily keep awake or replace a HibernatePlan schedule without editing the base
+              plan manifest.
             </p>
           </div>
         </div>

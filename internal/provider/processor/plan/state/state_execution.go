@@ -153,8 +153,8 @@ func (s *state) validateRuntimeOverrides(ctx context.Context, log logr.Logger, e
 	// WakeUp with a started cycle validates the frozen working set (full list,
 	// disabled seeded skipped) — the same targets execute() dispatches.
 	if effective.Status.CurrentOperation == hibernatorv1alpha1.OperationWakeUp && len(effective.Status.Executions) > 0 {
-		if sus := s.findActiveSuspendOverride(); sus != nil {
-			log.V(1).Info("runtime validation of suspend override targets", "exception", sus.Name)
+		if awake := s.findActiveAwakeOverride(); awake != nil {
+			log.V(1).Info("runtime validation of awake override targets", "exception", awake.Name)
 		} else {
 			log.V(1).Info("runtime validation of frozen wakeup targets")
 		}
@@ -175,7 +175,7 @@ func (s *state) validateRuntimeOverrides(ctx context.Context, log logr.Logger, e
 		if exc.Status.State != hibernatorv1alpha1.ExceptionStateActive {
 			continue
 		}
-		if exc.Spec.Type == hibernatorv1alpha1.ExceptionSuspend {
+		if exc.Spec.Type.IsAwake() {
 			continue
 		}
 		if !exc.Spec.ValidFrom.Time.Before(now) || !now.Before(exc.Spec.ValidUntil.Time) {

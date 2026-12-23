@@ -75,7 +75,7 @@ func TestRestartState_FromActive_OperationWakeup_Fresh_Ignored(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "new-exc", Namespace: "default"},
 		Status:     hibernatorv1alpha1.ScheduleExceptionStatus{State: hibernatorv1alpha1.ExceptionStateActive},
 		Spec: hibernatorv1alpha1.ScheduleExceptionSpec{
-			Type:       hibernatorv1alpha1.ExceptionExtend,
+			Type:       hibernatorv1alpha1.ExceptionReplace,
 			ValidFrom:  metav1.Time{Time: time.Now().Add(-24 * time.Hour)},
 			ValidUntil: metav1.Time{Time: time.Now().Add(24 * time.Hour)},
 			Windows:    []hibernatorv1alpha1.OffHourWindow{{Start: "00:00", End: "23:59", DaysOfWeek: []string{"MON"}}},

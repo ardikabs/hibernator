@@ -29,7 +29,7 @@ metadata:
 spec:
   planRef:
     name: suspend-plan
-  type: suspend
+  type: awake
   windows:
     - start: "00:00"
       end: "23:59"
