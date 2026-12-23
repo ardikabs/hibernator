@@ -90,24 +90,19 @@ The chart fails to render if `BFF_SESSION_SECRET` is missing from `ui.extraEnv` 
 
 #### Delegating sign-in to an auth proxy
 
-If a gateway in front of the UI already owns single sign-on (for example oauth2-proxy with Dex), the UI can trust the Dex JWT it forwards instead of running GitHub or GitLab sign-in. The chart has no dedicated values for this; set the `AUTH_PROXY_*` variables through `ui.extraEnv`:
+If a gateway in front of the UI already owns single sign-on (for example oauth2-proxy with Dex), the UI can trust the Dex JWT it forwards instead of running GitHub or GitLab sign-in. Enable `ui.authProxy`:
 
 ```yaml
 ui:
-  extraEnv:
-    - name: AUTH_PROXY_ENABLED
-      value: "true"
-    - name: AUTH_PROXY_JWKS_URL
-      value: https://dex.example.com/keys
-    - name: AUTH_PROXY_JWT_ISSUER
-      value: https://dex.example.com
-    - name: AUTH_PROXY_JWT_AUDIENCE
-      value: hibernator-gateway
-    - name: AUTH_PROXY_LOGOUT_URL
-      value: https://hibernator.example.com/oauth2/sign_out
+  authProxy:
+    enabled: true
+    jwksUrl: https://dex.example.com/keys
+    jwtIssuer: https://dex.example.com
+    jwtAudience: hibernator-gateway
+    logoutUrl: https://hibernator.example.com/oauth2/sign_out
 ```
 
-Without `AUTH_PROXY_ENABLED=true` the other variables are ignored. Leave `ui.oauth.existingSecret` unset. The UI ignores the generated `BFF_SESSION_SECRET` in this mode, so `ui.session` can stay as it is. An invalid configuration stops the UI at startup. See [Delegating sign-in to an auth proxy](https://ardikabs.github.io/hibernator/user-guides/web-ui/#delegating-sign-in-to-an-auth-proxy) in the Web UI guide for the checks, the gateway's part and troubleshooting.
+When `ui.authProxy.enabled` is `true`, the chart sets the `AUTH_PROXY_*` environment variables, skips creating the session Secret (`<ui fullname>-session`), and omits `ui.session` (`BFF_SESSION_*`) and `ui.oauth` environment variables. All four `ui.authProxy.*` fields are required unless supplied through `ui.extraEnv` (the chart fails to render otherwise). See [Delegating sign-in to an auth proxy](https://ardikabs.github.io/hibernator/user-guides/web-ui/#delegating-sign-in-to-an-auth-proxy) in the Web UI guide for the checks, the gateway's part and troubleshooting.
 
 #### Deploying with a path prefix
 

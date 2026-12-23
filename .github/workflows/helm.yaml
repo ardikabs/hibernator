@@ -108,6 +108,21 @@ jobs:
             fi
           done
 
+          # Auth proxy mode emits AUTH_PROXY_* env vars and omits session Secret / BFF_SESSION_* / OAuth env vars.
+          auth_proxy_rendered="$(helm template hibernator charts/hibernator -f charts/hibernator/ci/web-ui-auth-proxy-values.yaml)"
+          for want in 'AUTH_PROXY_ENABLED' 'AUTH_PROXY_JWKS_URL' 'AUTH_PROXY_JWT_ISSUER' 'AUTH_PROXY_JWT_AUDIENCE' 'AUTH_PROXY_LOGOUT_URL' 'BFF_API_TOKEN_FILE'; do
+            if ! grep -qF -- "${want}" <<< "${auth_proxy_rendered}"; then
+              echo "::error::auth proxy Web UI must render ${want}"
+              exit 1
+            fi
+          done
+          for unwanted in 'BFF_SESSION_SECRET' 'BFF_VALKEY_ADDR' 'GITHUB_BASE_URL' 'GITLAB_BASE_URL' 'hibernator-ui-session'; do
+            if grep -qF -- "${unwanted}" <<< "${auth_proxy_rendered}"; then
+              echo "::error::auth proxy Web UI must not render ${unwanted}"
+              exit 1
+            fi
+          done
+
           # Each of these must fail to render.
           expect_failure() {
             description="$1"; shift
@@ -117,10 +132,15 @@ jobs:
             fi
           }
           values=charts/hibernator/ci/web-ui-values.yaml
+          auth_proxy_values=charts/hibernator/ci/web-ui-auth-proxy-values.yaml
           expect_failure "an API server without a trusted UI ServiceAccount" --set apiServer.enabled=true
           expect_failure "a ui.serviceAccount that is not created and has no name" -f "${values}" --set ui.serviceAccount.create=false
           expect_failure "a projected token lifetime below the Kubernetes minimum" -f "${values}" --set ui.apiToken.expirationSeconds=300
           expect_failure "an unknown cost model mount mode" -f "${values}" --set apiServer.costModel.mountMode=bogus
+          expect_failure "auth proxy enabled without jwksUrl" -f "${auth_proxy_values}" --set ui.authProxy.jwksUrl=""
+          expect_failure "auth proxy enabled without jwtIssuer" -f "${auth_proxy_values}" --set ui.authProxy.jwtIssuer=""
+          expect_failure "auth proxy enabled without jwtAudience" -f "${auth_proxy_values}" --set ui.authProxy.jwtAudience=""
+          expect_failure "auth proxy enabled without logoutUrl" -f "${auth_proxy_values}" --set ui.authProxy.logoutUrl=""
 
       - name: Run helm-unittest
         id: helm-unittest

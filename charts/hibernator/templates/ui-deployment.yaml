@@ -66,6 +66,38 @@ spec:
             {{- end }}
             - name: BFF_API_TOKEN_FILE
               value: /var/run/secrets/hibernator/api/token
+            {{- if .Values.ui.authProxy.enabled }}
+            {{- $extraEnvNames := dict }}
+            {{- range .Values.ui.extraEnv }}
+            {{- if .name }}{{- $_ := set $extraEnvNames .name true }}{{- end }}
+            {{- end }}
+            - name: AUTH_PROXY_ENABLED
+              value: "true"
+            {{- if .Values.ui.authProxy.jwksUrl }}
+            - name: AUTH_PROXY_JWKS_URL
+              value: {{ .Values.ui.authProxy.jwksUrl | quote }}
+            {{- else if not (hasKey $extraEnvNames "AUTH_PROXY_JWKS_URL") }}
+            {{- fail "ui.authProxy.jwksUrl is required when ui.authProxy.enabled is true (or provide AUTH_PROXY_JWKS_URL through ui.extraEnv)" }}
+            {{- end }}
+            {{- if .Values.ui.authProxy.jwtIssuer }}
+            - name: AUTH_PROXY_JWT_ISSUER
+              value: {{ .Values.ui.authProxy.jwtIssuer | quote }}
+            {{- else if not (hasKey $extraEnvNames "AUTH_PROXY_JWT_ISSUER") }}
+            {{- fail "ui.authProxy.jwtIssuer is required when ui.authProxy.enabled is true (or provide AUTH_PROXY_JWT_ISSUER through ui.extraEnv)" }}
+            {{- end }}
+            {{- if .Values.ui.authProxy.jwtAudience }}
+            - name: AUTH_PROXY_JWT_AUDIENCE
+              value: {{ .Values.ui.authProxy.jwtAudience | quote }}
+            {{- else if not (hasKey $extraEnvNames "AUTH_PROXY_JWT_AUDIENCE") }}
+            {{- fail "ui.authProxy.jwtAudience is required when ui.authProxy.enabled is true (or provide AUTH_PROXY_JWT_AUDIENCE through ui.extraEnv)" }}
+            {{- end }}
+            {{- if .Values.ui.authProxy.logoutUrl }}
+            - name: AUTH_PROXY_LOGOUT_URL
+              value: {{ .Values.ui.authProxy.logoutUrl | quote }}
+            {{- else if not (hasKey $extraEnvNames "AUTH_PROXY_LOGOUT_URL") }}
+            {{- fail "ui.authProxy.logoutUrl is required when ui.authProxy.enabled is true (or provide AUTH_PROXY_LOGOUT_URL through ui.extraEnv)" }}
+            {{- end }}
+            {{- else }}
             {{- if .Values.ui.session.ttlSeconds }}
             - name: BFF_SESSION_TTL_SECONDS
               value: {{ .Values.ui.session.ttlSeconds | quote }}
@@ -144,6 +176,7 @@ spec:
                   name: {{ .Values.ui.oauth.existingSecret }}
                   key: GITLAB_CLIENT_SECRET
                   optional: true
+            {{- end }}
             {{- end }}
             {{- with .Values.ui.extraEnv }}
             {{- toYaml . | nindent 12 }}

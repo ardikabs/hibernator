@@ -1,0 +1,16 @@
+# Web UI with auth proxy mode enabled: the chart emits AUTH_PROXY_* env vars, creates no
+# session Secret, and omits BFF_SESSION_* and OAuth env vars. Used by `ct lint`.
+valkey:
+  addr: valkey.hibernator-system.svc:6379
+
+apiServer:
+  enabled: true
+
+ui:
+  enabled: true
+  authProxy:
+    enabled: true
+    jwksUrl: https://dex.example.com/keys
+    jwtIssuer: https://dex.example.com
+    jwtAudience: hibernator-gateway
+    logoutUrl: https://hibernator.example.com/oauth2/sign_out
