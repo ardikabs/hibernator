@@ -19,7 +19,8 @@ export function FilterBar({
   hasActiveFilters = false,
   onReset,
 }: FilterBarProps) {
-  const showCount = typeof resultCount === "number" && typeof totalCount === "number";
+  const showCount = typeof resultCount === "number";
+  const hasTotal = typeof totalCount === "number";
 
   return (
     <section className="filter-bar" role="search" aria-label={label}>
@@ -29,7 +30,7 @@ export function FilterBar({
         <div className="row" style={{ marginLeft: "auto" }}>
           {showCount ? (
             <span className="muted tabular-nums" style={{ fontSize: "0.82rem" }}>
-              Showing {resultCount} of {totalCount}
+              {hasTotal ? `Showing ${resultCount} of ${totalCount}` : `Showing ${resultCount}`}
             </span>
           ) : null}
           {hasActiveFilters && onReset ? (

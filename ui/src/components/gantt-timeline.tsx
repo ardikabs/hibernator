@@ -118,7 +118,7 @@ export function GanttTimeline({
               <span className="gantt__legend-item">
                 <span
                   className="gantt__swatch"
-                  style={{ width: "3px", background: "var(--lantern)" }}
+                  style={{ width: "3px", background: "var(--now-marker)" }}
                   aria-hidden="true"
                 />
                 <span>Now</span>

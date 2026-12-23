@@ -839,6 +839,7 @@ export interface components {
             /** @description Optional GitOps-ready YAML export representation of the HibernatePlan manifest. */
             yaml?: string;
             controls?: components["schemas"]["PlanControls"];
+            nextEvent?: components["schemas"]["NextScheduleEvent"];
         };
         PlanListResponse: {
             items: components["schemas"]["HibernatePlan"][];
@@ -1730,6 +1731,8 @@ export interface operations {
             query?: {
                 /** @description Filter upcoming events by plan namespace. */
                 namespace?: string;
+                /** @description Filter upcoming events to a specific plan name. */
+                plan?: string;
                 /** @description Maximum number of upcoming events to return. */
                 limit?: number;
             };

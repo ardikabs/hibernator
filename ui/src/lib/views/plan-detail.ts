@@ -5,6 +5,24 @@ export interface PlanIdentity {
   name: string;
 }
 
+/** Builds a Timeline URL pre-filtered to a single HibernatePlan. */
+export function planTimelineHref(plan: PlanIdentity): string {
+  const params = new URLSearchParams({
+    namespace: plan.namespace,
+    plan: plan.name,
+  });
+  return `/timeline?${params.toString()}`;
+}
+
+/** Builds an Upcoming Events URL pre-filtered to a single HibernatePlan. */
+export function planUpcomingHref(plan: PlanIdentity): string {
+  const params = new URLSearchParams({
+    namespace: plan.namespace,
+    plan: plan.name,
+  });
+  return `/upcoming?${params.toString()}`;
+}
+
 /**
  * Decides whether a fleet SSE event can change what the plan detail page shows.
  * An event without the identity fields needed to rule it out counts as relevant,

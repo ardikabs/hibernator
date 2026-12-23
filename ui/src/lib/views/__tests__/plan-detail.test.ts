@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { FleetStreamEvent, Target } from "@/lib/api/types";
-import { isFleetEventRelevantToPlan } from "@/lib/views/plan-detail";
+import {
+  isFleetEventRelevantToPlan,
+  planTimelineHref,
+  planUpcomingHref,
+} from "@/lib/views/plan-detail";
 
 const plan = { namespace: "staging", name: "staging-app" };
 const targets: Target[] = [
@@ -129,5 +133,22 @@ describe("isFleetEventRelevantToPlan", () => {
         targets,
       ),
     ).toBe(false);
+  });
+});
+
+describe("plan schedule shortcut URLs", () => {
+  it("builds pre-filtered timeline and upcoming hrefs with encoded query parameters", () => {
+    expect(planTimelineHref({ namespace: "team-a", name: "nightly" })).toBe(
+      "/timeline?namespace=team-a&plan=nightly",
+    );
+    expect(planUpcomingHref({ namespace: "team-a", name: "nightly" })).toBe(
+      "/upcoming?namespace=team-a&plan=nightly",
+    );
+    expect(planTimelineHref({ namespace: "ns/one", name: "plan+1" })).toBe(
+      "/timeline?namespace=ns%2Fone&plan=plan%2B1",
+    );
+    expect(planUpcomingHref({ namespace: "ns/one", name: "plan+1" })).toBe(
+      "/upcoming?namespace=ns%2Fone&plan=plan%2B1",
+    );
   });
 });

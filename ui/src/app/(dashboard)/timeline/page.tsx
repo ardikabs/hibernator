@@ -1,7 +1,8 @@
 "use client";
 
 import { AppLink } from "@/components/app-link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { FilterBar, FilterField } from "@/components/filter-bar";
 import { useFleetEvents } from "@/components/fleet-events-context";
 import { GanttTimeline } from "@/components/gantt-timeline";
@@ -10,11 +11,15 @@ import { parseApiError, type ParsedApiError, type TimelineResponse } from "@/lib
 import { useDebouncedValue, useLatestRequest } from "@/lib/hooks/latest-request";
 import { computeTimelineBounds, type TimelineRangeKey } from "@/lib/views/timeline";
 
-export default function TimelinePage() {
+function TimelineContent() {
+  const searchParams = useSearchParams();
+  const urlNamespace = searchParams.get("namespace") ?? "";
+  const urlPlan = searchParams.get("plan") ?? "";
+
   const { revision } = useFleetEvents();
   const [range, setRange] = useState<TimelineRangeKey>("7d");
-  const [namespaceFilter, setNamespaceFilter] = useState("");
-  const [planFilter, setPlanFilter] = useState("");
+  const [namespaceFilter, setNamespaceFilter] = useState(urlNamespace);
+  const [planFilter, setPlanFilter] = useState(urlPlan);
   const [data, setData] = useState<TimelineResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -22,6 +27,11 @@ export default function TimelinePage() {
   const debouncedNamespace = useDebouncedValue(namespaceFilter.trim());
   const debouncedPlan = useDebouncedValue(planFilter.trim());
   const beginRequest = useLatestRequest();
+
+  useEffect(() => {
+    setNamespaceFilter(urlNamespace);
+    setPlanFilter(urlPlan);
+  }, [urlNamespace, urlPlan]);
 
   const loadTimeline = useCallback(
     async (isBackground = false) => {
@@ -95,6 +105,17 @@ export default function TimelinePage() {
   // state describes.
   const hasFilters = Boolean(namespaceFilter.trim() || planFilter.trim());
   const filtersApplied = Boolean(debouncedNamespace || debouncedPlan);
+  const upcomingHref = useMemo(() => {
+    const params = new URLSearchParams();
+    if (namespaceFilter.trim()) {
+      params.set("namespace", namespaceFilter.trim());
+    }
+    if (planFilter.trim()) {
+      params.set("plan", planFilter.trim());
+    }
+    const qs = params.toString();
+    return qs ? `/upcoming?${qs}` : "/upcoming";
+  }, [namespaceFilter, planFilter]);
 
   return (
     <div className="stack">
@@ -115,6 +136,9 @@ export default function TimelinePage() {
           >
             {refreshing ? "Refreshing..." : "Refresh"}
           </button>
+          <AppLink href={upcomingHref} className="btn">
+            Upcoming Events
+          </AppLink>
           <AppLink href="/exceptions/new" className="btn">
             New Exception
           </AppLink>
@@ -123,8 +147,7 @@ export default function TimelinePage() {
 
       <FilterBar
         label="Filter timeline"
-        resultCount={plans.length}
-        totalCount={plans.length}
+        resultCount={data ? plans.length : undefined}
         hasActiveFilters={hasFilters}
         onReset={() => {
           setNamespaceFilter("");
@@ -161,7 +184,10 @@ export default function TimelinePage() {
               <strong>
                 {error.status === 403 ? "Access denied" : "Failed to load timeline"}
               </strong>
-              <p style={{ margin: "0.25rem 0 0" }}>{error.message}</p>
+              <p style={{ margin: "0.25rem 0 0" }}>
+                {error.message}
+                {data ? " Showing the last loaded timeline." : null}
+              </p>
             </div>
             <button type="button" className="btn btn--sm" onClick={() => void loadTimeline(false)}>
               Retry
@@ -220,5 +246,23 @@ export default function TimelinePage() {
         />
       ) : null}
     </div>
+  );
+}
+
+export default function TimelinePage() {
+  // useSearchParams needs a Suspense boundary for static rendering.
+  return (
+    <Suspense
+      fallback={
+        <div className="state-box" role="status" aria-live="polite">
+          <p className="state-box__title">Loading schedule timeline</p>
+          <p className="state-box__message">
+            Preparing projected fleet schedule windows.
+          </p>
+        </div>
+      }
+    >
+      <TimelineContent />
+    </Suspense>
   );
 }
