@@ -1,6 +1,6 @@
 import { PRODUCT_NAME } from "@/lib/brand";
 
-// The moon-and-star mark from src/app/icon.svg, drawn inline so it sits on the night band
+// The moon-and-star mark from public/icon.svg, drawn inline so it sits on the night band
 // without an extra request. Keep the two in step.
 export function BrandGlyph() {
   return (

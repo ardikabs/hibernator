@@ -21,7 +21,7 @@ For operating the UI (installation, sign-in, access control), see the [Web UI gu
 | `src/lib/executors/`, `src/lib/params/`, `src/components/params-editor.tsx` | The executor catalog, parameter validation, and the parameters form built from each executor's schema |
 | `src/components/combobox.tsx` | The combobox used for executor types, time zones and connector names |
 | `src/lib/theme.ts`, `src/components/theme-*.tsx`, `app-footer.tsx` | Light, dark and system appearance: the saved choice, the pre-paint script and the Appearance switch in the footer |
-| `src/app/icon.svg` | Source of the browser icon. After editing it, run `node scripts/generate-icons.mjs` to rebuild `favicon.ico` and `apple-icon.png` |
+| `public/icon.svg` | Source of the browser icon. After editing it, run `node scripts/generate-icons.mjs` to rebuild `favicon.ico` and `apple-icon.png` |
 | `src/lib/brand.ts` | The product name shown in the tab title, top bar and sign-in card (Hibernator Console) |
 
 ## Try It: One-Command Demo
@@ -151,13 +151,13 @@ The image is built once and works under any prefix. The console itself is routed
 
 Details:
 
-- **Why a fixed namespace:** Next.js bakes asset URLs into the HTML at build time, and a prefix chosen at deploy time cannot be baked into a prebuilt image. The HTML therefore always references `/_hibernator/_next/static/...`, whatever the console prefix, and one image serves every prefix. Next `basePath` is deliberately not used; the UI prefixes its own links, router navigation, API calls, event streams, cookies and icon URLs from `X-Forwarded-Prefix`, read per request.
-- **Both stripped and unstripped asset routes work.** The pod rewrites `/_hibernator/_next/*` to `/_next/*`, so a gateway may forward the path as is, or strip `/_hibernator` (then the pod sees `/_next/*`).
+- **Why a fixed namespace:** Next.js bakes asset URLs into the HTML at build time, and a prefix chosen at deploy time cannot be baked into a prebuilt image. The HTML therefore always references `/_hibernator/_next/static/...`, whatever the console prefix, and one image serves every prefix. Next `basePath` is deliberately not used; the UI prefixes its own links, router navigation, API calls, event streams and cookies from `X-Forwarded-Prefix`, read per request.
+- **Both stripped and unstripped asset routes work.** The pod rewrites `/_hibernator/_next/*` to `/_next/*` (and `/_hibernator/{icon.svg,favicon.ico,apple-icon.png}` to the root icon files), so a gateway may forward the path as is, or strip `/_hibernator` (then the pod sees `/_next/*` and `/icon.svg` directly).
 - **Caching:** assets under `/_next/static/` have content-hashed names and are served `Cache-Control: public, max-age=31536000, immutable`. A gateway or CDN may cache them freely.
 - **Auth:** the asset route can bypass `ext_authz`, oauth2-proxy or any other auth filter. The bundles hold no secrets (they are the same for every user), and the HTML that references them is still behind your auth. Whether to leave the route unauthenticated is your policy choice; if you do protect it, make sure the check can pass for a browser fetching a script tag (no interactive sign-in redirect).
 - **No gateway** (port-forward, local `docker run`): nothing to configure; `/` and `/_hibernator/_next/*` both work.
 - **Build argument `BFF_ASSET_PREFIX`** (default `/_hibernator`): `docker build --build-arg BFF_ASSET_PREFIX=/assets/hibernator ui/` changes the namespace (same path rules as `BFF_BASE_PATH`; an invalid value fails the build). `--build-arg BFF_ASSET_PREFIX=none` (or empty) disables it, so the HTML references `/_next/*` from the root; use that for plain standalone use at the root of a host, where no second route is wanted. `BFF_ASSET_PREFIX` is read at build time only; setting it on a running container does nothing.
-- **Icons:** the favicon and touch icons are served from `/icon.svg`, `/favicon.ico` and `/apple-icon.png` of the console route, so they follow the console prefix automatically.
+- **Icons:** the favicon and touch icons are served from the fixed asset namespace (`/_hibernator/icon.svg`, `/_hibernator/favicon.ico` and `/_hibernator/apple-icon.png`) alongside `/_hibernator/_next/*`, so they bypass console auth/prefix rewrites and work behind any sub-path prefix. Direct root requests (`/icon.svg`, `/favicon.ico`, `/apple-icon.png`) are also served, and builds with `BFF_ASSET_PREFIX=none` fall back to the console base path.
 
 Illustrative routes (adapt names, namespaces and filters to your gateway):
 

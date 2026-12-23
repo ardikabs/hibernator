@@ -1,18 +1,18 @@
-// Renders the favicon files in src/app from src/app/icon.svg, the source of truth.
+// Renders the favicon files in public/ from public/icon.svg, the source of truth.
 //
 //   node scripts/generate-icons.mjs
 //
 // It uses sharp, which Next.js installs on supported platforms, so there is no extra
 // dependency. Run it after changing icon.svg and commit the generated files:
-//   src/app/favicon.ico   16, 32 and 48 px, for browsers that ignore SVG icons
-//   src/app/apple-icon.png 180 px, full-bleed because iOS rounds the corners itself
+//   public/favicon.ico   16, 32 and 48 px, for browsers that ignore SVG icons
+//   public/apple-icon.png 180 px, full-bleed because iOS rounds the corners itself
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import sharp from "sharp";
 
-const appDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "src", "app");
-const svg = await readFile(path.join(appDir, "icon.svg"));
+const publicDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "public");
+const svg = await readFile(path.join(publicDir, "icon.svg"));
 
 // An ICO file is a small directory in front of PNG images, which every current browser reads.
 function packIco(images) {
@@ -41,7 +41,7 @@ for (const size of sizes) {
   const data = await sharp(svg, { density: 384 }).resize(size, size).png({ compressionLevel: 9 }).toBuffer();
   images.push({ size, data });
 }
-await writeFile(path.join(appDir, "favicon.ico"), packIco(images));
+await writeFile(path.join(publicDir, "favicon.ico"), packIco(images));
 
 // The disc has transparent corners. iOS fills them black, so draw the mark on the navy
 // background instead and let the system apply its own rounding.
@@ -51,6 +51,6 @@ const mark = await sharp(svg, { density: 576 }).resize(inner, inner).png().toBuf
 await sharp({ create: { width: 180, height: 180, channels: 4, background: "#14304f" } })
   .composite([{ input: mark, left: padding, top: padding }])
   .png({ compressionLevel: 9 })
-  .toFile(path.join(appDir, "apple-icon.png"));
+  .toFile(path.join(publicDir, "apple-icon.png"));
 
 console.log("wrote favicon.ico and apple-icon.png");

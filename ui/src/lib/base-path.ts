@@ -61,6 +61,11 @@ export function resolveBasePath(headers: Headers, env: NodeJS.ProcessEnv = proce
 
 export const DEFAULT_ASSET_PREFIX = "/_hibernator";
 
+// Static icons in ui/public/. Served under the fixed asset prefix (via beforeFiles rewrites in
+// next.config.ts) so they ride the unauthenticated /_hibernator/* route alongside /_next/*, while
+// remaining directly reachable at the root for standalone / port-forward access.
+export const PUBLIC_ICON_PATHS = ["/icon.svg", "/favicon.ico", "/apple-icon.png"] as const;
+
 // Build-time only (next.config.ts). Next assets are served from a fixed namespace so one image works
 // behind a gateway under any user prefix. Unset => DEFAULT_ASSET_PREFIX; "" or "none" => no prefix.
 export function resolveAssetPrefix(env: Record<string, string | undefined> = process.env): string {
