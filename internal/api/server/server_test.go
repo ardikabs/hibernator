@@ -687,6 +687,68 @@ func TestTimelineAndUpcomingEvents(t *testing.T) {
 	assert.Equal(t, "late-release", ptr.Deref(upcoming.Events[1].ExceptionName, ""))
 }
 
+func TestGetPlanNextEventAndUpcomingPlanFilter(t *testing.T) {
+	now := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC) // Monday
+	nightly := baseTestPlan("team-a", "nightly", hibernatorv1alpha1.PhaseActive, nil)
+	weekend := baseTestPlan("team-a", "weekend", hibernatorv1alpha1.PhaseActive, nil)
+	weekend.Spec.Schedule.OffHours = []hibernatorv1alpha1.OffHourWindow{
+		{Start: "00:00", End: "23:59", DaysOfWeek: []string{"SAT", "SUN"}},
+	}
+	suspended := baseTestPlan("team-a", "paused", hibernatorv1alpha1.PhaseSuspended, nil)
+	suspended.Spec.Suspend = true
+
+	exc := &hibernatorv1alpha1.ScheduleException{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "early-off"},
+		Spec: hibernatorv1alpha1.ScheduleExceptionSpec{
+			PlanRef:    hibernatorv1alpha1.PlanReference{Name: "nightly"},
+			Type:       hibernatorv1alpha1.ExceptionExtend,
+			ValidFrom:  metav1.NewTime(now),
+			ValidUntil: metav1.NewTime(now.Add(24 * time.Hour)),
+			Windows:    []hibernatorv1alpha1.OffHourWindow{{Start: "18:00", End: "20:00", DaysOfWeek: []string{"MON"}}},
+		},
+		Status: hibernatorv1alpha1.ScheduleExceptionStatus{State: hibernatorv1alpha1.ExceptionStateActive},
+	}
+
+	env := newTestEnv(t, nightly, weekend, suspended, exc)
+	token := mintToken("github:bob", "group:team-a")
+
+	// GetPlan returns nextEvent honouring active exceptions.
+	rec := doReq(t, env.handler, http.MethodGet, "/api/v1/plans/team-a/nightly", token, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var gotNightly v1.HibernatePlan
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &gotNightly))
+	require.NotNil(t, gotNightly.NextEvent)
+	assert.Equal(t, v1.ScheduleEventOperationHibernate, gotNightly.NextEvent.Operation)
+	assert.True(t, gotNightly.NextEvent.Time.Equal(time.Date(2026, 11, 30, 18, 0, 0, 0, time.UTC)))
+	assert.Equal(t, "extend exception early-off", ptr.Deref(gotNightly.NextEvent.Cause, ""))
+	assert.Equal(t, "early-off", ptr.Deref(gotNightly.NextEvent.ExceptionName, ""))
+
+	// Suspended plans omit nextEvent.
+	rec = doReq(t, env.handler, http.MethodGet, "/api/v1/plans/team-a/paused", token, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var gotPaused v1.HibernatePlan
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &gotPaused))
+	assert.Nil(t, gotPaused.NextEvent)
+
+	// /api/v1/events/upcoming?plan=... returns only events for the matching plan and respects limit > 10.
+	rec = doReq(t, env.handler, http.MethodGet, "/api/v1/events/upcoming?namespace=team-a&plan=nightly&limit=12", token, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var upcoming v1.UpcomingEventsResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &upcoming))
+	require.Len(t, upcoming.Events, 12)
+	for _, ev := range upcoming.Events {
+		assert.Equal(t, "team-a", ev.PlanNamespace)
+		assert.Equal(t, "nightly", ev.PlanName)
+	}
+
+	// Non-matching plan returns an empty list.
+	rec = doReq(t, env.handler, http.MethodGet, "/api/v1/events/upcoming?namespace=team-a&plan=missing", token, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var empty v1.UpcomingEventsResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &empty))
+	assert.Empty(t, empty.Events)
+}
+
 func TestListExceptionsStateFilterTreatsEmptyStateAsPending(t *testing.T) {
 	now := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
 	newExc := func(name string, state hibernatorv1alpha1.ExceptionState) *hibernatorv1alpha1.ScheduleException {

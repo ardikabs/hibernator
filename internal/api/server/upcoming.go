@@ -67,14 +67,22 @@ func (s *Server) GetUpcomingEvents(w http.ResponseWriter, r *http.Request, param
 		return p.Namespace + "/" + p.Name
 	})
 
+	planFilter := ""
+	if params.Plan != nil {
+		planFilter = strings.TrimSpace(*params.Plan)
+	}
+
 	perPlanCount := limit
-	if perPlanCount > 10 {
+	if planFilter == "" && perPlanCount > 10 {
 		perPlanCount = 10
 	}
 
 	var allEvents []v1.UpcomingEvent
 	for i := range authorized {
 		p := &authorized[i]
+		if planFilter != "" && p.Name != planFilter {
+			continue
+		}
 		if p.Spec.Suspend || len(p.Spec.Schedule.OffHours) == 0 {
 			continue
 		}

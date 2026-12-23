@@ -389,19 +389,7 @@ func (s *Server) buildStatusBoardItem(
 	controls.NextWakeUp = nextScheduledWakeUp(s.clock, plan, schedExcs)
 	cause, reason := derivePlanCauseAndReason(plan, controls.Suspended, activeExcSummaries)
 
-	var nextEvent *v1.NextScheduleEvent
-	if !controls.Suspended && len(plan.Spec.Schedule.OffHours) > 0 {
-		if ev, err := scheduler.ComputeNextEvent(s.clock, plan.Spec.Schedule, schedExcs); err == nil && ev != nil {
-			evCause, evExcName := s.deriveEventCause(plan, ev.Time, schedExcs)
-			nextEvent = &v1.NextScheduleEvent{
-				Time:          ev.Time,
-				Operation:     v1.ScheduleEventOperation(ev.Operation),
-				InSeconds:     int64(ev.In.Seconds()),
-				Cause:         optString(evCause),
-				ExceptionName: optString(evExcName),
-			}
-		}
-	}
+	nextEvent := s.computePlanNextEvent(plan, controls.Suspended, schedExcs)
 
 	var currentOp *v1.PlanOperation
 	if plan.Status.CurrentOperation != "" {
@@ -647,6 +635,31 @@ func summarizeActivePlanExceptions(
 	}
 
 	return summaries, schedExcs
+}
+
+// computePlanNextEvent calculates the next scheduled hibernate/wakeup transition
+// for an unsuspended plan, honouring its exceptions. Returns nil when the plan is
+// suspended or has no off-hours windows.
+func (s *Server) computePlanNextEvent(
+	plan *hibernatorv1alpha1.HibernatePlan,
+	suspended bool,
+	schedExcs []*scheduler.Exception,
+) *v1.NextScheduleEvent {
+	if suspended || len(plan.Spec.Schedule.OffHours) == 0 {
+		return nil
+	}
+	ev, err := scheduler.ComputeNextEvent(s.clock, plan.Spec.Schedule, schedExcs)
+	if err != nil || ev == nil {
+		return nil
+	}
+	evCause, evExcName := s.deriveEventCause(plan, ev.Time, schedExcs)
+	return &v1.NextScheduleEvent{
+		Time:          ev.Time,
+		Operation:     v1.ScheduleEventOperation(ev.Operation),
+		InSeconds:     int64(ev.In.Seconds()),
+		Cause:         optString(evCause),
+		ExceptionName: optString(evExcName),
+	}
 }
 
 // defaultExceptionState reports an exception the controller has not reconciled

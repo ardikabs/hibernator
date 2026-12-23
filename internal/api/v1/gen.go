@@ -1352,8 +1352,9 @@ type HealthStatus string
 type HibernatePlan struct {
 	// Controls The plan's manual-control state, read from its control annotations and
 	// `spec.suspend`, so a client can tell which actions apply.
-	Controls *PlanControls  `json:"controls,omitempty"`
-	Metadata ObjectMetadata `json:"metadata"`
+	Controls  *PlanControls      `json:"controls,omitempty"`
+	Metadata  ObjectMetadata     `json:"metadata"`
+	NextEvent *NextScheduleEvent `json:"nextEvent,omitempty"`
 
 	// Ownership Matches `internal/api/ownership.Info` for D10 GitOps editability classification.
 	Ownership OwnershipInfo `json:"ownership"`
@@ -2147,6 +2148,9 @@ type GetUpcomingEventsParams struct {
 	// Namespace Filter upcoming events by plan namespace.
 	Namespace *string `form:"namespace,omitempty" json:"namespace,omitempty"`
 
+	// Plan Filter upcoming events to a specific plan name.
+	Plan *string `form:"plan,omitempty" json:"plan,omitempty"`
+
 	// Limit Maximum number of upcoming events to return.
 	Limit *int32 `form:"limit,omitempty" json:"limit,omitempty"`
 }
@@ -2645,6 +2649,19 @@ func (siw *ServerInterfaceWrapper) GetUpcomingEvents(w http.ResponseWriter, r *h
 			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "namespace"})
 		} else {
 			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "namespace", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "plan" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "plan", r.URL.Query(), &params.Plan, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "plan"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "plan", Err: err})
 		}
 		return
 	}

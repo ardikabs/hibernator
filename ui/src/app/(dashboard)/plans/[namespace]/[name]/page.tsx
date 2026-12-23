@@ -16,6 +16,7 @@ import { useFleetEvents } from "@/components/fleet-events-context";
 import { LiveLogViewer } from "@/components/live-log-viewer";
 import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog";
 import { PlanActionsMenu } from "@/components/plan-actions-menu";
+import { PlanNextSchedule } from "@/components/plan-next-schedule";
 import { formatGitOpsTool, OwnershipBadge } from "@/components/ownership-badge";
 import {
   canLiveTailExecution,
@@ -497,6 +498,8 @@ export default function PlanDetailPage() {
             {plan.controls?.suspended ?? plan.spec.suspend ? <span className="tag tag--warn">Suspended</span> : null}
           </div>
         </div>
+
+        <PlanNextSchedule plan={plan} />
 
         <div className="schedule-columns">
           <div>

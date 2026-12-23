@@ -128,7 +128,7 @@ func (s *Server) RunPlanAction(w http.ResponseWriter, r *http.Request, namespace
 	_ = s.cache.BumpEpoch(r.Context())
 	cm := s.loadRestoreConfigMap(r.Context(), plan.Namespace, plan.Name)
 	out := toV1Plan(&plan, readiness.Summarize(&plan, cm))
-	out.Controls = ptr.To(toV1PlanControls(&plan, now))
+	s.populatePlanSchedule(r.Context(), &plan, &out)
 	writeJSON(w, http.StatusOK, v1.PlanActionResponse{Action: action, Message: message, Plan: out})
 }
 

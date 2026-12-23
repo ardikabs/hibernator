@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"sort"
 	"strings"
-	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -85,27 +84,27 @@ func (s *Server) GetPlan(w http.ResponseWriter, r *http.Request, namespace strin
 	cm := s.loadRestoreConfigMap(r.Context(), plan.Namespace, plan.Name)
 	rd := readiness.Summarize(&plan, cm)
 	out := toV1Plan(&plan, rd)
-	controls := toV1PlanControls(&plan, s.clock.Now())
-	controls.NextWakeUp = s.planNextWakeUp(r.Context(), &plan)
-	out.Controls = &controls
+	s.populatePlanSchedule(r.Context(), &plan, &out)
 	writeJSON(w, http.StatusOK, out)
 }
 
-// planNextWakeUp is the plan's next scheduled wakeup, honouring its exceptions. It is a
-// convenience for clients, so a failure to list exceptions leaves it out rather than
-// failing the read.
-func (s *Server) planNextWakeUp(ctx context.Context, plan *hibernatorv1alpha1.HibernatePlan) *time.Time {
-	if len(plan.Spec.Schedule.OffHours) == 0 {
-		return nil
-	}
-	var excList hibernatorv1alpha1.ScheduleExceptionList
-	if err := s.client.List(ctx, &excList, client.InNamespace(plan.Namespace)); err != nil {
-		s.log.Error(err, "list exceptions for next wakeup", "namespace", plan.Namespace, "name", plan.Name)
-		return nil
-	}
+// populatePlanSchedule fills out.Controls (including nextWakeUp) and out.NextEvent
+// from a single namespace exception lookup. Listing exceptions is best-effort so a
+// failure leaves the projections omitted rather than failing the plan read.
+func (s *Server) populatePlanSchedule(ctx context.Context, plan *hibernatorv1alpha1.HibernatePlan, out *v1.HibernatePlan) {
 	now := s.clock.Now()
-	_, schedExcs := summarizeActivePlanExceptions(plan, indexExceptionsByPlan(excList.Items)[plan.Namespace+"/"+plan.Name], now)
-	return nextScheduledWakeUp(s.clock, plan, schedExcs)
+	controls := toV1PlanControls(plan, now)
+	if len(plan.Spec.Schedule.OffHours) > 0 {
+		var excList hibernatorv1alpha1.ScheduleExceptionList
+		if err := s.client.List(ctx, &excList, client.InNamespace(plan.Namespace)); err != nil {
+			s.log.Error(err, "list exceptions for plan schedule projection", "namespace", plan.Namespace, "name", plan.Name)
+		} else {
+			_, schedExcs := summarizeActivePlanExceptions(plan, indexExceptionsByPlan(excList.Items)[plan.Namespace+"/"+plan.Name], now)
+			controls.NextWakeUp = nextScheduledWakeUp(s.clock, plan, schedExcs)
+			out.NextEvent = s.computePlanNextEvent(plan, controls.Suspended, schedExcs)
+		}
+	}
+	out.Controls = &controls
 }
 
 // CreatePlan creates a HibernatePlan stamped with managed-by=hibernator and part-of=hibernator (D11).

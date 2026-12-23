@@ -218,6 +218,12 @@ paths:
           description: Filter upcoming events by plan namespace.
           schema:
             type: string
+        - name: plan
+          in: query
+          required: false
+          description: Filter upcoming events to a specific plan name.
+          schema:
+            type: string
         - name: limit
           in: query
           required: false
@@ -2103,6 +2109,8 @@ components:
           description: Optional GitOps-ready YAML export representation of the HibernatePlan manifest.
         controls:
           $ref: "#/components/schemas/PlanControls"
+        nextEvent:
+          $ref: "#/components/schemas/NextScheduleEvent"
 
     PlanListResponse:
       type: object

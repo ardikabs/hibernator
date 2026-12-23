@@ -1,7 +1,8 @@
 "use client";
 
 import { AppLink } from "@/components/app-link";
-import { useCallback, useEffect, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { FilterBar, FilterField } from "@/components/filter-bar";
 import { useFleetEvents } from "@/components/fleet-events-context";
 import { TimezoneTimestamp, formatRelativeCountdown } from "@/components/timezone-timestamp";
@@ -28,16 +29,27 @@ function OperationBadge({ operation }: { operation: ScheduleEventOperation }) {
   );
 }
 
-export default function UpcomingEventsPage() {
+function UpcomingEventsContent() {
+  const searchParams = useSearchParams();
+  const urlNamespace = searchParams.get("namespace") ?? "";
+  const urlPlan = searchParams.get("plan") ?? "";
+
   const { revision } = useFleetEvents();
-  const [namespaceFilter, setNamespaceFilter] = useState("");
+  const [namespaceFilter, setNamespaceFilter] = useState(urlNamespace);
+  const [planFilter, setPlanFilter] = useState(urlPlan);
   const [limit, setLimit] = useState<number>(25);
   const [data, setData] = useState<UpcomingEventsResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<ParsedApiError | null>(null);
   const debouncedNamespace = useDebouncedValue(namespaceFilter.trim());
+  const debouncedPlan = useDebouncedValue(planFilter.trim());
   const beginRequest = useLatestRequest();
+
+  useEffect(() => {
+    setNamespaceFilter(urlNamespace);
+    setPlanFilter(urlPlan);
+  }, [urlNamespace, urlPlan]);
 
   const loadUpcoming = useCallback(
     async (isBackground = false) => {
@@ -48,9 +60,12 @@ export default function UpcomingEventsPage() {
         setLoading(true);
       }
 
-      const query: { namespace?: string; limit?: number } = { limit };
+      const query: { namespace?: string; plan?: string; limit?: number } = { limit };
       if (debouncedNamespace) {
         query.namespace = debouncedNamespace;
+      }
+      if (debouncedPlan) {
+        query.plan = debouncedPlan;
       }
 
       try {
@@ -85,7 +100,7 @@ export default function UpcomingEventsPage() {
         }
       }
     },
-    [debouncedNamespace, limit, beginRequest],
+    [debouncedNamespace, debouncedPlan, limit, beginRequest],
   );
 
   useEffect(() => {
@@ -94,7 +109,19 @@ export default function UpcomingEventsPage() {
   }, [revision, loadUpcoming]);
 
   const events = data?.events ?? [];
-  const hasFilters = Boolean(namespaceFilter.trim() || limit !== 25);
+  const hasFilters = Boolean(namespaceFilter.trim() || planFilter.trim() || limit !== 25);
+  const filtersApplied = Boolean(debouncedNamespace || debouncedPlan);
+  const timelineHref = useMemo(() => {
+    const params = new URLSearchParams();
+    if (namespaceFilter.trim()) {
+      params.set("namespace", namespaceFilter.trim());
+    }
+    if (planFilter.trim()) {
+      params.set("plan", planFilter.trim());
+    }
+    const qs = params.toString();
+    return qs ? `/timeline?${qs}` : "/timeline";
+  }, [namespaceFilter, planFilter]);
 
   return (
     <div className="stack">
@@ -115,7 +142,7 @@ export default function UpcomingEventsPage() {
           >
             {refreshing ? "Refreshing..." : "Refresh"}
           </button>
-          <AppLink href="/timeline" className="btn">
+          <AppLink href={timelineHref} className="btn">
             Open Timeline
           </AppLink>
         </div>
@@ -123,11 +150,11 @@ export default function UpcomingEventsPage() {
 
       <FilterBar
         label="Filter upcoming events"
-        resultCount={events.length}
-        totalCount={events.length}
+        resultCount={data ? events.length : undefined}
         hasActiveFilters={hasFilters}
         onReset={() => {
           setNamespaceFilter("");
+          setPlanFilter("");
           setLimit(25);
         }}
       >
@@ -139,6 +166,17 @@ export default function UpcomingEventsPage() {
             placeholder="All namespaces"
             value={namespaceFilter}
             onChange={(event) => setNamespaceFilter(event.target.value)}
+          />
+        </FilterField>
+
+        <FilterField id="up-plan" label="Plan name">
+          <input
+            id="up-plan"
+            type="text"
+            className="input"
+            placeholder="All plans"
+            value={planFilter}
+            onChange={(event) => setPlanFilter(event.target.value)}
           />
         </FilterField>
 
@@ -165,7 +203,10 @@ export default function UpcomingEventsPage() {
               <strong>
                 {error.status === 403 ? "Access denied" : "Failed to load upcoming events"}
               </strong>
-              <p style={{ margin: "0.25rem 0 0" }}>{error.message}</p>
+              <p style={{ margin: "0.25rem 0 0" }}>
+                {error.message}
+                {data ? " Showing the last loaded events." : null}
+              </p>
             </div>
             <button type="button" className="btn btn--sm" onClick={() => void loadUpcoming(false)}>
               Retry
@@ -187,18 +228,27 @@ export default function UpcomingEventsPage() {
         <div className="state-box">
           <p className="state-box__title">No upcoming schedule events</p>
           <p className="state-box__message">
-            {namespaceFilter.trim()
-              ? `No scheduled hibernate or wakeup transitions found in namespace "${namespaceFilter.trim()}".`
+            {filtersApplied
+              ? `No scheduled hibernate or wakeup transitions match the current filter${
+                  debouncedNamespace && debouncedPlan
+                    ? ` (${debouncedNamespace}/${debouncedPlan})`
+                    : debouncedPlan
+                      ? ` (plan "${debouncedPlan}")`
+                      : ` (namespace "${debouncedNamespace}")`
+                }.`
               : "No active plans have scheduled transitions in the upcoming window."}
           </p>
           <div className="actions" style={{ justifyContent: "center" }}>
-            {namespaceFilter.trim() ? (
+            {filtersApplied ? (
               <button
                 type="button"
                 className="btn"
-                onClick={() => setNamespaceFilter("")}
+                onClick={() => {
+                  setNamespaceFilter("");
+                  setPlanFilter("");
+                }}
               >
-                Clear namespace filter
+                Clear filters
               </button>
             ) : (
               <AppLink href="/" className="btn">
@@ -261,5 +311,23 @@ export default function UpcomingEventsPage() {
         </div>
       ) : null}
     </div>
+  );
+}
+
+export default function UpcomingEventsPage() {
+  // useSearchParams needs a Suspense boundary for static rendering.
+  return (
+    <Suspense
+      fallback={
+        <div className="state-box" role="status" aria-live="polite">
+          <p className="state-box__title">Loading upcoming transitions</p>
+          <p className="state-box__message">
+            Preparing chronological schedule transitions.
+          </p>
+        </div>
+      }
+    >
+      <UpcomingEventsContent />
+    </Suspense>
   );
 }
