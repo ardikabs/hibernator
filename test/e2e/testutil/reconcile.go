@@ -7,7 +7,6 @@ import (
 	"time"
 
 	. "github.com/onsi/gomega"
-	"k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	hibernatorv1alpha1 "github.com/ardikabs/hibernator/api/v1alpha1"
@@ -38,16 +37,8 @@ func TriggerReconcile(ctx context.Context, k8sClient client.Client, obj client.O
 		annotations[triggerAnnotationKey] = time.Now().String()
 		obj.SetAnnotations(annotations)
 
-		// 3. Push the update back to the server
-		if err := k8sClient.Update(ctx, obj); err != nil {
-			// On conflict, we'll retry with a fresh fetch
-			if errors.IsConflict(err) {
-				return nil // Return nil to trigger retry
-			}
-			return err
-		}
-
-		return nil
+		// 3. Push the update back to the server (any error, including conflict, triggers a retry with a fresh fetch)
+		return k8sClient.Update(ctx, obj)
 	}, DefaultTimeout, DefaultInterval).Should(Succeed())
 }
 

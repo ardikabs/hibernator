@@ -35,6 +35,7 @@ jobs:
             enhancement
             charts
             ui
+            exception
 
           # Configure which types are allowed.
           types: |

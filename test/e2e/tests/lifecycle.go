@@ -308,6 +308,9 @@ var _ = Describe("Lifecycle E2E", func() {
 		Expect(k8sClient.Create(ctx, plan)).To(Succeed())
 		testutil.EventuallyPhase(ctx, k8sClient, plan, hibernatorv1alpha1.PhaseHibernating)
 
+		By("Waiting for the initial shutdown Job to be created")
+		testutil.EventuallyJobCreated(ctx, k8sClient, testNamespace, plan.Name, hibernatorv1alpha1.OperationHibernate, "database")
+
 		By("Triggering multiple rapid reconciles while a shutdown Job is in flight")
 		for range 5 {
 			testutil.TriggerReconcile(ctx, k8sClient, plan)

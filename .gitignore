@@ -18,6 +18,31 @@ coverage.html
 # Dependency directories
 vendor/
 
+# JavaScript / TypeScript / Node.js
+node_modules/
+.pnp
+.pnp.*
+.npm/
+.pnpm-store/
+.yarn/cache/
+.next/
+out/
+.swc/
+.turbo/
+*.tsbuildinfo
+next-env.d.ts
+.eslintcache
+.stylelintcache
+coverage/
+.nyc_output/
+.vitest/
+playwright-report/
+test-results/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
 # Go workspace file
 go.work
 go.work.sum
