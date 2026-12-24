@@ -80,6 +80,6 @@ If a wakeup time from one window coincides with the start of another window on t
 
 ## Window Interactions with Exceptions
 
-When a `ScheduleException` of type `extend` adds windows, the new windows are merged with the base schedule using the same OR-logic. If an extend window contains a base wakeup time, the collision is resolved correctly.
+When a `ScheduleException` of type `replace` supplies multiple windows, those windows are evaluated using the same OR-logic (note: the former `extend` type has been removed in favor of `replace`).
 
 For combining multiple exceptions on the same plan (e.g., extend + suspend, replace + extend), see [Composing Multiple Exceptions](composing-multiple-exceptions.md).

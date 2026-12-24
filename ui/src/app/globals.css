@@ -79,8 +79,7 @@
   --status-neutral-dot: #74819a;
 
   --layer-base: #3d63a8;
-  --layer-extend: #b5651a;
-  --layer-suspend: #23845a;
+  --layer-awake: #23845a;
   --layer-replace: #8a4a8c;
   --layer-active: #dde4ee;
 
@@ -139,8 +138,7 @@
   --status-neutral-dot: #8494ad;
 
   --layer-base: #5b84cc;
-  --layer-extend: #d98a3d;
-  --layer-suspend: #3aa874;
+  --layer-awake: #3aa874;
   --layer-replace: #b06bb2;
   --layer-active: #1d2e47;
 
@@ -1848,12 +1846,8 @@ pre,
   background: var(--layer-base);
 }
 
-.gantt__segment--extend {
-  background: var(--layer-extend);
-}
-
-.gantt__segment--suspend {
-  background: var(--layer-suspend);
+.gantt__segment--awake {
+  background: var(--layer-awake);
 }
 
 .gantt__segment--replace {

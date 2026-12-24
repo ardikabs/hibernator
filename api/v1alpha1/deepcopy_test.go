@@ -658,7 +658,7 @@ func TestExceptionReference_DeepCopy_NonNil(t *testing.T) {
 	applied := metav1.NewTime(time.Now())
 	in := &ExceptionReference{
 		Name:       "my-exception",
-		Type:       ExceptionExtend,
+		Type:       ExceptionReplace,
 		State:      ExceptionStatePending,
 		ValidFrom:  metav1.NewTime(time.Now()),
 		ValidUntil: metav1.NewTime(time.Now().Add(time.Hour)),
@@ -928,7 +928,7 @@ func TestScheduleExceptionList_DeepCopyObject(t *testing.T) {
 
 func TestScheduleExceptionSpec_DeepCopy_NonNil(t *testing.T) {
 	in := &ScheduleExceptionSpec{
-		Type:       ExceptionSuspend,
+		Type:       ExceptionAwake,
 		PlanRef:    PlanReference{Name: "my-plan", Namespace: "default"},
 		ValidFrom:  metav1.NewTime(time.Date(2026, 1, 1, 20, 0, 0, 0, time.UTC)),
 		ValidUntil: metav1.NewTime(time.Date(2026, 1, 2, 6, 0, 0, 0, time.UTC)),

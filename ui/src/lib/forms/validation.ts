@@ -50,9 +50,9 @@ export function parseRetries(raw: string): { value?: number; error?: string } {
   return { value };
 }
 
-// The webhook rejects leadTime on any type other than suspend.
+// The webhook rejects leadTime on any type other than awake (or deprecated alias suspend).
 export function leadTimeApplies(type: ExceptionType): boolean {
-  return type === "suspend";
+  return type === "awake" || type === "suspend";
 }
 
 /** Returns the leadTime to send, or nothing when it does not apply or is blank. */

@@ -105,7 +105,7 @@ kubectl apply -f year-end-exception.yaml
 - **`type: replace`** — the base schedule is *ignored* while the exception is active. Only the exception windows drive cycles.
 - **`executionOverride` is a FULL replacement of strategy and behavior** for exception cycles. Here: targets run one at a time (`Sequential`), a single failure does not abort the cycle (`BestEffort`), and each target gets only one retry.
 - Omitting a field inside `executionOverride` keeps the base behavior for that aspect (e.g., no `strategy` = base strategy).
-- **`executionOverride` is only valid on `extend` and `replace`** — not on `suspend`.
+- **`executionOverride` is only valid on `replace`** — not on `awake` (or deprecated alias `suspend`).
 - When `validUntil` passes, the exception transitions to `Expired` and the base schedule resumes by itself. Cycle intent for any in-flight cycle stays locked via the plan snapshot (see [Event-Mode Overrides](event-mode-overrides.md)).
 
 **Daily timeline during the shutdown week:**
@@ -140,8 +140,7 @@ On the first weekday after January 1, verify the base schedule has resumed (plan
 ## Variations
 
 - **Full-stop holiday (zero awake time)** — a single `00:00`–`23:59` window for all seven days keeps everything down for the entire period; see the [holiday example](../user-guides/schedule-exceptions.md#replacing-the-schedule-for-holidays).
-- **Only soften behavior, keep base schedule** — use `type: extend` with an `executionOverride` and no extra practical windows... or better, decide which schedule you actually want first; `replace` exists precisely so you do not have to reason about unions.
-- **Ramp into the holiday** — compose this `replace` with an `extend` for the week *before* it: see [Composing Multiple Exceptions](../user-guides/composing-multiple-exceptions.md).
+- **Compose with an awake carve-out** — pair this `replace` with an `awake` exception to keep resources running during a sub-window: see [Composing Multiple Exceptions](../user-guides/composing-multiple-exceptions.md).
 
 ## Next Steps
 

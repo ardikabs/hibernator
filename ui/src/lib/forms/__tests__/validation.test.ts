@@ -83,31 +83,32 @@ describe("leadTime rules", () => {
     expect(marker?.[1]).toBe(LEAD_TIME_PATTERN.source);
   });
 
-  it("applies only to suspend exceptions", () => {
+  it("applies to awake and deprecated suspend exceptions only", () => {
+    expect(leadTimeApplies("awake")).toBe(true);
     expect(leadTimeApplies("suspend")).toBe(true);
-    expect(leadTimeApplies("extend")).toBe(false);
     expect(leadTimeApplies("replace")).toBe(false);
   });
 
   it("omits leadTime for types the webhook rejects it on", () => {
-    expect(resolveLeadTime("extend", "30m")).toEqual({});
     expect(resolveLeadTime("replace", "not-a-duration")).toEqual({});
   });
 
   it("omits a blank leadTime", () => {
+    expect(resolveLeadTime("awake", "  ")).toEqual({});
     expect(resolveLeadTime("suspend", "  ")).toEqual({});
   });
 
   it("accepts durations matching the CRD pattern", () => {
+    expect(resolveLeadTime("awake", " 30m ")).toEqual({ value: "30m" });
     expect(resolveLeadTime("suspend", " 30m ")).toEqual({ value: "30m" });
-    expect(resolveLeadTime("suspend", "1h30m")).toEqual({ value: "1h30m" });
-    expect(resolveLeadTime("suspend", "1.5h")).toEqual({ value: "1.5h" });
+    expect(resolveLeadTime("awake", "1h30m")).toEqual({ value: "1h30m" });
+    expect(resolveLeadTime("awake", "1.5h")).toEqual({ value: "1.5h" });
   });
 
   it("rejects durations the CRD pattern rejects", () => {
     const error = "Lead time must be a duration such as 30m, 1h or 90s.";
-    expect(resolveLeadTime("suspend", "30")).toEqual({ error });
-    expect(resolveLeadTime("suspend", "-1h")).toEqual({ error });
-    expect(resolveLeadTime("suspend", "1 h")).toEqual({ error });
+    expect(resolveLeadTime("awake", "30")).toEqual({ error });
+    expect(resolveLeadTime("awake", "-1h")).toEqual({ error });
+    expect(resolveLeadTime("awake", "1 h")).toEqual({ error });
   });
 });

@@ -6,16 +6,16 @@
 
 **When:** Services are currently hibernated (or about to hibernate) and an unexpected incident requires them to stay online
 
-**Why:** A `suspend` exception carves out a time-bound window from the effective hibernation schedule, keeping services awake until the incident is resolved — without touching the base HibernatePlan.
+**Why:** An `awake` exception (deprecated alias: `suspend`) carves out a time-bound window from the effective hibernation schedule, keeping services awake until the incident is resolved — without touching the base HibernatePlan.
 
 ---
 
 > **👉 RFC-0003 Implementation Status**
 > This journey covers features from **RFC-0003 Phase 1-3 and Phase 5** (✅ Implemented):
-> - Independent ScheduleException CRD with `type: suspend`
+> - Independent ScheduleException CRD with `type: awake` (deprecated alias: `suspend`)
 > - Lead time to prevent new hibernation cycles from starting before the suspension window
 > - Automatic expiration — base schedule resumes when exception expires
-> - Multiple active exceptions: a `suspend` can coexist with an active `extend` or `replace` exception (Phase 5 composability)
+> - Multiple active exceptions: an `awake` exception can coexist with an active `replace` exception (note: `extend` has been removed)
 >
 > **NOT covered:** Approval workflow (Phase 4+, future work)
 
@@ -37,7 +37,7 @@
 - **Suspension must activate immediately** — minimal delay between declaration and wakeup
 - **Lead-time protection required** — prevent new hibernation from starting just before or during response
 - **Auto-expiry mandatory** — base schedule must resume without manual intervention
-- **Composable with extend exceptions** — an on-site event extension and a simultaneous incident suspension can coexist (Phase 5 allows `extend + suspend` overlap)
+- **Composable with replace exceptions** — a replacement schedule and an awake carve-out can coexist (`replace + awake` overlap is permitted)
 
 ---
 
@@ -60,11 +60,11 @@ kubectl get hibernateplan prod-offhours -n hibernator-system \
   -o jsonpath='{.status.phase}'
 ```
 
-### 2. **Create the suspend exception**
+### 2. **Create the awake exception**
 
-#### ⚠️ Semantic Alert: Suspend Windows Define "Stay-Awake" Time
+#### ⚠️ Semantic Alert: Awake Windows Define "Stay-Awake" Time
 
-In a `suspend` exception, `start`/`end` define **when the system must stay awake**, not when to hibernate.
+In an `awake` exception, `start`/`end` define **when the system must stay awake**, not when to hibernate.
 
 ```yaml
 apiVersion: hibernator.ardikabs.com/v1alpha1
@@ -81,7 +81,7 @@ spec:
   validFrom: "2026-03-25T21:00:00Z"    # lead time starts: suspend start - leadTime
   validUntil: "2026-03-26T03:00:00Z"
 
-  type: suspend
+  type: awake
 
   # Lead time: prevent new hibernation within 1h before suspension window opens.
   # Applies only to NEW hibernation cycles; ongoing hibernation continues.
@@ -173,13 +173,12 @@ No manual deletion required. The expired CR serves as a permanent audit record.
 
 ## Composability with Other Exceptions (Phase 5)
 
-If the plan already has an active `extend` exception (e.g., an on-site event added 09:00–18:00 windows), a `suspend` exception can coexist with it provided their windows do not collide — or they share the *allowed cross-type pair* rule:
+If the plan already has an active `replace` exception, an `awake` exception can coexist with it provided their windows do not collide — or they share the *allowed cross-type pair* rule:
 
 | Pair | Allowed | Reason |
 |------|---------|--------|
-| `suspend` + `extend` | ✅ | Suspend carves out safety window from extended hibernation |
-| `suspend` + `replace` | ✅ | Replace takes full ownership; suspend carves out sub-windows |
-| `suspend` + `suspend` | ❌ | Two overlapping suspensions are redundant; webhook rejects |
+| `awake` + `replace` | ✅ | Replace takes full ownership; awake carves out sub-windows |
+| `awake` + `awake` (or `awake` + `suspend`) | ❌ | Two overlapping awake carve-outs are redundant; webhook rejects |
 
 **Example**: extend adds 09:00–18:00 hibernation AND suspend blocks 11:00–14:00 within it:
 

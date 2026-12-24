@@ -199,16 +199,16 @@ var _ = Describe("MultiWindow Schedule E2E", func() {
 	})
 
 	// ──────────────────────────────────────────────────────────────────────────
-	// Exception: ExceptionExtend with multiple windows added on top of base plan
+	// Exception: ExceptionReplace with multiple windows replacing base plan
 	// ──────────────────────────────────────────────────────────────────────────
 
-	It("MultiWindow_Exception_ExtendWithMultipleWindows: exception with two windows each trigger hibernation", func() {
+	It("MultiWindow_Exception_ReplaceWithMultipleWindows: exception with two windows each trigger hibernation", func() {
 		// Monday 08:00 UTC — base schedule only hibernates 20:00-06:00 (nightly).
 		baseTime := time.Date(2026, 4, 27, 8, 0, 0, 0, time.UTC) // Monday
 		fakeClock.SetTime(baseTime)
 
 		By("Creating HibernatePlan with nightly base window (20:00-06:00 Mon–Fri)")
-		plan, _ = testutil.NewHibernatePlanBuilder("mw-exc-extend", testNamespace).
+		plan, _ = testutil.NewHibernatePlanBuilder("mw-exc-replace", testNamespace).
 			WithSchedule("20:00", "06:00", "MON", "TUE", "WED", "THU", "FRI").
 			WithExecutionStrategy(hibernatorv1alpha1.ExecutionStrategy{
 				Type: hibernatorv1alpha1.StrategySequential,
@@ -221,9 +221,9 @@ var _ = Describe("MultiWindow Schedule E2E", func() {
 		By("Verifying plan initializes to Active at 08:00 (on-hours, outside nightly window)")
 		testutil.EventuallyPhase(ctx, k8sClient, plan, hibernatorv1alpha1.PhaseActive)
 
-		By("Creating ExceptionExtend that adds two daytime hibernation windows (09:00-12:00 and 14:00-17:00)")
-		exception = testutil.NewScheduleExceptionBuilder("mw-exc-extend", testNamespace, plan.Name).
-			WithType(hibernatorv1alpha1.ExceptionExtend).
+		By("Creating ExceptionReplace with two daytime hibernation windows (09:00-12:00 and 14:00-17:00)")
+		exception = testutil.NewScheduleExceptionBuilder("mw-exc-replace", testNamespace, plan.Name).
+			WithType(hibernatorv1alpha1.ExceptionReplace).
 			WithValidity(baseTime.Add(-1*time.Hour), baseTime.Add(48*time.Hour)).
 			WithWindows(
 				hibernatorv1alpha1.OffHourWindow{

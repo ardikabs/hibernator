@@ -47,11 +47,11 @@ func TestListExceptionsPaginationFiltersSummaryFacetsAndRBAC(t *testing.T) {
 	now := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
 
 	// 3 exceptions on team-a/plan-busy -> triggers highCountPlans (>= 3).
-	e1 := makeTestException("team-a", "exc-1", "plan-busy", hibernatorv1alpha1.ExceptionSuspend, hibernatorv1alpha1.ExceptionStateActive, now.Add(-2*time.Hour), now.Add(6*time.Hour), "release freeze") // active, expiringSoon
-	e2 := makeTestException("team-a", "exc-2", "plan-busy", hibernatorv1alpha1.ExceptionExtend, "", now.Add(24*time.Hour), now.Add(72*time.Hour), "pending reconciliation")                          // empty state -> Pending
+	e1 := makeTestException("team-a", "exc-1", "plan-busy", hibernatorv1alpha1.ExceptionAwake, hibernatorv1alpha1.ExceptionStateActive, now.Add(-2*time.Hour), now.Add(6*time.Hour), "release freeze")   // active, expiringSoon
+	e2 := makeTestException("team-a", "exc-2", "plan-busy", hibernatorv1alpha1.ExceptionSuspend, "", now.Add(24*time.Hour), now.Add(72*time.Hour), "pending reconciliation")                         // deprecated alias, empty state -> Pending
 	e3 := makeTestException("team-a", "exc-3", "plan-busy", hibernatorv1alpha1.ExceptionReplace, hibernatorv1alpha1.ExceptionStateExpired, now.Add(-48*time.Hour), now.Add(-1*time.Hour), "done")    // expired, stale
 	// 1 detached exception in team-b
-	e4 := makeTestException("team-b", "exc-4", "plan-other", hibernatorv1alpha1.ExceptionSuspend, hibernatorv1alpha1.ExceptionStateDetached, now.Add(-1*time.Hour), now.Add(48*time.Hour), "target plan missing")
+	e4 := makeTestException("team-b", "exc-4", "plan-other", hibernatorv1alpha1.ExceptionAwake, hibernatorv1alpha1.ExceptionStateDetached, now.Add(-1*time.Hour), now.Add(48*time.Hour), "target plan missing")
 
 	env := newTestEnv(t, e1, e2, e3, e4)
 	admin := mintToken("github:alice")

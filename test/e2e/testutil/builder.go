@@ -163,13 +163,13 @@ func NewScheduleExceptionBuilder(name, namespace, planName string) *ScheduleExce
 				PlanRef: hibernatorv1alpha1.PlanReference{
 					Name: planName,
 				},
-				Type: hibernatorv1alpha1.ExceptionSuspend,
+				Type: hibernatorv1alpha1.ExceptionAwake,
 			},
 		},
 	}
 }
 
-// WithType sets the exception type (extend, suspend, replace).
+// WithType sets the exception type (awake, replace, or deprecated alias suspend).
 func (b *ScheduleExceptionBuilder) WithType(t hibernatorv1alpha1.ExceptionType) *ScheduleExceptionBuilder {
 	b.exc.Spec.Type = t
 	return b
@@ -188,7 +188,7 @@ func (b *ScheduleExceptionBuilder) WithWindows(windows ...hibernatorv1alpha1.Off
 	return b
 }
 
-// WithLeadTime sets the lead time (only valid for suspend type).
+// WithLeadTime sets the lead time (only valid for awake or deprecated suspend type).
 func (b *ScheduleExceptionBuilder) WithLeadTime(leadTime string) *ScheduleExceptionBuilder {
 	b.exc.Spec.LeadTime = leadTime
 	return b
@@ -202,7 +202,7 @@ func (b *ScheduleExceptionBuilder) WithTargetOverrides(overrides ...hibernatorv1
 }
 
 // WithExecutionOverride sets the execution strategy/behavior replacement.
-// Only valid for extend and replace types.
+// Only valid for replace type.
 func (b *ScheduleExceptionBuilder) WithExecutionOverride(override *hibernatorv1alpha1.ExecutionOverride) *ScheduleExceptionBuilder {
 	b.exc.Spec.ExecutionOverride = override
 	return b

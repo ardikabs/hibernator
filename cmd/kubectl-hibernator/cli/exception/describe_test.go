@@ -285,7 +285,7 @@ func statusException(name, namespace, planName string, state hibernatorv1alpha1.
 			PlanRef:    hibernatorv1alpha1.PlanReference{Name: planName},
 			ValidFrom:  metav1.NewTime(from),
 			ValidUntil: metav1.NewTime(until),
-			Type:       hibernatorv1alpha1.ExceptionSuspend,
+			Type:       hibernatorv1alpha1.ExceptionAwake,
 		},
 		Status: hibernatorv1alpha1.ScheduleExceptionStatus{State: state},
 	}

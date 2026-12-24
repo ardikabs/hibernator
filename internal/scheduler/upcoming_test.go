@@ -34,7 +34,7 @@ func TestConvertAPIException(t *testing.T) {
 	exc := hibernatorv1alpha1.ScheduleException{
 		ObjectMeta: metav1.ObjectMeta{Name: "release-freeze"},
 		Spec: hibernatorv1alpha1.ScheduleExceptionSpec{
-			Type:       hibernatorv1alpha1.ExceptionSuspend,
+			Type:       hibernatorv1alpha1.ExceptionAwake,
 			ValidFrom:  metav1.NewTime(from),
 			ValidUntil: metav1.NewTime(until),
 			LeadTime:   "30m",
@@ -46,7 +46,7 @@ func TestConvertAPIException(t *testing.T) {
 
 	got := ConvertAPIException(exc)
 	require.Equal(t, "release-freeze", got.Name)
-	require.Equal(t, ExceptionSuspend, got.Type)
+	require.Equal(t, ExceptionAwake, got.Type)
 	require.Equal(t, from, got.ValidFrom)
 	require.Equal(t, until, got.ValidUntil)
 	require.Equal(t, 30*time.Minute, got.LeadTime)
@@ -107,28 +107,30 @@ func TestComputeUpcomingEvents_OvernightAndExceptions(t *testing.T) {
 		assert.Equal(t, 9*time.Hour, events[1].Time.Sub(events[0].Time))
 	})
 
-	t.Run("extend suspend and replace exceptions", func(t *testing.T) {
+	t.Run("awake and replace exceptions", func(t *testing.T) {
 		monMorning := time.Date(2026, 10, 5, 10, 0, 0, 0, time.UTC)
 
-		// Extend adds daytime hibernation 12:00-14:00 on Monday.
-		ext := &Exception{
-			Name:       "lunch-ext",
-			Type:       ExceptionExtend,
+		// Awake carves out 22:00-23:00 during Monday night hibernation.
+		awake := &Exception{
+			Name:       "late-deploy",
+			Type:       ExceptionAwake,
 			ValidFrom:  time.Date(2026, 10, 5, 0, 0, 0, 0, time.UTC),
 			ValidUntil: time.Date(2026, 10, 6, 0, 0, 0, 0, time.UTC),
-			Windows:    []OffHourWindow{{Start: "12:00", End: "14:00", DaysOfWeek: []string{"MON"}}},
+			Windows:    []OffHourWindow{{Start: "22:00", End: "23:00", DaysOfWeek: []string{"MON"}}},
 		}
-		extEvents, err := ComputeUpcomingEvents(clocktesting.NewFakeClock(monMorning), base, "UTC", []*Exception{ext}, 2)
+		awakeEvents, err := ComputeUpcomingEvents(clocktesting.NewFakeClock(monMorning), base, "UTC", []*Exception{awake}, 3)
 		require.NoError(t, err)
-		require.Len(t, extEvents, 2)
-		assert.Equal(t, "Hibernate", extEvents[0].Operation)
-		assert.Equal(t, time.Date(2026, 10, 5, 12, 0, 0, 0, time.UTC), extEvents[0].Time)
-		assert.Equal(t, "WakeUp", extEvents[1].Operation)
-		assert.Equal(t, time.Date(2026, 10, 5, 14, 0, 0, 0, time.UTC), extEvents[1].Time)
+		require.Len(t, awakeEvents, 3)
+		assert.Equal(t, "Hibernate", awakeEvents[0].Operation)
+		assert.Equal(t, time.Date(2026, 10, 5, 20, 0, 0, 0, time.UTC), awakeEvents[0].Time)
+		assert.Equal(t, "WakeUp", awakeEvents[1].Operation)
+		assert.Equal(t, time.Date(2026, 10, 5, 22, 0, 0, 0, time.UTC), awakeEvents[1].Time)
+		assert.Equal(t, "Hibernate", awakeEvents[2].Operation)
+		assert.Equal(t, time.Date(2026, 10, 5, 23, 0, 0, 0, time.UTC), awakeEvents[2].Time)
 
-		// Suspend carves out 22:00-23:00 during Monday night hibernation.
+		// Deprecated suspend alias behaves identically to awake.
 		sus := &Exception{
-			Name:       "late-deploy",
+			Name:       "late-deploy-legacy",
 			Type:       ExceptionSuspend,
 			ValidFrom:  time.Date(2026, 10, 5, 0, 0, 0, 0, time.UTC),
 			ValidUntil: time.Date(2026, 10, 6, 0, 0, 0, 0, time.UTC),
@@ -136,13 +138,7 @@ func TestComputeUpcomingEvents_OvernightAndExceptions(t *testing.T) {
 		}
 		susEvents, err := ComputeUpcomingEvents(clocktesting.NewFakeClock(monMorning), base, "UTC", []*Exception{sus}, 3)
 		require.NoError(t, err)
-		require.Len(t, susEvents, 3)
-		assert.Equal(t, "Hibernate", susEvents[0].Operation)
-		assert.Equal(t, time.Date(2026, 10, 5, 20, 0, 0, 0, time.UTC), susEvents[0].Time)
-		assert.Equal(t, "WakeUp", susEvents[1].Operation)
-		assert.Equal(t, time.Date(2026, 10, 5, 22, 0, 0, 0, time.UTC), susEvents[1].Time)
-		assert.Equal(t, "Hibernate", susEvents[2].Operation)
-		assert.Equal(t, time.Date(2026, 10, 5, 23, 0, 0, 0, time.UTC), susEvents[2].Time)
+		require.Equal(t, awakeEvents, susEvents)
 
 		// Replace substitutes base 20:00-06:00 with 15:00-17:00.
 		rep := &Exception{
@@ -185,12 +181,12 @@ func TestComputeUpcomingEvents_ExceptionValidityBoundaries(t *testing.T) {
 		want       []wantEvent
 	}{
 		{
-			name:     "future suspend becomes valid mid-hibernation before the next base wakeup",
+			name:     "future awake becomes valid mid-hibernation before the next base wakeup",
 			timezone: "UTC",
 			start:    at("2026-10-05T21:00:00", "UTC"),
 			exceptions: []*Exception{{
 				Name:       "late-deploy",
-				Type:       ExceptionSuspend,
+				Type:       ExceptionAwake,
 				ValidFrom:  at("2026-10-05T22:30:00", "UTC"),
 				ValidUntil: at("2026-10-06T12:00:00", "UTC"),
 				Windows:    []OffHourWindow{{Start: "22:00", End: "23:30", DaysOfWeek: []string{"MON"}}},
@@ -202,12 +198,12 @@ func TestComputeUpcomingEvents_ExceptionValidityBoundaries(t *testing.T) {
 			},
 		},
 		{
-			name:     "future suspend becoming valid exactly at the base hibernate cancels it",
+			name:     "future awake becoming valid exactly at the base hibernate cancels it",
 			timezone: "UTC",
 			start:    at("2026-10-05T18:00:00", "UTC"),
 			exceptions: []*Exception{{
 				Name:       "late-deploy",
-				Type:       ExceptionSuspend,
+				Type:       ExceptionAwake,
 				ValidFrom:  at("2026-10-05T20:00:00", "UTC"),
 				ValidUntil: at("2026-10-06T12:00:00", "UTC"),
 				Windows:    []OffHourWindow{{Start: "19:00", End: "22:00", DaysOfWeek: []string{"MON"}}},
@@ -220,12 +216,12 @@ func TestComputeUpcomingEvents_ExceptionValidityBoundaries(t *testing.T) {
 		{
 			// The boundary lands inside the ~10s requeue step after the 20:00
 			// cron event, so it must be checked before the cursor advances.
-			name:     "suspend becoming valid seconds after a base hibernate wakes the plan at the boundary",
+			name:     "awake becoming valid seconds after a base hibernate wakes the plan at the boundary",
 			timezone: "UTC",
 			start:    at("2026-10-05T18:00:00", "UTC"),
 			exceptions: []*Exception{{
 				Name:       "late-deploy",
-				Type:       ExceptionSuspend,
+				Type:       ExceptionAwake,
 				ValidFrom:  at("2026-10-05T20:00:05", "UTC"),
 				ValidUntil: at("2026-10-06T12:00:00", "UTC"),
 				Windows:    []OffHourWindow{{Start: "19:00", End: "22:00", DaysOfWeek: []string{"MON"}}},
@@ -238,12 +234,12 @@ func TestComputeUpcomingEvents_ExceptionValidityBoundaries(t *testing.T) {
 			},
 		},
 		{
-			name:     "Asia/Jakarta extend expiring seconds after a base hibernate does not add an event",
+			name:     "Asia/Jakarta replace expiring seconds after a base hibernate does not add an event",
 			timezone: "Asia/Jakarta",
 			start:    at("2026-10-05T18:00:00", "Asia/Jakarta"),
 			exceptions: []*Exception{{
-				Name:       "evening-ext",
-				Type:       ExceptionExtend,
+				Name:       "evening-rep",
+				Type:       ExceptionReplace,
 				ValidFrom:  at("2026-10-05T00:00:00", "Asia/Jakarta"),
 				ValidUntil: at("2026-10-05T20:00:05", "Asia/Jakarta"),
 				Windows:    []OffHourWindow{{Start: "19:00", End: "21:00", DaysOfWeek: []string{"MON"}}},
@@ -254,30 +250,12 @@ func TestComputeUpcomingEvents_ExceptionValidityBoundaries(t *testing.T) {
 			},
 		},
 		{
-			// The extend pushes the evaluator's next wakeup to 08:00, but it
-			// expires exactly at the 06:00 base wakeup, which therefore happens.
-			name:     "extend expiring exactly at a base wakeup lets the wakeup happen",
-			timezone: "UTC",
-			start:    at("2026-10-05T21:00:00", "UTC"),
-			exceptions: []*Exception{{
-				Name:       "morning-ext",
-				Type:       ExceptionExtend,
-				ValidFrom:  at("2026-10-05T00:00:00", "UTC"),
-				ValidUntil: at("2026-10-06T06:00:00", "UTC"),
-				Windows:    []OffHourWindow{{Start: "05:00", End: "08:00", DaysOfWeek: []string{"TUE"}}},
-			}},
-			want: []wantEvent{
-				{"WakeUp", at("2026-10-06T06:00:00", "UTC")},
-				{"Hibernate", at("2026-10-06T20:00:00", "UTC")},
-			},
-		},
-		{
-			name:     "future extend becomes valid inside its own window",
+			name:     "future replace becomes valid inside its own window",
 			timezone: "UTC",
 			start:    at("2026-10-05T10:00:00", "UTC"),
 			exceptions: []*Exception{{
 				Name:       "maintenance",
-				Type:       ExceptionExtend,
+				Type:       ExceptionReplace,
 				ValidFrom:  at("2026-10-05T13:00:00", "UTC"),
 				ValidUntil: at("2026-10-06T00:00:00", "UTC"),
 				Windows:    []OffHourWindow{{Start: "12:00", End: "15:00", DaysOfWeek: []string{"MON"}}},
@@ -285,33 +263,16 @@ func TestComputeUpcomingEvents_ExceptionValidityBoundaries(t *testing.T) {
 			want: []wantEvent{
 				{"Hibernate", at("2026-10-05T13:00:00", "UTC")},
 				{"WakeUp", at("2026-10-05T15:00:00", "UTC")},
-				{"Hibernate", at("2026-10-05T20:00:00", "UTC")},
+				{"Hibernate", at("2026-10-06T00:00:00", "UTC")},
 			},
 		},
 		{
-			name:     "future extend whose window opens after ValidFrom emits no event at the boundary",
+			name:     "replace validity ends before its window does",
 			timezone: "UTC",
 			start:    at("2026-10-05T10:00:00", "UTC"),
 			exceptions: []*Exception{{
 				Name:       "maintenance",
-				Type:       ExceptionExtend,
-				ValidFrom:  at("2026-10-05T11:00:00", "UTC"),
-				ValidUntil: at("2026-10-06T00:00:00", "UTC"),
-				Windows:    []OffHourWindow{{Start: "12:00", End: "15:00", DaysOfWeek: []string{"MON"}}},
-			}},
-			want: []wantEvent{
-				{"Hibernate", at("2026-10-05T12:00:00", "UTC")},
-				{"WakeUp", at("2026-10-05T15:00:00", "UTC")},
-				{"Hibernate", at("2026-10-05T20:00:00", "UTC")},
-			},
-		},
-		{
-			name:     "extend validity ends before its window does",
-			timezone: "UTC",
-			start:    at("2026-10-05T10:00:00", "UTC"),
-			exceptions: []*Exception{{
-				Name:       "maintenance",
-				Type:       ExceptionExtend,
+				Type:       ExceptionReplace,
 				ValidFrom:  at("2026-10-05T00:00:00", "UTC"),
 				ValidUntil: at("2026-10-05T14:00:00", "UTC"),
 				Windows:    []OffHourWindow{{Start: "12:00", End: "18:00", DaysOfWeek: []string{"MON"}}},
@@ -323,12 +284,12 @@ func TestComputeUpcomingEvents_ExceptionValidityBoundaries(t *testing.T) {
 			},
 		},
 		{
-			name:     "Asia/Jakarta future suspend between cursor and next base wakeup",
+			name:     "Asia/Jakarta future awake between cursor and next base wakeup",
 			timezone: "Asia/Jakarta",
 			start:    at("2026-10-05T21:00:00", "Asia/Jakarta"),
 			exceptions: []*Exception{{
 				Name:       "late-deploy",
-				Type:       ExceptionSuspend,
+				Type:       ExceptionAwake,
 				ValidFrom:  at("2026-10-05T22:30:00", "Asia/Jakarta"),
 				ValidUntil: at("2026-10-06T12:00:00", "Asia/Jakarta"),
 				Windows:    []OffHourWindow{{Start: "22:00", End: "23:30", DaysOfWeek: []string{"MON"}}},
@@ -384,19 +345,19 @@ func TestDescribeEventCause(t *testing.T) {
 	}
 	at := mustParseTimeInLocation // 2026-10-05 is a Monday.
 
-	lunchExtend := func(tz string) *Exception {
+	lunchReplace := func(tz string) *Exception {
 		return &Exception{
-			Name:       "lunch-ext",
-			Type:       ExceptionExtend,
+			Name:       "lunch-rep",
+			Type:       ExceptionReplace,
 			ValidFrom:  at("2026-10-05T00:00:00", tz),
 			ValidUntil: at("2026-10-07T00:00:00", tz),
 			Windows:    []OffHourWindow{{Start: "12:00", End: "14:00", DaysOfWeek: []string{"MON"}}},
 		}
 	}
-	lateSuspend := func(tz string) *Exception {
+	lateAwake := func(tz string) *Exception {
 		return &Exception{
 			Name:       "late-deploy",
-			Type:       ExceptionSuspend,
+			Type:       ExceptionAwake,
 			ValidFrom:  at("2026-10-05T00:00:00", tz),
 			ValidUntil: at("2026-10-07T00:00:00", tz),
 			Windows:    []OffHourWindow{{Start: "22:00", End: "23:00", DaysOfWeek: []string{"MON"}}},
@@ -406,15 +367,15 @@ func TestDescribeEventCause(t *testing.T) {
 	overlapping := func() []*Exception {
 		return []*Exception{
 			{
-				Name:       "wide-ext",
-				Type:       ExceptionExtend,
+				Name:       "wide-rep",
+				Type:       ExceptionReplace,
 				ValidFrom:  at("2026-10-05T00:00:00", "UTC"),
 				ValidUntil: at("2026-10-07T00:00:00", "UTC"),
 				Windows:    []OffHourWindow{{Start: "12:00", End: "16:00", DaysOfWeek: []string{"MON"}}},
 			},
 			{
-				Name:       "mid-sus",
-				Type:       ExceptionSuspend,
+				Name:       "mid-awake",
+				Type:       ExceptionAwake,
 				ValidFrom:  at("2026-10-05T00:00:00", "UTC"),
 				ValidUntil: at("2026-10-07T00:00:00", "UTC"),
 				Windows:    []OffHourWindow{{Start: "13:00", End: "14:00", DaysOfWeek: []string{"MON"}}},
@@ -437,98 +398,91 @@ func TestDescribeEventCause(t *testing.T) {
 			wantCause: "base schedule",
 		},
 		{
-			name:       "valid extend whose window does not cover a base hibernate is not blamed",
-			timezone:   "UTC",
-			at:         at("2026-10-05T20:00:00", "UTC"),
-			exceptions: []*Exception{lunchExtend("UTC")},
-			wantCause:  "base schedule",
-		},
-		{
-			name:       "extend window opening drives hibernate",
+			name:       "replace window opening drives hibernate",
 			timezone:   "UTC",
 			at:         at("2026-10-05T12:00:00", "UTC"),
-			exceptions: []*Exception{lunchExtend("UTC")},
-			wantCause:  "extend exception lunch-ext",
-			wantName:   "lunch-ext",
+			exceptions: []*Exception{lunchReplace("UTC")},
+			wantCause:  "replace exception lunch-rep",
+			wantName:   "lunch-rep",
 		},
 		{
-			name:       "extend window closing drives wakeup",
+			name:       "replace window closing drives wakeup",
 			timezone:   "UTC",
 			at:         at("2026-10-05T14:00:00", "UTC"),
-			exceptions: []*Exception{lunchExtend("UTC")},
-			wantCause:  "extend exception lunch-ext",
-			wantName:   "lunch-ext",
+			exceptions: []*Exception{lunchReplace("UTC")},
+			wantCause:  "replace exception lunch-rep",
+			wantName:   "lunch-rep",
 		},
 		{
-			name:     "extend validity ending mid-window drives wakeup",
+			name:     "replace validity ending mid-window drives wakeup",
 			timezone: "UTC",
 			at:       at("2026-10-05T13:00:00", "UTC"),
 			exceptions: []*Exception{{
-				Name:       "short-ext",
-				Type:       ExceptionExtend,
+				Name:       "short-rep",
+				Type:       ExceptionReplace,
 				ValidFrom:  at("2026-10-05T00:00:00", "UTC"),
 				ValidUntil: at("2026-10-05T13:00:00", "UTC"),
 				Windows:    []OffHourWindow{{Start: "12:00", End: "14:00", DaysOfWeek: []string{"MON"}}},
 			}},
-			wantCause: "extend exception short-ext",
-			wantName:  "short-ext",
+			wantCause: "replace exception short-rep",
+			wantName:  "short-rep",
 		},
 		{
-			name:       "valid suspend whose window does not cover a base wakeup is not blamed",
+			name:       "valid awake whose window does not cover a base wakeup is not blamed",
 			timezone:   "UTC",
 			at:         at("2026-10-06T06:00:00", "UTC"),
-			exceptions: []*Exception{lateSuspend("UTC")},
+			exceptions: []*Exception{lateAwake("UTC")},
 			wantCause:  "base schedule",
 		},
 		{
-			name:       "suspend window opening drives wakeup",
+			name:       "awake window opening drives wakeup",
 			timezone:   "UTC",
 			at:         at("2026-10-05T22:00:00", "UTC"),
-			exceptions: []*Exception{lunchExtend("UTC"), lateSuspend("UTC")},
-			wantCause:  "suspend exception late-deploy",
+			exceptions: []*Exception{lateAwake("UTC")},
+			wantCause:  "awake exception late-deploy",
 			wantName:   "late-deploy",
 		},
 		{
 			// The base window has been open since 20:00; hibernation resumes at
-			// 23:00 only because the suspend carve-out closes.
-			name:       "hibernate at suspend window close is blamed on the suspend",
+			// 23:00 only because the awake carve-out closes.
+			name:       "hibernate at awake window close is blamed on the awake exception",
 			timezone:   "UTC",
 			at:         at("2026-10-05T23:00:00", "UTC"),
-			exceptions: []*Exception{lateSuspend("UTC")},
-			wantCause:  "suspend exception late-deploy",
+			exceptions: []*Exception{lateAwake("UTC")},
+			wantCause:  "awake exception late-deploy",
 			wantName:   "late-deploy",
 		},
 		{
-			name:       "overlapping extend and suspend: suspend opening is blamed on the suspend",
+			name:       "overlapping replace and awake: awake opening is blamed on awake",
 			timezone:   "UTC",
 			at:         at("2026-10-05T13:00:00", "UTC"),
 			exceptions: overlapping(),
-			wantCause:  "suspend exception mid-sus",
-			wantName:   "mid-sus",
+			wantCause:  "awake exception mid-awake",
+			wantName:   "mid-awake",
 		},
 		{
-			// Pins the documented precedence: the state entered (extend
-			// hibernation) wins over the suspend window that just closed.
-			name:       "overlapping extend and suspend: suspend closing is blamed on the extend",
+			// Pins the documented precedence: the state entered (replace
+			// hibernation) wins over the awake window that just closed.
+			name:       "overlapping replace and awake: awake closing is blamed on replace",
 			timezone:   "UTC",
 			at:         at("2026-10-05T14:00:00", "UTC"),
 			exceptions: overlapping(),
-			wantCause:  "extend exception wide-ext",
-			wantName:   "wide-ext",
+			wantCause:  "replace exception wide-rep",
+			wantName:   "wide-rep",
 		},
 		{
-			name:       "Asia/Jakarta suspend window is matched in plan-local time",
+			name:       "Asia/Jakarta awake window is matched in plan-local time",
 			timezone:   "Asia/Jakarta",
 			at:         time.Date(2026, 10, 5, 15, 0, 0, 0, time.UTC), // 22:00 WIB
-			exceptions: []*Exception{lateSuspend("Asia/Jakarta")},
-			wantCause:  "suspend exception late-deploy",
+			exceptions: []*Exception{lateAwake("Asia/Jakarta")},
+			wantCause:  "awake exception late-deploy",
 			wantName:   "late-deploy",
 		},
 		{
-			name:       "Asia/Jakarta base hibernate is not blamed on a valid suspend",
+			name:       "Asia/Jakarta base hibernate is not blamed on a valid awake exception",
 			timezone:   "Asia/Jakarta",
 			at:         time.Date(2026, 10, 5, 13, 0, 0, 0, time.UTC), // 20:00 WIB
-			exceptions: []*Exception{lateSuspend("Asia/Jakarta")},
+			exceptions: []*Exception{lateAwake("Asia/Jakarta")},
 			wantCause:  "base schedule",
 		},
 	}
@@ -617,12 +571,12 @@ func TestComputeTimeline(t *testing.T) {
 		assert.Equal(t, TimelineLayerActive, segs[2].Layer)
 	})
 
-	t.Run("extend exception mid-day", func(t *testing.T) {
+	t.Run("legacy removed extend exception ignored in timeline", func(t *testing.T) {
 		from := time.Date(2026, 10, 5, 10, 0, 0, 0, time.UTC)
 		to := time.Date(2026, 10, 5, 18, 0, 0, 0, time.UTC)
 		ext := &Exception{
-			Name:       "ext-noon",
-			Type:       ExceptionExtend,
+			Name:       "ext-legacy",
+			Type:       ExceptionType("extend"),
 			ValidFrom:  time.Date(2026, 10, 5, 11, 0, 0, 0, time.UTC),
 			ValidUntil: time.Date(2026, 10, 5, 16, 0, 0, 0, time.UTC),
 			Windows:    []OffHourWindow{{Start: "12:00", End: "14:00", DaysOfWeek: []string{"MON"}}},
@@ -631,41 +585,35 @@ func TestComputeTimeline(t *testing.T) {
 		segs, err := ComputeTimeline(from, to, base, "UTC", []*Exception{ext})
 		require.NoError(t, err)
 		assertContinuousTimeline(t, from, to, segs)
-		require.Len(t, segs, 3)
-
+		require.Len(t, segs, 1)
 		assert.Equal(t, TimelineStateActive, segs[0].EffectiveState)
-		assert.Equal(t, TimelineStateHibernated, segs[1].EffectiveState)
-		assert.Equal(t, TimelineLayerExtend, segs[1].Layer)
-		assert.Equal(t, "ext-noon", segs[1].ExceptionName)
-		assert.Equal(t, time.Date(2026, 10, 5, 12, 0, 0, 0, time.UTC), segs[1].Start)
-		assert.Equal(t, time.Date(2026, 10, 5, 14, 0, 0, 0, time.UTC), segs[1].End)
-		assert.Equal(t, TimelineStateActive, segs[2].EffectiveState)
+		assert.Equal(t, TimelineLayerActive, segs[0].Layer)
 	})
 
-	t.Run("suspend exception carves out hibernation and does not bleed past ValidUntil", func(t *testing.T) {
+	t.Run("awake exception carves out hibernation and does not bleed past ValidUntil", func(t *testing.T) {
 		from := time.Date(2026, 10, 5, 20, 0, 0, 0, time.UTC) // Mon 20:00
 		to := time.Date(2026, 10, 6, 6, 0, 0, 0, time.UTC)    // Tue 06:00
-		sus := &Exception{
+		awake := &Exception{
 			Name:       "hotfix-wake",
-			Type:       ExceptionSuspend,
+			Type:       ExceptionAwake,
 			ValidFrom:  time.Date(2026, 10, 5, 22, 0, 0, 0, time.UTC),
 			ValidUntil: time.Date(2026, 10, 5, 23, 30, 0, 0, time.UTC),
 			Windows:    []OffHourWindow{{Start: "21:00", End: "02:00", DaysOfWeek: []string{"MON", "TUE"}}},
 		}
 
-		segs, err := ComputeTimeline(from, to, base, "UTC", []*Exception{sus})
+		segs, err := ComputeTimeline(from, to, base, "UTC", []*Exception{awake})
 		require.NoError(t, err)
 		assertContinuousTimeline(t, from, to, segs)
 		require.Len(t, segs, 3)
 
-		// 20:00-22:00 base hibernated (suspend ValidFrom starts at 22:00)
+		// 20:00-22:00 base hibernated (awake ValidFrom starts at 22:00)
 		assert.Equal(t, TimelineStateHibernated, segs[0].EffectiveState)
 		assert.Equal(t, TimelineLayerBase, segs[0].Layer)
 		assert.Equal(t, time.Date(2026, 10, 5, 22, 0, 0, 0, time.UTC), segs[0].End)
 
-		// 22:00-23:30 active via suspend; expires cleanly at ValidUntil 23:30 even though window ends 02:00
+		// 22:00-23:30 active via awake; expires cleanly at ValidUntil 23:30 even though window ends 02:00
 		assert.Equal(t, TimelineStateActive, segs[1].EffectiveState)
-		assert.Equal(t, TimelineLayerSuspend, segs[1].Layer)
+		assert.Equal(t, TimelineLayerAwake, segs[1].Layer)
 		assert.Equal(t, "hotfix-wake", segs[1].ExceptionName)
 		assert.Equal(t, time.Date(2026, 10, 5, 23, 30, 0, 0, time.UTC), segs[1].End)
 

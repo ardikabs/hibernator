@@ -553,7 +553,7 @@ type ExceptionReference struct {
 	// Name of the ScheduleException.
 	Name string `json:"name"`
 
-	// Type of the exception (extend, suspend, replace).
+	// Type of the exception (awake, replace, or deprecated alias suspend).
 	Type ExceptionType `json:"type"`
 
 	// ValidFrom is when the exception period starts.

@@ -99,7 +99,7 @@ func genFlipCase(rng *rand.Rand) flipCase {
 		c.windows = append(c.windows, genFlipWindow(rng))
 	}
 	for i := 0; i < rng.Intn(3); i++ {
-		typ := []ExceptionType{ExceptionExtend, ExceptionSuspend, ExceptionReplace}[rng.Intn(3)]
+		typ := []ExceptionType{ExceptionAwake, ExceptionSuspend, ExceptionReplace}[rng.Intn(3)]
 		from := c.start.Add(time.Duration(rng.Intn(48*4)-8) * flipSampleStep)
 		exc := &Exception{
 			Name:       fmt.Sprintf("exc-%d", i),
@@ -110,7 +110,7 @@ func genFlipCase(rng *rand.Rand) flipCase {
 		for j := 0; j <= rng.Intn(2); j++ {
 			exc.Windows = append(exc.Windows, genFlipWindow(rng))
 		}
-		if typ == ExceptionSuspend && rng.Intn(2) == 0 {
+		if typ.IsAwake() && rng.Intn(2) == 0 {
 			exc.LeadTime = time.Duration(1+rng.Intn(8)) * flipSampleStep
 		}
 		c.excs = append(c.excs, exc)

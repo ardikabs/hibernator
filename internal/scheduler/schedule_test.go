@@ -364,7 +364,24 @@ func TestScheduleEvaluator_Evaluate(t *testing.T) {
 			wantState:     "hibernated",
 		},
 		{
-			name:        "suspend exception - keep awake during normally hibernated time",
+			name:        "awake exception - keep awake during normally hibernated time",
+			baseWindows: baseWindows,
+			timezone:    "UTC",
+			exception: &Exception{
+				Type:       ExceptionAwake,
+				ValidFrom:  time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+				ValidUntil: time.Date(2026, 12, 31, 23, 59, 59, 0, time.UTC),
+				Windows: []OffHourWindow{
+					{Start: "21:00", End: "02:00", DaysOfWeek: []string{"WED"}},
+				},
+			},
+			// Wednesday 11 PM UTC - normally hibernated, but in awake window
+			now:           time.Date(2026, 1, 28, 23, 0, 0, 0, time.UTC),
+			wantHibernate: false,
+			wantState:     "active",
+		},
+		{
+			name:        "deprecated suspend alias - behaves identically to awake",
 			baseWindows: baseWindows,
 			timezone:    "UTC",
 			exception: &Exception{
@@ -375,34 +392,50 @@ func TestScheduleEvaluator_Evaluate(t *testing.T) {
 					{Start: "21:00", End: "02:00", DaysOfWeek: []string{"WED"}},
 				},
 			},
-			// Wednesday 11 PM UTC - normally hibernated, but in suspension window
 			now:           time.Date(2026, 1, 28, 23, 0, 0, 0, time.UTC),
 			wantHibernate: false,
 			wantState:     "active",
 		},
 		{
-			name:        "suspend exception - hibernate outside suspension window",
+			name:        "legacy removed extend exception - ignored during evaluation",
 			baseWindows: baseWindows,
 			timezone:    "UTC",
 			exception: &Exception{
-				Type:       ExceptionSuspend,
+				Type:       ExceptionType("extend"),
+				ValidFrom:  time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+				ValidUntil: time.Date(2026, 12, 31, 23, 59, 59, 0, time.UTC),
+				Windows: []OffHourWindow{
+					{Start: "09:00", End: "17:00", DaysOfWeek: []string{"WED"}},
+				},
+			},
+			// Wednesday 2 PM UTC - base is active; legacy extend must be ignored.
+			now:           time.Date(2026, 1, 28, 14, 0, 0, 0, time.UTC),
+			wantHibernate: false,
+			wantState:     "active",
+		},
+		{
+			name:        "awake exception - hibernate outside awake window",
+			baseWindows: baseWindows,
+			timezone:    "UTC",
+			exception: &Exception{
+				Type:       ExceptionAwake,
 				ValidFrom:  time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
 				ValidUntil: time.Date(2026, 12, 31, 23, 59, 59, 0, time.UTC),
 				Windows: []OffHourWindow{
 					{Start: "21:00", End: "23:00", DaysOfWeek: []string{"WED"}},
 				},
 			},
-			// Wednesday 11:30 PM UTC - outside suspension window (ends at 23:00)
+			// Wednesday 11:30 PM UTC - outside awake window (ends at 23:00)
 			now:           time.Date(2026, 1, 28, 23, 30, 0, 0, time.UTC),
 			wantHibernate: true,
 			wantState:     "hibernated",
 		},
 		{
-			name:        "suspend with lead time - prevent hibernation in lead time window",
+			name:        "awake with lead time - prevent hibernation in lead time window",
 			baseWindows: baseWindows,
 			timezone:    "UTC",
 			exception: &Exception{
-				Type:       ExceptionSuspend,
+				Type:       ExceptionAwake,
 				ValidFrom:  time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
 				ValidUntil: time.Date(2026, 12, 31, 23, 59, 59, 0, time.UTC),
 				LeadTime:   1 * time.Hour,
@@ -410,7 +443,7 @@ func TestScheduleEvaluator_Evaluate(t *testing.T) {
 					{Start: "21:00", End: "02:00", DaysOfWeek: []string{"WED"}},
 				},
 			},
-			// Wednesday 8:30 PM UTC - in lead time window (1h before 21:00 suspension)
+			// Wednesday 8:30 PM UTC - in lead time window (1h before 21:00 awake window)
 			now:           time.Date(2026, 1, 28, 20, 30, 0, 0, time.UTC),
 			wantHibernate: false, // Lead time prevents hibernation
 			wantState:     "active",
@@ -438,7 +471,7 @@ func TestScheduleEvaluator_Evaluate(t *testing.T) {
 			baseWindows: baseWindows,
 			timezone:    "UTC",
 			exception: &Exception{
-				Type:       ExceptionSuspend,
+				Type:       ExceptionAwake,
 				ValidFrom:  time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC),
 				ValidUntil: time.Date(2025, 12, 31, 23, 59, 59, 0, time.UTC), // Expired
 				Windows: []OffHourWindow{
@@ -543,11 +576,11 @@ func TestScheduleEvaluator_Evaluate(t *testing.T) {
 			wantState:     "active",
 		},
 		{
-			name:        "suspend exception in boundary time - should prevent hibernation at boundary",
+			name:        "awake exception in boundary time - should prevent hibernation at boundary",
 			baseWindows: baseWindows,
 			timezone:    "UTC",
 			exception: &Exception{
-				Type:       ExceptionSuspend,
+				Type:       ExceptionAwake,
 				ValidFrom:  time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
 				ValidUntil: time.Date(2026, 12, 31, 23, 59, 59, 0, time.UTC), // Expired
 				Windows: []OffHourWindow{
@@ -585,12 +618,12 @@ func TestScheduleEvaluator_Evaluate(t *testing.T) {
 	}
 }
 
-// TestSuspend_NextHibernateForwardLook is a regression test for the case where
-// nextHibernate falls inside a suspension window and must be advanced past the
-// suspension end. Previously this caused ComputeUpcomingEvents (used by
+// TestAwake_NextHibernateForwardLook is a regression test for the case where
+// nextHibernate falls inside an awake window and must be advanced past the
+// awake window end. Previously this caused ComputeUpcomingEvents (used by
 // kubectl-hibernator preview) to emit two Hibernate events: one at the base window
-// start and one at the suspension end.
-func TestSuspend_NextHibernateForwardLook(t *testing.T) {
+// start and one at the awake window end.
+func TestAwake_NextHibernateForwardLook(t *testing.T) {
 	baseWindows := []OffHourWindow{
 		{Start: "20:00", End: "06:00", DaysOfWeek: []string{"MON", "TUE", "WED", "THU", "FRI"}},
 	}
@@ -608,33 +641,33 @@ func TestSuspend_NextHibernateForwardLook(t *testing.T) {
 		wantNextHibernate time.Time
 	}{
 		{
-			// Suspend window starts exactly at the base hibernate time (20:00).
-			// nextHibernate must be advanced to the suspension end (23:00) so the
+			// Awake window starts exactly at the base hibernate time (20:00).
+			// nextHibernate must be advanced to the awake window end (23:00) so the
 			// preview only shows one Hibernate event at 23:00.
-			name: "suspend coincides with base hibernate start - nextHibernate advanced to suspension end",
+			name: "awake coincides with base hibernate start - nextHibernate advanced to awake end",
 			exceptions: func() []*Exception {
 				vf, vu := alwaysValid()
 				return []*Exception{{
-					Type: ExceptionSuspend, ValidFrom: vf, ValidUntil: vu,
+					Type: ExceptionAwake, ValidFrom: vf, ValidUntil: vu,
 					Windows: []OffHourWindow{
 						{Start: "20:00", End: "23:00", DaysOfWeek: []string{"MON", "TUE", "WED", "THU", "FRI"}},
 					},
 				}}
 			}(),
-			// Thu 14:10 UTC — active, next base hibernate is 20:00 which falls inside the suspend window
+			// Thu 14:10 UTC — active, next base hibernate is 20:00 which falls inside the awake window
 			now:               time.Date(2026, 3, 26, 14, 10, 0, 0, time.UTC),
 			wantHibernate:     false,
 			wantNextHibernate: time.Date(2026, 3, 26, 23, 0, 0, 0, time.UTC),
 		},
 		{
-			// Suspend window starts after the base hibernate time (21:00 vs 20:00).
+			// Awake window starts after the base hibernate time (21:00 vs 20:00).
 			// nextHibernate must remain at 20:00 because that time is NOT inside the
-			// suspension window, so the base hibernate event is valid.
-			name: "suspend starts after base hibernate - nextHibernate unchanged",
+			// awake window, so the base hibernate event is valid.
+			name: "awake starts after base hibernate - nextHibernate unchanged",
 			exceptions: func() []*Exception {
 				vf, vu := alwaysValid()
 				return []*Exception{{
-					Type: ExceptionSuspend, ValidFrom: vf, ValidUntil: vu,
+					Type: ExceptionAwake, ValidFrom: vf, ValidUntil: vu,
 					Windows: []OffHourWindow{
 						{Start: "21:00", End: "23:00", DaysOfWeek: []string{"MON", "TUE", "WED", "THU", "FRI"}},
 					},
@@ -646,30 +679,26 @@ func TestSuspend_NextHibernateForwardLook(t *testing.T) {
 			wantNextHibernate: time.Date(2026, 3, 26, 20, 0, 0, 0, time.UTC),
 		},
 		{
-			// extend+suspend path (applySuspendCarveOut): the same forward-look must apply.
-			// extend adds 10:00-13:00 Thu; suspend covers 20:00-23:00 weekdays.
-			// At 14:10 the extend window has passed; nextHibernate from the extended base is
-			// 20:00 today which falls inside the suspend window → must advance to 23:00.
-			name: "extend+suspend - coinciding suspend start advances nextHibernate past suspension end",
+			// replace+awake path: the same forward-look must apply.
+			name: "replace+awake - coinciding awake start advances nextHibernate past awake end",
 			exceptions: func() []*Exception {
 				vf, vu := alwaysValid()
 				return []*Exception{
 					{
-						Type: ExceptionExtend, ValidFrom: vf, ValidUntil: vu,
+						Type: ExceptionReplace, ValidFrom: vf, ValidUntil: vu,
 						Windows: []OffHourWindow{
 							{Start: "10:00", End: "13:00", DaysOfWeek: []string{"THU"}},
+							{Start: "20:00", End: "06:00", DaysOfWeek: []string{"MON", "TUE", "WED", "THU", "FRI"}},
 						},
 					},
 					{
-						Type: ExceptionSuspend, ValidFrom: vf, ValidUntil: vu,
+						Type: ExceptionAwake, ValidFrom: vf, ValidUntil: vu,
 						Windows: []OffHourWindow{
 							{Start: "20:00", End: "23:00", DaysOfWeek: []string{"MON", "TUE", "WED", "THU", "FRI"}},
 						},
 					},
 				}
 			}(),
-			// Thu 14:10 UTC — extend window already passed; next hibernate is base 20:00
-			// which falls inside the suspend window → should advance to 23:00
 			now:               time.Date(2026, 3, 26, 14, 10, 0, 0, time.UTC),
 			wantHibernate:     false,
 			wantNextHibernate: time.Date(2026, 3, 26, 23, 0, 0, 0, time.UTC),
@@ -688,18 +717,18 @@ func TestSuspend_NextHibernateForwardLook(t *testing.T) {
 	}
 }
 
-// TestSuspend_NextWakeUpHonorsLeadTime pins NextWakeUpTime to the instant
-// ShouldHibernate actually flips. A suspend lead time wakes a hibernated plan
-// LeadTime before the suspension window opens, so advertising the window start
+// TestAwake_NextWakeUpHonorsLeadTime pins NextWakeUpTime to the instant
+// ShouldHibernate actually flips. An awake lead time wakes a hibernated plan
+// LeadTime before the awake window opens, so advertising the window start
 // makes the controller requeue (and the projection report) the wake-up late.
-func TestSuspend_NextWakeUpHonorsLeadTime(t *testing.T) {
+func TestAwake_NextWakeUpHonorsLeadTime(t *testing.T) {
 	validFrom := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	validUntil := time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC)
 	allDays := []string{"MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"}
 
-	suspend := func(lead time.Duration) []*Exception {
+	awake := func(lead time.Duration) []*Exception {
 		return []*Exception{{
-			Type: ExceptionSuspend, ValidFrom: validFrom, ValidUntil: validUntil, LeadTime: lead,
+			Type: ExceptionAwake, ValidFrom: validFrom, ValidUntil: validUntil, LeadTime: lead,
 			Windows: []OffHourWindow{{Start: "09:00", End: "10:45", DaysOfWeek: allDays}},
 		}}
 	}
@@ -711,7 +740,7 @@ func TestSuspend_NextWakeUpHonorsLeadTime(t *testing.T) {
 		wantNextWake time.Time
 	}{
 		{
-			// Base stays hibernated past the suspension start (wakes 09:30), so the
+			// Base stays hibernated past the awake start (wakes 09:30), so the
 			// lead time pulls the wake-up forward to 09:00 - 1h30 = 07:30.
 			name:         "wake-up moves to lead-time start",
 			base:         []OffHourWindow{{Start: "12:30", End: "09:30", DaysOfWeek: allDays}},
@@ -737,16 +766,16 @@ func TestSuspend_NextWakeUpHonorsLeadTime(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			now := time.Date(2026, 10, 12, 0, 30, 0, 0, time.UTC)
-			result, err := NewScheduleEvaluator(clocktesting.NewFakeClock(now)).Evaluate(tt.base, "UTC", suspend(tt.lead))
+			result, err := NewScheduleEvaluator(clocktesting.NewFakeClock(now)).Evaluate(tt.base, "UTC", awake(tt.lead))
 			require.NoError(t, err)
 			require.True(t, result.ShouldHibernate, "plan starts hibernated")
 			assert.Equal(t, tt.wantNextWake, result.NextWakeUpTime.UTC())
 
 			// The advertised edge must be a real flip: hibernated just before it,
 			// awake at it.
-			before, err := NewScheduleEvaluator(clocktesting.NewFakeClock(tt.wantNextWake.Add(-time.Minute))).Evaluate(tt.base, "UTC", suspend(tt.lead))
+			before, err := NewScheduleEvaluator(clocktesting.NewFakeClock(tt.wantNextWake.Add(-time.Minute))).Evaluate(tt.base, "UTC", awake(tt.lead))
 			require.NoError(t, err)
-			at, err := NewScheduleEvaluator(clocktesting.NewFakeClock(tt.wantNextWake)).Evaluate(tt.base, "UTC", suspend(tt.lead))
+			at, err := NewScheduleEvaluator(clocktesting.NewFakeClock(tt.wantNextWake)).Evaluate(tt.base, "UTC", awake(tt.lead))
 			require.NoError(t, err)
 			assert.True(t, before.ShouldHibernate, "hibernated one minute before the edge")
 			assert.False(t, at.ShouldHibernate, "awake at the edge")
@@ -754,11 +783,11 @@ func TestSuspend_NextWakeUpHonorsLeadTime(t *testing.T) {
 	}
 }
 
-// TestSuspend_NextHibernateInLeadWindowIsSuspensionEnd pins NextHibernateTime
-// while a suspend lead time holds the plan awake before the window has opened.
+// TestAwake_NextHibernateInLeadWindowIsAwakeEnd pins NextHibernateTime
+// while an awake lead time holds the plan awake before the window has opened.
 // The next flip is the end of the upcoming window; reporting the base's next
 // hibernate instead leaves the plan awake for hours after the window closes.
-func TestSuspend_NextHibernateInLeadWindowIsSuspensionEnd(t *testing.T) {
+func TestAwake_NextHibernateInLeadWindowIsAwakeEnd(t *testing.T) {
 	validFrom := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	validUntil := time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC)
 	allDays := []string{"MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"}
@@ -766,7 +795,7 @@ func TestSuspend_NextHibernateInLeadWindowIsSuspensionEnd(t *testing.T) {
 	tests := []struct {
 		name     string
 		base     OffHourWindow
-		suspend  OffHourWindow
+		awake    OffHourWindow
 		lead     time.Duration
 		now      time.Time
 		wantNext time.Time
@@ -776,7 +805,7 @@ func TestSuspend_NextHibernateInLeadWindowIsSuspensionEnd(t *testing.T) {
 			// 19:15-20:45, after which the base hibernates the plan again.
 			name:     "woken by lead time - hibernate at window end",
 			base:     OffHourWindow{Start: "04:15", End: "21:45", DaysOfWeek: allDays},
-			suspend:  OffHourWindow{Start: "19:15", End: "20:45", DaysOfWeek: allDays},
+			awake:    OffHourWindow{Start: "19:15", End: "20:45", DaysOfWeek: allDays},
 			lead:     30 * time.Minute,
 			now:      time.Date(2026, 10, 13, 18, 50, 0, 0, time.UTC),
 			wantNext: time.Date(2026, 10, 13, 20, 45, 0, 0, time.UTC),
@@ -786,7 +815,7 @@ func TestSuspend_NextHibernateInLeadWindowIsSuspensionEnd(t *testing.T) {
 			// 21:00); the plan hibernates once the window closes at 23:00.
 			name:     "hibernation held back by lead time - hibernate at window end",
 			base:     OffHourWindow{Start: "20:00", End: "06:00", DaysOfWeek: allDays},
-			suspend:  OffHourWindow{Start: "21:00", End: "23:00", DaysOfWeek: allDays},
+			awake:    OffHourWindow{Start: "21:00", End: "23:00", DaysOfWeek: allDays},
 			lead:     time.Hour,
 			now:      time.Date(2026, 10, 13, 20, 30, 0, 0, time.UTC),
 			wantNext: time.Date(2026, 10, 13, 23, 0, 0, 0, time.UTC),
@@ -796,8 +825,8 @@ func TestSuspend_NextHibernateInLeadWindowIsSuspensionEnd(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			exc := []*Exception{{
-				Type: ExceptionSuspend, ValidFrom: validFrom, ValidUntil: validUntil, LeadTime: tt.lead,
-				Windows: []OffHourWindow{tt.suspend},
+				Type: ExceptionAwake, ValidFrom: validFrom, ValidUntil: validUntil, LeadTime: tt.lead,
+				Windows: []OffHourWindow{tt.awake},
 			}}
 			eval := func(at time.Time) *EvaluationResult {
 				r, err := NewScheduleEvaluator(clocktesting.NewFakeClock(at)).Evaluate([]OffHourWindow{tt.base}, "UTC", exc)
@@ -809,108 +838,6 @@ func TestSuspend_NextHibernateInLeadWindowIsSuspensionEnd(t *testing.T) {
 			require.False(t, result.ShouldHibernate, "lead window keeps the plan awake")
 			assert.Equal(t, tt.wantNext, result.NextHibernateTime.UTC())
 			assert.True(t, eval(tt.wantNext).ShouldHibernate, "hibernated at the advertised edge")
-		})
-	}
-}
-
-// TestExtend_NextWakeUpSkipsIntoExtendWindow is a regression test for the case where
-// the base schedule wakeup falls at the start of an extend window.
-// Previously evaluateExtend picked min(base.nextWakeUp, extend.nextWakeUp) which produced
-// a spurious WakeUp event immediately followed by a re-Hibernate in ComputeUpcomingEvents.
-// The correct nextWakeUp is the extend window's own end when the base wakeup is consumed by it.
-func TestExtend_NextWakeUpSkipsIntoExtendWindow(t *testing.T) {
-	// Base: 20:00–06:00 weekdays.
-	baseWindows := []OffHourWindow{
-		{Start: "20:00", End: "06:00", DaysOfWeek: []string{"MON", "TUE", "WED", "THU", "FRI"}},
-	}
-
-	alwaysValid := func() (time.Time, time.Time) {
-		return time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
-			time.Date(2026, 12, 31, 23, 59, 59, 0, time.UTC)
-	}
-
-	tests := []struct {
-		name              string
-		exceptions        []*Exception
-		now               time.Time
-		wantHibernate     bool
-		wantNextWakeUp    time.Time
-		wantNextHibernate time.Time
-	}{
-		{
-			// Base wakes at 06:00; extend is 06:00–13:00 (immediately re-hibernates).
-			// Without suspend: nextWakeUp must be 13:00 (extend end), not 06:00.
-			name: "extend starts at base wakeup - nextWakeUp advanced to extend end",
-			exceptions: func() []*Exception {
-				vf, vu := alwaysValid()
-				return []*Exception{{
-					Type: ExceptionExtend, ValidFrom: vf, ValidUntil: vu,
-					Windows: []OffHourWindow{
-						{Start: "06:00", End: "13:00", DaysOfWeek: []string{"MON", "TUE", "WED", "THU", "FRI"}},
-					},
-				}}
-			}(),
-			// Thu 20:30 UTC — base hibernated, base wakeup is 06:00 tomorrow (inside extend)
-			now:               time.Date(2026, 3, 26, 20, 30, 0, 0, time.UTC),
-			wantHibernate:     true,
-			wantNextWakeUp:    time.Date(2026, 3, 27, 13, 0, 0, 0, time.UTC),
-			wantNextHibernate: time.Date(2026, 3, 26, 20, 0, 0, 0, time.UTC), // past already, cron gives tomorrow
-		},
-		{
-			// Extend+suspend: base wakes at 06:00 → extend (06:00–13:00) re-hibernates →
-			// suspend (08:00–11:00) carves out → true nextWakeUp is suspend start: 08:00.
-			name: "extend+suspend - base wakeup consumed by extend, nextWakeUp is suspend start",
-			exceptions: func() []*Exception {
-				vf, vu := alwaysValid()
-				return []*Exception{
-					{
-						Type: ExceptionExtend, ValidFrom: vf, ValidUntil: vu,
-						Windows: []OffHourWindow{
-							{Start: "06:00", End: "13:00", DaysOfWeek: []string{"MON", "TUE", "WED", "THU", "FRI"}},
-						},
-					},
-					{
-						Type: ExceptionSuspend, ValidFrom: vf, ValidUntil: vu,
-						Windows: []OffHourWindow{
-							{Start: "08:00", End: "11:00", DaysOfWeek: []string{"MON", "TUE", "WED", "THU", "FRI"}},
-						},
-					},
-				}
-			}(),
-			// Thu 20:30 UTC — hibernated; suspend starts at 08:00 tomorrow which is earlier
-			// than extend's 13:00, so suspend wins as nextWakeUp.
-			now:            time.Date(2026, 3, 26, 20, 30, 0, 0, time.UTC),
-			wantHibernate:  true,
-			wantNextWakeUp: time.Date(2026, 3, 27, 8, 0, 0, 0, time.UTC),
-		},
-		{
-			// Extend starts well after base wakeup: base wakes at 06:00, extend is 09:00–13:00.
-			// The 06:00 wakeup is a genuine gap (not inside any extend window), so it stays.
-			name: "extend starts after base wakeup - nextWakeUp unchanged at base wakeup",
-			exceptions: func() []*Exception {
-				vf, vu := alwaysValid()
-				return []*Exception{{
-					Type: ExceptionExtend, ValidFrom: vf, ValidUntil: vu,
-					Windows: []OffHourWindow{
-						{Start: "09:00", End: "13:00", DaysOfWeek: []string{"MON", "TUE", "WED", "THU", "FRI"}},
-					},
-				}}
-			}(),
-			// Thu 20:30 UTC — hibernated; base wakeup 06:00 is genuinely before extend 09:00
-			now:            time.Date(2026, 3, 26, 20, 30, 0, 0, time.UTC),
-			wantHibernate:  true,
-			wantNextWakeUp: time.Date(2026, 3, 27, 6, 0, 0, 0, time.UTC),
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			evaluator := NewScheduleEvaluator(clocktesting.NewFakeClock(tt.now))
-			result, err := evaluator.Evaluate(baseWindows, "UTC", tt.exceptions)
-			require.NoError(t, err)
-
-			assert.Equal(t, tt.wantHibernate, result.ShouldHibernate, "ShouldHibernate mismatch")
-			assert.Equal(t, tt.wantNextWakeUp.UTC(), result.NextWakeUpTime.UTC(), "NextWakeUpTime mismatch")
 		})
 	}
 }
@@ -1606,51 +1533,48 @@ func TestEvaluate_MultiException(t *testing.T) {
 			wantState:     "active",
 		},
 		{
-			name:        "extend+suspend non-colliding - extend on Wed, suspend on Thu night",
+			name:        "replace+awake non-colliding - replace on Wed, awake on Thu night",
 			baseWindows: baseWindows,
 			timezone:    "UTC",
 			exceptions: func() []*Exception {
 				vf, vu := alwaysValid()
 				return []*Exception{
 					{
-						Type: ExceptionExtend, ValidFrom: vf, ValidUntil: vu,
+						Type: ExceptionReplace, ValidFrom: vf, ValidUntil: vu,
 						Windows: []OffHourWindow{
 							{Start: "00:00", End: "23:59", DaysOfWeek: []string{"WED"}},
 						},
 					},
 					{
-						Type: ExceptionSuspend, ValidFrom: vf, ValidUntil: vu,
+						Type: ExceptionAwake, ValidFrom: vf, ValidUntil: vu,
 						Windows: []OffHourWindow{
 							{Start: "23:00", End: "03:00", DaysOfWeek: []string{"THU"}},
 						},
 					},
 				}
 			}(),
-			// Wed 14:00 — base says active, but extend says hibernate (full day Wed)
+			// Wed 14:00 — base says active, but replace says hibernate (full day Wed)
 			now:           time.Date(2026, 1, 28, 14, 0, 0, 0, time.UTC),
 			wantHibernate: true,
 			wantState:     "hibernated",
 		},
 		{
-			// Regression: extend on Wed, suspend on Thu with a large LeadTime that
-			// would reach back into Wednesday if evaluateSuspend were called blindly.
-			// The fix (isSuspendContextActive) must route through evaluateExtend on
-			// Wednesday so the lead-time window for Thursday does NOT prevents
-			// extend-driven hibernation on Wednesday.
-			name:        "extend+suspend non-colliding - large suspend leadtime must not bleed into extend day",
+			// Regression: replace on Wed, awake on Thu with a large LeadTime that
+			// would reach back into Wednesday if called blindly.
+			name:        "replace+awake non-colliding - large awake leadtime must not bleed into replace day",
 			baseWindows: baseWindows,
 			timezone:    "UTC",
 			exceptions: func() []*Exception {
 				vf, vu := alwaysValid()
 				return []*Exception{
 					{
-						Type: ExceptionExtend, ValidFrom: vf, ValidUntil: vu,
+						Type: ExceptionReplace, ValidFrom: vf, ValidUntil: vu,
 						Windows: []OffHourWindow{
 							{Start: "08:00", End: "18:00", DaysOfWeek: []string{"WED"}},
 						},
 					},
 					{
-						Type:      ExceptionSuspend,
+						Type:      ExceptionAwake,
 						ValidFrom: vf, ValidUntil: vu,
 						LeadTime: 20 * time.Hour, // 20 h lead time reaches back to Wed 13:00 for Thu 09:00
 						Windows: []OffHourWindow{
@@ -1659,34 +1583,34 @@ func TestEvaluate_MultiException(t *testing.T) {
 					},
 				}
 			}(),
-			// Wed 15:00 — extend window 08:00-18:00 is active; suspend's 20 h lead
+			// Wed 15:00 — replace window 08:00-18:00 is active; awake's 20 h lead
 			// time would start at Wed 13:00, but it must NOT suppress Wed hibernation.
 			now:           time.Date(2026, 1, 28, 15, 0, 0, 0, time.UTC),
 			wantHibernate: true,
 			wantState:     "hibernated",
 		},
 		{
-			name:        "extend+suspend - suspend carves out from extended base",
+			name:        "replace+awake - awake carves out from replaced base",
 			baseWindows: baseWindows,
 			timezone:    "UTC",
 			exceptions: func() []*Exception {
 				vf, vu := alwaysValid()
 				return []*Exception{
 					{
-						Type: ExceptionExtend, ValidFrom: vf, ValidUntil: vu,
+						Type: ExceptionReplace, ValidFrom: vf, ValidUntil: vu,
 						Windows: []OffHourWindow{
 							{Start: "00:00", End: "23:59", DaysOfWeek: []string{"WED"}},
 						},
 					},
 					{
-						Type: ExceptionSuspend, ValidFrom: vf, ValidUntil: vu,
+						Type: ExceptionAwake, ValidFrom: vf, ValidUntil: vu,
 						Windows: []OffHourWindow{
 							{Start: "12:00", End: "14:00", DaysOfWeek: []string{"WED"}},
 						},
 					},
 				}
 			}(),
-			// Wed 13:00 — extend says hibernate all day, but suspend carves out 12:00-14:00
+			// Wed 13:00 — replace says hibernate all day, but awake carves out 12:00-14:00
 			now:           time.Date(2026, 1, 28, 13, 0, 0, 0, time.UTC),
 			wantHibernate: false,
 			wantState:     "active",
@@ -1733,33 +1657,7 @@ func TestEvaluate_MultiException(t *testing.T) {
 			wantState:     "active",
 		},
 		{
-			name:        "replace+extend - extend adds on top of replaced base",
-			baseWindows: baseWindows,
-			timezone:    "UTC",
-			exceptions: func() []*Exception {
-				vf, vu := alwaysValid()
-				return []*Exception{
-					{
-						Type: ExceptionReplace, ValidFrom: vf, ValidUntil: vu,
-						Windows: []OffHourWindow{
-							{Start: "10:00", End: "14:00", DaysOfWeek: []string{"WED"}},
-						},
-					},
-					{
-						Type: ExceptionExtend, ValidFrom: vf, ValidUntil: vu,
-						Windows: []OffHourWindow{
-							{Start: "18:00", End: "20:00", DaysOfWeek: []string{"WED"}},
-						},
-					},
-				}
-			}(),
-			// Wed 19:00 — replaced base is 10:00-14:00, extend adds 18:00-20:00
-			now:           time.Date(2026, 1, 28, 19, 0, 0, 0, time.UTC),
-			wantHibernate: true,
-			wantState:     "hibernated",
-		},
-		{
-			name:        "replace+suspend - suspend carves out from replaced base",
+			name:        "replace+awake - awake carves out from overnight replaced base",
 			baseWindows: baseWindows,
 			timezone:    "UTC",
 			exceptions: func() []*Exception {
@@ -1772,20 +1670,20 @@ func TestEvaluate_MultiException(t *testing.T) {
 						},
 					},
 					{
-						Type: ExceptionSuspend, ValidFrom: vf, ValidUntil: vu,
+						Type: ExceptionAwake, ValidFrom: vf, ValidUntil: vu,
 						Windows: []OffHourWindow{
 							{Start: "22:00", End: "02:00", DaysOfWeek: []string{"WED"}},
 						},
 					},
 				}
 			}(),
-			// Wed 23:00 — replaced base says hibernate, but suspend carves out 22:00-02:00
+			// Wed 23:00 — replaced base says hibernate, but awake carves out 22:00-02:00
 			now:           time.Date(2026, 1, 28, 23, 0, 0, 0, time.UTC),
 			wantHibernate: false,
 			wantState:     "active",
 		},
 		{
-			name:        "replace+extend+suspend triple composition",
+			name:        "replace+awake+deprecated suspend merged cleanly",
 			baseWindows: baseWindows,
 			timezone:    "UTC",
 			exceptions: func() []*Exception {
@@ -1794,13 +1692,13 @@ func TestEvaluate_MultiException(t *testing.T) {
 					{
 						Type: ExceptionReplace, ValidFrom: vf, ValidUntil: vu,
 						Windows: []OffHourWindow{
-							{Start: "22:00", End: "04:00", DaysOfWeek: []string{"WED"}},
+							{Start: "10:00", End: "14:00", DaysOfWeek: []string{"WED"}},
 						},
 					},
 					{
-						Type: ExceptionExtend, ValidFrom: vf, ValidUntil: vu,
+						Type: ExceptionAwake, ValidFrom: vf, ValidUntil: vu,
 						Windows: []OffHourWindow{
-							{Start: "10:00", End: "12:00", DaysOfWeek: []string{"WED"}},
+							{Start: "10:30", End: "11:00", DaysOfWeek: []string{"WED"}},
 						},
 					},
 					{
@@ -1811,8 +1709,7 @@ func TestEvaluate_MultiException(t *testing.T) {
 					},
 				}
 			}(),
-			// Wed 11:15 — extendedBase = replace(22:00-04:00) + extend(10:00-12:00)
-			// suspend carves out 11:00-11:30 → should NOT hibernate
+			// Wed 11:15 — deprecated suspend alias merges with awake to carve out 11:00-11:30
 			now:           time.Date(2026, 1, 28, 11, 15, 0, 0, time.UTC),
 			wantHibernate: false,
 			wantState:     "active",
@@ -1823,7 +1720,7 @@ func TestEvaluate_MultiException(t *testing.T) {
 			timezone:    "UTC",
 			exceptions: []*Exception{
 				{
-					Type:       ExceptionSuspend,
+					Type:       ExceptionAwake,
 					ValidFrom:  time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC),
 					ValidUntil: time.Date(2025, 12, 31, 23, 59, 59, 0, time.UTC),
 					Windows: []OffHourWindow{
@@ -1838,79 +1735,79 @@ func TestEvaluate_MultiException(t *testing.T) {
 		},
 		// ── Multi-window evaluation (merged same-type exceptions) ───────────
 		{
-			name:        "two merged extend windows - inside first window",
+			name:        "two merged replace windows - inside first window",
 			baseWindows: baseWindows,
 			timezone:    "UTC",
 			exceptions: func() []*Exception {
 				vf, vu := alwaysValid()
 				return []*Exception{
 					{
-						Type: ExceptionExtend, ValidFrom: vf, ValidUntil: vu,
+						Type: ExceptionReplace, ValidFrom: vf, ValidUntil: vu,
 						Windows: []OffHourWindow{
 							{Start: "09:00", End: "12:00", DaysOfWeek: []string{"MON", "TUE", "WED", "THU", "FRI"}},
 						},
 					},
 					{
-						Type: ExceptionExtend, ValidFrom: vf, ValidUntil: vu,
+						Type: ExceptionReplace, ValidFrom: vf, ValidUntil: vu,
 						Windows: []OffHourWindow{
 							{Start: "14:00", End: "17:00", DaysOfWeek: []string{"MON", "TUE", "WED", "THU", "FRI"}},
 						},
 					},
 				}
 			}(),
-			// Wed 10:00 — inside extend-morning (09:00-12:00)
+			// Wed 10:00 — inside replace-morning (09:00-12:00)
 			now:           time.Date(2026, 1, 28, 10, 0, 0, 0, time.UTC),
 			wantHibernate: true,
 			wantState:     "hibernated",
 		},
 		{
-			name:        "two merged extend windows - inside second window",
+			name:        "two merged replace windows - inside second window",
 			baseWindows: baseWindows,
 			timezone:    "UTC",
 			exceptions: func() []*Exception {
 				vf, vu := alwaysValid()
 				return []*Exception{
 					{
-						Type: ExceptionExtend, ValidFrom: vf, ValidUntil: vu,
+						Type: ExceptionReplace, ValidFrom: vf, ValidUntil: vu,
 						Windows: []OffHourWindow{
 							{Start: "09:00", End: "12:00", DaysOfWeek: []string{"MON", "TUE", "WED", "THU", "FRI"}},
 						},
 					},
 					{
-						Type: ExceptionExtend, ValidFrom: vf, ValidUntil: vu,
+						Type: ExceptionReplace, ValidFrom: vf, ValidUntil: vu,
 						Windows: []OffHourWindow{
 							{Start: "14:00", End: "17:00", DaysOfWeek: []string{"MON", "TUE", "WED", "THU", "FRI"}},
 						},
 					},
 				}
 			}(),
-			// Wed 15:00 — inside extend-evening (14:00-17:00), was silently dropped before fix
+			// Wed 15:00 — inside replace-evening (14:00-17:00)
 			now:           time.Date(2026, 1, 28, 15, 0, 0, 0, time.UTC),
 			wantHibernate: true,
 			wantState:     "hibernated",
 		},
 		{
-			name:        "two merged extend windows - in gap between both",
+			name:        "two merged replace windows - in gap between both",
 			baseWindows: baseWindows,
 			timezone:    "UTC",
 			exceptions: func() []*Exception {
 				vf, vu := alwaysValid()
 				return []*Exception{
 					{
-						Type: ExceptionExtend, ValidFrom: vf, ValidUntil: vu,
+						Type: ExceptionReplace, ValidFrom: vf, ValidUntil: vu,
 						Windows: []OffHourWindow{
 							{Start: "09:00", End: "12:00", DaysOfWeek: []string{"MON", "TUE", "WED", "THU", "FRI"}},
 						},
 					},
 					{
-						Type: ExceptionExtend, ValidFrom: vf, ValidUntil: vu,
+						Type: ExceptionReplace, ValidFrom: vf, ValidUntil: vu,
 						Windows: []OffHourWindow{
 							{Start: "14:00", End: "17:00", DaysOfWeek: []string{"MON", "TUE", "WED", "THU", "FRI"}},
 						},
 					},
 				}
 			}(),
-			// Wed 13:00 — between extend-morning and extend-evening, base also says active
+			// Wed 13:00 — between replace-morning and replace-evening
 			now:           time.Date(2026, 1, 28, 13, 0, 0, 0, time.UTC),
 			wantHibernate: false,
 			wantState:     "active",

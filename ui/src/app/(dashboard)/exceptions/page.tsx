@@ -45,7 +45,7 @@ import {
 } from "@/lib/views/exceptions";
 
 const EXCEPTION_STATES: readonly ExceptionState[] = ["Active", "Pending", "Expired", "Detached"];
-const EXCEPTION_TYPES: readonly ExceptionType[] = ["extend", "suspend", "replace"];
+const EXCEPTION_TYPES: readonly ExceptionType[] = ["awake", "replace", "suspend"];
 const EXCEPTION_EVENT_PREFIXES = ["exception."] as const;
 
 interface ExceptionListMeta {
@@ -367,7 +367,7 @@ export default function ExceptionsOverviewPage() {
             <option value="">All types</option>
             {EXCEPTION_TYPES.map((type) => (
               <option key={type} value={type}>
-                {type}
+                {type === "suspend" ? "suspend (deprecated)" : type}
               </option>
             ))}
           </select>
@@ -437,8 +437,8 @@ export default function ExceptionsOverviewPage() {
         <div className="state-box">
           <p className="state-box__title">No ScheduleExceptions found</p>
           <p className="state-box__message">
-            No schedule overrides are currently configured. Create an exception to temporarily suspend, extend, or
-            replace a plan schedule.
+            No schedule overrides are currently configured. Create an exception to temporarily keep
+            awake or replace a plan schedule.
           </p>
           <div className="actions" style={{ justifyContent: "center" }}>
             <AppLink href="/exceptions/new" className="btn btn--primary">
@@ -519,7 +519,12 @@ export default function ExceptionsOverviewPage() {
 
                     <td>
                       <div className="stack" style={{ gap: "0.25rem" }}>
-                        <span className="tag">{exc.spec.type}</span>
+                        <div className="row" style={{ gap: "0.3rem" }}>
+                          <span className="tag">{exc.spec.type}</span>
+                          {exc.spec.type === "suspend" ? (
+                            <span className="tag tag--warn">deprecated</span>
+                          ) : null}
+                        </div>
                         <span className="muted" style={{ fontSize: "0.78rem" }}>
                           {exc.spec.windows.length} window{exc.spec.windows.length === 1 ? "" : "s"}
                           {exc.spec.leadTime ? `, lead ${exc.spec.leadTime}` : ""}

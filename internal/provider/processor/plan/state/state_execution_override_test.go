@@ -31,17 +31,17 @@ func TestBuildEffectivePlan_NoActiveException_ReturnsNil(t *testing.T) {
 	assert.Nil(t, ep)
 }
 
-func TestBuildEffectivePlan_SuspendException_ReturnsNil(t *testing.T) {
+func TestBuildEffectivePlan_AwakeException_ReturnsNil(t *testing.T) {
 	plan := basePlanForState("p", hibernatorv1alpha1.PhaseActive)
 	plan.Spec.Targets = []hibernatorv1alpha1.Target{
 		{Name: "db", Type: "rds"},
 	}
 
 	exc := &hibernatorv1alpha1.ScheduleException{
-		ObjectMeta: metav1.ObjectMeta{Name: "suspend-exc", Namespace: "default"},
+		ObjectMeta: metav1.ObjectMeta{Name: "awake-exc", Namespace: "default"},
 		Status:     hibernatorv1alpha1.ScheduleExceptionStatus{State: hibernatorv1alpha1.ExceptionStateActive},
 		Spec: hibernatorv1alpha1.ScheduleExceptionSpec{
-			Type:       hibernatorv1alpha1.ExceptionSuspend,
+			Type:       hibernatorv1alpha1.ExceptionAwake,
 			ValidFrom:  metav1.Time{Time: time.Now().Add(-24 * time.Hour)},
 			ValidUntil: metav1.Time{Time: time.Now().Add(24 * time.Hour)},
 			Windows:    []hibernatorv1alpha1.OffHourWindow{{Start: "00:00", End: "23:59", DaysOfWeek: []string{"MON"}}},
@@ -56,7 +56,7 @@ func TestBuildEffectivePlan_SuspendException_ReturnsNil(t *testing.T) {
 	st.PlanCtx.Exceptions = []hibernatorv1alpha1.ScheduleException{*exc}
 
 	ep := st.buildEffectivePlan(plan)
-	assert.Nil(t, ep, "suspend exceptions should not have effective plan")
+	assert.Nil(t, ep, "awake exceptions should not have effective plan")
 }
 
 func TestBuildEffectivePlan_ParameterOverride(t *testing.T) {
@@ -69,7 +69,7 @@ func TestBuildEffectivePlan_ParameterOverride(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "override-exc", Namespace: "default"},
 		Status:     hibernatorv1alpha1.ScheduleExceptionStatus{State: hibernatorv1alpha1.ExceptionStateActive},
 		Spec: hibernatorv1alpha1.ScheduleExceptionSpec{
-			Type:       hibernatorv1alpha1.ExceptionExtend,
+			Type:       hibernatorv1alpha1.ExceptionReplace,
 			ValidFrom:  metav1.Time{Time: time.Now().Add(-24 * time.Hour)},
 			ValidUntil: metav1.Time{Time: time.Now().Add(24 * time.Hour)},
 			Windows:    []hibernatorv1alpha1.OffHourWindow{{Start: "00:00", End: "23:59", DaysOfWeek: []string{"MON"}}},
@@ -107,7 +107,7 @@ func TestBuildEffectivePlan_DisabledTarget(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "override-exc", Namespace: "default"},
 		Status:     hibernatorv1alpha1.ScheduleExceptionStatus{State: hibernatorv1alpha1.ExceptionStateActive},
 		Spec: hibernatorv1alpha1.ScheduleExceptionSpec{
-			Type:       hibernatorv1alpha1.ExceptionExtend,
+			Type:       hibernatorv1alpha1.ExceptionReplace,
 			ValidFrom:  metav1.Time{Time: time.Now().Add(-24 * time.Hour)},
 			ValidUntil: metav1.Time{Time: time.Now().Add(24 * time.Hour)},
 			Windows:    []hibernatorv1alpha1.OffHourWindow{{Start: "00:00", End: "23:59", DaysOfWeek: []string{"MON"}}},
@@ -208,7 +208,7 @@ func TestBuildEffectivePlan_StatusPreserved(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "override-exc", Namespace: "default"},
 		Status:     hibernatorv1alpha1.ScheduleExceptionStatus{State: hibernatorv1alpha1.ExceptionStateActive},
 		Spec: hibernatorv1alpha1.ScheduleExceptionSpec{
-			Type:       hibernatorv1alpha1.ExceptionExtend,
+			Type:       hibernatorv1alpha1.ExceptionReplace,
 			ValidFrom:  metav1.Time{Time: time.Now().Add(-24 * time.Hour)},
 			ValidUntil: metav1.Time{Time: time.Now().Add(24 * time.Hour)},
 			Windows:    []hibernatorv1alpha1.OffHourWindow{{Start: "00:00", End: "23:59", DaysOfWeek: []string{"MON"}}},
@@ -245,7 +245,7 @@ func TestFindActiveExceptionOverride_MostRecentWins(t *testing.T) {
 		},
 		Status: hibernatorv1alpha1.ScheduleExceptionStatus{State: hibernatorv1alpha1.ExceptionStateActive},
 		Spec: hibernatorv1alpha1.ScheduleExceptionSpec{
-			Type:       hibernatorv1alpha1.ExceptionExtend,
+			Type:       hibernatorv1alpha1.ExceptionReplace,
 			ValidFrom:  metav1.Time{Time: time.Now().Add(-24 * time.Hour)},
 			ValidUntil: metav1.Time{Time: time.Now().Add(24 * time.Hour)},
 			Windows:    []hibernatorv1alpha1.OffHourWindow{{Start: "00:00", End: "23:59", DaysOfWeek: []string{"MON"}}},
@@ -263,7 +263,7 @@ func TestFindActiveExceptionOverride_MostRecentWins(t *testing.T) {
 		},
 		Status: hibernatorv1alpha1.ScheduleExceptionStatus{State: hibernatorv1alpha1.ExceptionStateActive},
 		Spec: hibernatorv1alpha1.ScheduleExceptionSpec{
-			Type:       hibernatorv1alpha1.ExceptionExtend,
+			Type:       hibernatorv1alpha1.ExceptionReplace,
 			ValidFrom:  metav1.Time{Time: time.Now().Add(-24 * time.Hour)},
 			ValidUntil: metav1.Time{Time: time.Now().Add(24 * time.Hour)},
 			Windows:    []hibernatorv1alpha1.OffHourWindow{{Start: "00:00", End: "23:59", DaysOfWeek: []string{"MON"}}},
@@ -297,7 +297,7 @@ func TestValidateRuntimeOverrides_Valid(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "override-exc", Namespace: "default"},
 		Status:     hibernatorv1alpha1.ScheduleExceptionStatus{State: hibernatorv1alpha1.ExceptionStateActive},
 		Spec: hibernatorv1alpha1.ScheduleExceptionSpec{
-			Type:       hibernatorv1alpha1.ExceptionExtend,
+			Type:       hibernatorv1alpha1.ExceptionReplace,
 			ValidFrom:  metav1.Time{Time: time.Now().Add(-24 * time.Hour)},
 			ValidUntil: metav1.Time{Time: time.Now().Add(24 * time.Hour)},
 			Windows:    []hibernatorv1alpha1.OffHourWindow{{Start: "00:00", End: "23:59", DaysOfWeek: []string{"MON"}}},
@@ -330,7 +330,7 @@ func TestValidateRuntimeOverrides_InvalidParameters(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "override-exc", Namespace: "default"},
 		Status:     hibernatorv1alpha1.ScheduleExceptionStatus{State: hibernatorv1alpha1.ExceptionStateActive},
 		Spec: hibernatorv1alpha1.ScheduleExceptionSpec{
-			Type:       hibernatorv1alpha1.ExceptionExtend,
+			Type:       hibernatorv1alpha1.ExceptionReplace,
 			ValidFrom:  metav1.Time{Time: time.Now().Add(-24 * time.Hour)},
 			ValidUntil: metav1.Time{Time: time.Now().Add(24 * time.Hour)},
 			Windows:    []hibernatorv1alpha1.OffHourWindow{{Start: "00:00", End: "23:59", DaysOfWeek: []string{"MON"}}},
@@ -363,7 +363,7 @@ func TestValidateRuntimeOverrides_NotAtStageZero(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "override-exc", Namespace: "default"},
 		Status:     hibernatorv1alpha1.ScheduleExceptionStatus{State: hibernatorv1alpha1.ExceptionStateActive},
 		Spec: hibernatorv1alpha1.ScheduleExceptionSpec{
-			Type:       hibernatorv1alpha1.ExceptionExtend,
+			Type:       hibernatorv1alpha1.ExceptionReplace,
 			ValidFrom:  metav1.Time{Time: time.Now().Add(-24 * time.Hour)},
 			ValidUntil: metav1.Time{Time: time.Now().Add(24 * time.Hour)},
 			Windows:    []hibernatorv1alpha1.OffHourWindow{{Start: "00:00", End: "23:59", DaysOfWeek: []string{"MON"}}},
@@ -426,7 +426,7 @@ func TestTransitionToHibernating_UsesEffectivePlanTargets(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "override-exc", Namespace: "default"},
 		Status:     hibernatorv1alpha1.ScheduleExceptionStatus{State: hibernatorv1alpha1.ExceptionStateActive},
 		Spec: hibernatorv1alpha1.ScheduleExceptionSpec{
-			Type:       hibernatorv1alpha1.ExceptionExtend,
+			Type:       hibernatorv1alpha1.ExceptionReplace,
 			ValidFrom:  metav1.Time{Time: time.Now().Add(-24 * time.Hour)},
 			ValidUntil: metav1.Time{Time: time.Now().Add(24 * time.Hour)},
 			Windows:    []hibernatorv1alpha1.OffHourWindow{{Start: "00:00", End: "23:59", DaysOfWeek: []string{"MON"}}},
@@ -520,7 +520,7 @@ func TestBuildEffectivePlan_UnknownTarget_Skipped(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "override-exc", Namespace: "default"},
 		Status:     hibernatorv1alpha1.ScheduleExceptionStatus{State: hibernatorv1alpha1.ExceptionStateActive},
 		Spec: hibernatorv1alpha1.ScheduleExceptionSpec{
-			Type:       hibernatorv1alpha1.ExceptionExtend,
+			Type:       hibernatorv1alpha1.ExceptionReplace,
 			ValidFrom:  metav1.Time{Time: time.Now().Add(-24 * time.Hour)},
 			ValidUntil: metav1.Time{Time: time.Now().Add(24 * time.Hour)},
 			Windows:    []hibernatorv1alpha1.OffHourWindow{{Start: "00:00", End: "23:59", DaysOfWeek: []string{"MON"}}},
@@ -559,7 +559,7 @@ func TestBuildEffectivePlan_FullOverride(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "override-exc", Namespace: "default"},
 		Status:     hibernatorv1alpha1.ScheduleExceptionStatus{State: hibernatorv1alpha1.ExceptionStateActive},
 		Spec: hibernatorv1alpha1.ScheduleExceptionSpec{
-			Type:       hibernatorv1alpha1.ExceptionExtend,
+			Type:       hibernatorv1alpha1.ExceptionReplace,
 			ValidFrom:  metav1.Time{Time: time.Now().Add(-24 * time.Hour)},
 			ValidUntil: metav1.Time{Time: time.Now().Add(24 * time.Hour)},
 			Windows:    []hibernatorv1alpha1.OffHourWindow{{Start: "00:00", End: "23:59", DaysOfWeek: []string{"MON"}}},
@@ -642,7 +642,7 @@ func TestEffectivePlan_FallsBackToBuildEffectivePlan_WhenNoSnapshot(t *testing.T
 		ObjectMeta: metav1.ObjectMeta{Name: "override-exc", Namespace: "default"},
 		Status:     hibernatorv1alpha1.ScheduleExceptionStatus{State: hibernatorv1alpha1.ExceptionStateActive},
 		Spec: hibernatorv1alpha1.ScheduleExceptionSpec{
-			Type:       hibernatorv1alpha1.ExceptionExtend,
+			Type:       hibernatorv1alpha1.ExceptionReplace,
 			ValidFrom:  metav1.Time{Time: time.Now().Add(-24 * time.Hour)},
 			ValidUntil: metav1.Time{Time: time.Now().Add(24 * time.Hour)},
 			Windows:    []hibernatorv1alpha1.OffHourWindow{{Start: "00:00", End: "23:59", DaysOfWeek: []string{"MON"}}},
@@ -676,7 +676,7 @@ func TestFindActiveExceptionOverride_SkipsDeletionTimestamp(t *testing.T) {
 		},
 		Status: hibernatorv1alpha1.ScheduleExceptionStatus{State: hibernatorv1alpha1.ExceptionStateActive},
 		Spec: hibernatorv1alpha1.ScheduleExceptionSpec{
-			Type:       hibernatorv1alpha1.ExceptionExtend,
+			Type:       hibernatorv1alpha1.ExceptionReplace,
 			ValidFrom:  metav1.Time{Time: now.Add(-24 * time.Hour)},
 			ValidUntil: metav1.Time{Time: now.Add(24 * time.Hour)},
 			Windows:    []hibernatorv1alpha1.OffHourWindow{{Start: "00:00", End: "23:59", DaysOfWeek: []string{"MON"}}},
@@ -705,7 +705,7 @@ func TestTransitionToHibernating_CapturesPlanSnapshot(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "override-exc", Namespace: "default"},
 		Status:     hibernatorv1alpha1.ScheduleExceptionStatus{State: hibernatorv1alpha1.ExceptionStateActive},
 		Spec: hibernatorv1alpha1.ScheduleExceptionSpec{
-			Type:       hibernatorv1alpha1.ExceptionExtend,
+			Type:       hibernatorv1alpha1.ExceptionReplace,
 			ValidFrom:  metav1.Time{Time: time.Now().Add(-24 * time.Hour)},
 			ValidUntil: metav1.Time{Time: time.Now().Add(24 * time.Hour)},
 			Windows:    []hibernatorv1alpha1.OffHourWindow{{Start: "00:00", End: "23:59", DaysOfWeek: []string{"MON"}}},
@@ -957,7 +957,7 @@ func TestTransitionToHibernating_FreshSnapshot(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "new-exc", Namespace: "default"},
 		Status:     hibernatorv1alpha1.ScheduleExceptionStatus{State: hibernatorv1alpha1.ExceptionStateActive},
 		Spec: hibernatorv1alpha1.ScheduleExceptionSpec{
-			Type:       hibernatorv1alpha1.ExceptionExtend,
+			Type:       hibernatorv1alpha1.ExceptionReplace,
 			ValidFrom:  metav1.Time{Time: time.Now().Add(-24 * time.Hour)},
 			ValidUntil: metav1.Time{Time: time.Now().Add(24 * time.Hour)},
 			Windows:    []hibernatorv1alpha1.OffHourWindow{{Start: "00:00", End: "23:59", DaysOfWeek: []string{"MON"}}},
@@ -997,7 +997,7 @@ func TestTransitionToHibernating_FreshSnapshot(t *testing.T) {
 	assert.Equal(t, testPlan.Status.CurrentCycleID, testPlan.Status.PlanSnapshot.CycleID)
 }
 
-func TestEffectivePlan_SuspendOverride_KeepsFullTargets(t *testing.T) {
+func TestEffectivePlan_AwakeOverride_KeepsFullTargets(t *testing.T) {
 	plan := basePlanForState("p", hibernatorv1alpha1.PhaseHibernated)
 	plan.Spec.Targets = []hibernatorv1alpha1.Target{{Name: "db-0", Type: "rds"}, {Name: "db-1", Type: "rds"}}
 	plan.Status.CurrentCycleID = "cyc-1"
@@ -1011,7 +1011,7 @@ func TestEffectivePlan_SuspendOverride_KeepsFullTargets(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "weekend", Namespace: "default"},
 		Status:     hibernatorv1alpha1.ScheduleExceptionStatus{State: hibernatorv1alpha1.ExceptionStateActive},
 		Spec: hibernatorv1alpha1.ScheduleExceptionSpec{
-			Type:       hibernatorv1alpha1.ExceptionSuspend,
+			Type:       hibernatorv1alpha1.ExceptionAwake,
 			ValidFrom:  metav1.Time{Time: time.Now().Add(-24 * time.Hour)},
 			ValidUntil: metav1.Time{Time: time.Now().Add(24 * time.Hour)},
 			Windows:    []hibernatorv1alpha1.OffHourWindow{{Start: "00:00", End: "23:59", DaysOfWeek: []string{"SAT"}}},
@@ -1033,59 +1033,69 @@ func TestEffectivePlan_SuspendOverride_KeepsFullTargets(t *testing.T) {
 	assert.Len(t, plan.Status.PlanSnapshot.Targets, 2, "snapshot must preserve full intent")
 }
 
-func TestTransitionToWakingUp_SuspendOverride_SeedsSkippedExecutions(t *testing.T) {
-	plan := basePlanForState("p", hibernatorv1alpha1.PhaseHibernated)
-	plan.Spec.Targets = []hibernatorv1alpha1.Target{{Name: "db-0", Type: "rds"}, {Name: "db-1", Type: "rds"}}
-	plan.Status.CurrentCycleID = "cyc-1"
-	plan.Status.CurrentOperation = hibernatorv1alpha1.OperationHibernate
-	plan.Status.PlanSnapshot = &hibernatorv1alpha1.PlanSnapshot{
-		CycleID: "cyc-1", ExceptionName: "",
-		Targets:   plan.Spec.Targets,
-		Execution: plan.Spec.Execution, Behavior: plan.Spec.Behavior,
+func TestTransitionToWakingUp_AwakeOverride_SeedsSkippedExecutions(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		excType hibernatorv1alpha1.ExceptionType
+	}{
+		{name: "canonical awake", excType: hibernatorv1alpha1.ExceptionAwake},
+		{name: "deprecated suspend alias", excType: hibernatorv1alpha1.ExceptionSuspend},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plan := basePlanForState("p", hibernatorv1alpha1.PhaseHibernated)
+			plan.Spec.Targets = []hibernatorv1alpha1.Target{{Name: "db-0", Type: "rds"}, {Name: "db-1", Type: "rds"}}
+			plan.Status.CurrentCycleID = "cyc-1"
+			plan.Status.CurrentOperation = hibernatorv1alpha1.OperationHibernate
+			plan.Status.PlanSnapshot = &hibernatorv1alpha1.PlanSnapshot{
+				CycleID: "cyc-1", ExceptionName: "",
+				Targets:   plan.Spec.Targets,
+				Execution: plan.Spec.Execution, Behavior: plan.Spec.Behavior,
+			}
+			plan.Status.AppliedExceptionOverride = ""
+			exc := hibernatorv1alpha1.ScheduleException{
+				ObjectMeta: metav1.ObjectMeta{Name: "weekend", Namespace: "default"},
+				Status:     hibernatorv1alpha1.ScheduleExceptionStatus{State: hibernatorv1alpha1.ExceptionStateActive},
+				Spec: hibernatorv1alpha1.ScheduleExceptionSpec{
+					Type:       tc.excType,
+					ValidFrom:  metav1.Time{Time: time.Now().Add(-24 * time.Hour)},
+					ValidUntil: metav1.Time{Time: time.Now().Add(24 * time.Hour)},
+					Windows:    []hibernatorv1alpha1.OffHourWindow{{Start: "00:00", End: "23:59", DaysOfWeek: []string{"SAT"}}},
+					TargetOverrides: []hibernatorv1alpha1.TargetOverride{
+						{TargetName: "db-1", Disabled: true},
+					},
+				},
+			}
+			c := newHandlerFakeClient(plan)
+			st := newHandlerState(plan, c)
+			st.PlanCtx.Exceptions = []hibernatorv1alpha1.ScheduleException{exc}
+
+			h := &idleState{state: st}
+			_, err := h.transitionToWakingUp(st.Log, hibernatorv1alpha1.TriggerSchedule)
+			require.NoError(t, err)
+
+			upd := <-planStatuses(st).C()
+			require.NotNil(t, upd.Mutator)
+
+			testPlan := plan.DeepCopy()
+			upd.Mutator.Mutate(testPlan)
+
+			assert.Equal(t, hibernatorv1alpha1.PhaseWakingUp, testPlan.Status.Phase)
+			// Both targets listed; db-1 seeded skipped so only db-0 runs (D1).
+			require.Len(t, testPlan.Status.Executions, 2)
+			assert.Equal(t, "db-0", testPlan.Status.Executions[0].Target)
+			assert.Equal(t, hibernatorv1alpha1.StatePending, testPlan.Status.Executions[0].State)
+			assert.Equal(t, "db-1", testPlan.Status.Executions[1].Target)
+			assert.Equal(t, hibernatorv1alpha1.StateSkipped, testPlan.Status.Executions[1].State)
+			assert.Contains(t, testPlan.Status.Executions[1].Message, "Skipped: disabled by exception weekend")
+			require.NotNil(t, testPlan.Status.PlanSnapshot, "awake wakeup must preserve hibernation snapshot")
+			assert.Len(t, testPlan.Status.PlanSnapshot.Targets, 2, "snapshot must keep full intent for Monday revert")
+			assert.Equal(t, "", testPlan.Status.AppliedExceptionOverride)
+			assert.Equal(t, "cyc-1", testPlan.Status.CurrentCycleID)
+		})
 	}
-	plan.Status.AppliedExceptionOverride = ""
-	exc := hibernatorv1alpha1.ScheduleException{
-		ObjectMeta: metav1.ObjectMeta{Name: "weekend", Namespace: "default"},
-		Status:     hibernatorv1alpha1.ScheduleExceptionStatus{State: hibernatorv1alpha1.ExceptionStateActive},
-		Spec: hibernatorv1alpha1.ScheduleExceptionSpec{
-			Type:       hibernatorv1alpha1.ExceptionSuspend,
-			ValidFrom:  metav1.Time{Time: time.Now().Add(-24 * time.Hour)},
-			ValidUntil: metav1.Time{Time: time.Now().Add(24 * time.Hour)},
-			Windows:    []hibernatorv1alpha1.OffHourWindow{{Start: "00:00", End: "23:59", DaysOfWeek: []string{"SAT"}}},
-			TargetOverrides: []hibernatorv1alpha1.TargetOverride{
-				{TargetName: "db-1", Disabled: true},
-			},
-		},
-	}
-	c := newHandlerFakeClient(plan)
-	st := newHandlerState(plan, c)
-	st.PlanCtx.Exceptions = []hibernatorv1alpha1.ScheduleException{exc}
-
-	h := &idleState{state: st}
-	_, err := h.transitionToWakingUp(st.Log, hibernatorv1alpha1.TriggerSchedule)
-	require.NoError(t, err)
-
-	upd := <-planStatuses(st).C()
-	require.NotNil(t, upd.Mutator)
-
-	testPlan := plan.DeepCopy()
-	upd.Mutator.Mutate(testPlan)
-
-	assert.Equal(t, hibernatorv1alpha1.PhaseWakingUp, testPlan.Status.Phase)
-	// Both targets listed; db-1 seeded skipped so only db-0 runs (D1).
-	require.Len(t, testPlan.Status.Executions, 2)
-	assert.Equal(t, "db-0", testPlan.Status.Executions[0].Target)
-	assert.Equal(t, hibernatorv1alpha1.StatePending, testPlan.Status.Executions[0].State)
-	assert.Equal(t, "db-1", testPlan.Status.Executions[1].Target)
-	assert.Equal(t, hibernatorv1alpha1.StateSkipped, testPlan.Status.Executions[1].State)
-	assert.Contains(t, testPlan.Status.Executions[1].Message, "Skipped: disabled by exception weekend")
-	require.NotNil(t, testPlan.Status.PlanSnapshot, "suspend wakeup must preserve hibernation snapshot")
-	assert.Len(t, testPlan.Status.PlanSnapshot.Targets, 2, "snapshot must keep full intent for Monday revert")
-	assert.Equal(t, "", testPlan.Status.AppliedExceptionOverride)
-	assert.Equal(t, "cyc-1", testPlan.Status.CurrentCycleID)
 }
 
-func TestEffectivePlan_WakeUpExpiredSuspend_FrozenToExecutions(t *testing.T) {
+func TestEffectivePlan_WakeUpExpiredAwake_FrozenToExecutions(t *testing.T) {
 	plan := basePlanForState("p", hibernatorv1alpha1.PhaseWakingUp)
 	// Base spec gained db-2 mid-cycle; frozen executions must exclude it (D3).
 	plan.Spec.Targets = []hibernatorv1alpha1.Target{
@@ -1102,7 +1112,7 @@ func TestEffectivePlan_WakeUpExpiredSuspend_FrozenToExecutions(t *testing.T) {
 
 	c := newHandlerFakeClient(plan)
 	st := newHandlerState(plan, c)
-	st.PlanCtx.Exceptions = nil // suspend expired/deleted mid-wakeup
+	st.PlanCtx.Exceptions = nil // awake expired/deleted mid-wakeup
 
 	ep := st.effectivePlan(plan)
 	require.NotNil(t, ep)
@@ -1123,7 +1133,7 @@ func TestTransitionToHibernating_AllDisabled_CompletesWithoutJobs(t *testing.T) 
 		ObjectMeta: metav1.ObjectMeta{Name: "all-off", Namespace: "default"},
 		Status:     hibernatorv1alpha1.ScheduleExceptionStatus{State: hibernatorv1alpha1.ExceptionStateActive},
 		Spec: hibernatorv1alpha1.ScheduleExceptionSpec{
-			Type:       hibernatorv1alpha1.ExceptionExtend,
+			Type:       hibernatorv1alpha1.ExceptionReplace,
 			ValidFrom:  metav1.Time{Time: time.Now().Add(-24 * time.Hour)},
 			ValidUntil: metav1.Time{Time: time.Now().Add(24 * time.Hour)},
 			Windows:    []hibernatorv1alpha1.OffHourWindow{{Start: "00:00", End: "23:59", DaysOfWeek: []string{"MON"}}},

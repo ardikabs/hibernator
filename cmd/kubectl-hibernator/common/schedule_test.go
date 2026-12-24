@@ -27,14 +27,14 @@ func TestConvertAPIWindows(t *testing.T) {
 
 func TestConvertAPIException(t *testing.T) {
 	exc := hibernatorv1alpha1.ScheduleException{}
-	exc.Spec.Type = hibernatorv1alpha1.ExceptionSuspend
+	exc.Spec.Type = hibernatorv1alpha1.ExceptionAwake
 	exc.Spec.LeadTime = "30m"
 	exc.Spec.Windows = []hibernatorv1alpha1.OffHourWindow{
 		{Start: "20:00", End: "06:00", DaysOfWeek: []string{"WED"}},
 	}
 
 	got := ConvertAPIException(exc)
-	require.Equal(t, scheduler.ExceptionType(hibernatorv1alpha1.ExceptionSuspend), got.Type)
+	require.Equal(t, scheduler.ExceptionType(hibernatorv1alpha1.ExceptionAwake), got.Type)
 	require.Equal(t, 30*time.Minute, got.LeadTime)
 	require.Len(t, got.Windows, 1)
 	require.Equal(t, "20:00", got.Windows[0].Start)

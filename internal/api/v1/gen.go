@@ -212,7 +212,7 @@ func (e ExceptionState) Valid() bool {
 
 // Defines values for ExceptionType.
 const (
-	ExceptionTypeExtend  ExceptionType = "extend"
+	ExceptionTypeAwake   ExceptionType = "awake"
 	ExceptionTypeReplace ExceptionType = "replace"
 	ExceptionTypeSuspend ExceptionType = "suspend"
 )
@@ -220,7 +220,7 @@ const (
 // Valid indicates whether the value is a known member of the ExceptionType enum.
 func (e ExceptionType) Valid() bool {
 	switch e {
-	case ExceptionTypeExtend:
+	case ExceptionTypeAwake:
 		return true
 	case ExceptionTypeReplace:
 		return true
@@ -735,10 +735,9 @@ func (e TimelineEffectiveState) Valid() bool {
 // Defines values for TimelineLayer.
 const (
 	TimelineLayerActive  TimelineLayer = "active"
+	TimelineLayerAwake   TimelineLayer = "awake"
 	TimelineLayerBase    TimelineLayer = "base"
-	TimelineLayerExtend  TimelineLayer = "extend"
 	TimelineLayerReplace TimelineLayer = "replace"
-	TimelineLayerSuspend TimelineLayer = "suspend"
 )
 
 // Valid indicates whether the value is a known member of the TimelineLayer enum.
@@ -746,13 +745,11 @@ func (e TimelineLayer) Valid() bool {
 	switch e {
 	case TimelineLayerActive:
 		return true
+	case TimelineLayerAwake:
+		return true
 	case TimelineLayerBase:
 		return true
-	case TimelineLayerExtend:
-		return true
 	case TimelineLayerReplace:
-		return true
-	case TimelineLayerSuspend:
 		return true
 	default:
 		return false
@@ -813,9 +810,14 @@ type ActiveExceptionSummary struct {
 	AppliedOverride *bool          `json:"appliedOverride,omitempty"`
 	Name            string         `json:"name"`
 	State           ExceptionState `json:"state"`
-	Type            ExceptionType  `json:"type"`
-	ValidFrom       time.Time      `json:"validFrom"`
-	ValidUntil      time.Time      `json:"validUntil"`
+
+	// Type Type of schedule exception:
+	// - `awake`: keeps resources awake during specified windows (carve-out from hibernation).
+	// - `suspend`: deprecated alias for `awake`; will be removed in a future release.
+	// - `replace`: completely replaces the base schedule during the exception period.
+	Type       ExceptionType `json:"type"`
+	ValidFrom  time.Time     `json:"validFrom"`
+	ValidUntil time.Time     `json:"validUntil"`
 }
 
 // Behavior defines model for Behavior.
@@ -1132,12 +1134,17 @@ type ExceptionListResponse struct {
 
 // ExceptionReference defines model for ExceptionReference.
 type ExceptionReference struct {
-	AppliedAt  *time.Time     `json:"appliedAt,omitempty"`
-	Name       string         `json:"name"`
-	State      ExceptionState `json:"state"`
-	Type       ExceptionType  `json:"type"`
-	ValidFrom  time.Time      `json:"validFrom"`
-	ValidUntil time.Time      `json:"validUntil"`
+	AppliedAt *time.Time     `json:"appliedAt,omitempty"`
+	Name      string         `json:"name"`
+	State     ExceptionState `json:"state"`
+
+	// Type Type of schedule exception:
+	// - `awake`: keeps resources awake during specified windows (carve-out from hibernation).
+	// - `suspend`: deprecated alias for `awake`; will be removed in a future release.
+	// - `replace`: completely replaces the base schedule during the exception period.
+	Type       ExceptionType `json:"type"`
+	ValidFrom  time.Time     `json:"validFrom"`
+	ValidUntil time.Time     `json:"validUntil"`
 }
 
 // ExceptionState defines model for ExceptionState.
@@ -1155,7 +1162,10 @@ type ExceptionSummary struct {
 	Total          int                  `json:"total"`
 }
 
-// ExceptionType defines model for ExceptionType.
+// ExceptionType Type of schedule exception:
+// - `awake`: keeps resources awake during specified windows (carve-out from hibernation).
+// - `suspend`: deprecated alias for `awake`; will be removed in a future release.
+// - `replace`: completely replaces the base schedule during the exception period.
 type ExceptionType string
 
 // Execution defines model for Execution.
@@ -1769,10 +1779,15 @@ type ScheduleExceptionSpec struct {
 	LeadTime          *string            `json:"leadTime,omitempty"`
 	PlanRef           PlanReference      `json:"planRef"`
 	TargetOverrides   []TargetOverride   `json:"targetOverrides,omitempty"`
-	Type              ExceptionType      `json:"type"`
-	ValidFrom         time.Time          `json:"validFrom"`
-	ValidUntil        time.Time          `json:"validUntil"`
-	Windows           []OffHourWindow    `json:"windows"`
+
+	// Type Type of schedule exception:
+	// - `awake`: keeps resources awake during specified windows (carve-out from hibernation).
+	// - `suspend`: deprecated alias for `awake`; will be removed in a future release.
+	// - `replace`: completely replaces the base schedule during the exception period.
+	Type       ExceptionType   `json:"type"`
+	ValidFrom  time.Time       `json:"validFrom"`
+	ValidUntil time.Time       `json:"validUntil"`
+	Windows    []OffHourWindow `json:"windows"`
 }
 
 // ScheduleExceptionStatus defines model for ScheduleExceptionStatus.

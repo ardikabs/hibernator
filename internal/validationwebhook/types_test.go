@@ -95,15 +95,17 @@ func TestIsAllowedTypePair(t *testing.T) {
 		b    hibernatorv1alpha1.ExceptionType
 		want bool
 	}{
-		{hibernatorv1alpha1.ExceptionExtend, hibernatorv1alpha1.ExceptionSuspend, true},
-		{hibernatorv1alpha1.ExceptionSuspend, hibernatorv1alpha1.ExceptionExtend, true},
-		{hibernatorv1alpha1.ExceptionReplace, hibernatorv1alpha1.ExceptionExtend, true},
-		{hibernatorv1alpha1.ExceptionExtend, hibernatorv1alpha1.ExceptionReplace, true},
+		{hibernatorv1alpha1.ExceptionReplace, hibernatorv1alpha1.ExceptionAwake, true},
+		{hibernatorv1alpha1.ExceptionAwake, hibernatorv1alpha1.ExceptionReplace, true},
 		{hibernatorv1alpha1.ExceptionReplace, hibernatorv1alpha1.ExceptionSuspend, true},
 		{hibernatorv1alpha1.ExceptionSuspend, hibernatorv1alpha1.ExceptionReplace, true},
-		{hibernatorv1alpha1.ExceptionExtend, hibernatorv1alpha1.ExceptionExtend, false},
+		{hibernatorv1alpha1.ExceptionAwake, hibernatorv1alpha1.ExceptionAwake, false},
+		{hibernatorv1alpha1.ExceptionAwake, hibernatorv1alpha1.ExceptionSuspend, false},
+		{hibernatorv1alpha1.ExceptionSuspend, hibernatorv1alpha1.ExceptionAwake, false},
 		{hibernatorv1alpha1.ExceptionSuspend, hibernatorv1alpha1.ExceptionSuspend, false},
 		{hibernatorv1alpha1.ExceptionReplace, hibernatorv1alpha1.ExceptionReplace, false},
+		{hibernatorv1alpha1.ExceptionType("extend"), hibernatorv1alpha1.ExceptionAwake, false},
+		{hibernatorv1alpha1.ExceptionType("extend"), hibernatorv1alpha1.ExceptionReplace, false},
 	}
 
 	for _, tt := range tests {

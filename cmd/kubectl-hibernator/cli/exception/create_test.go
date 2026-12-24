@@ -113,7 +113,8 @@ func TestRunCreateRejectsInvalidValuesBeforeClient(t *testing.T) {
 		mutate  func(*createOptions)
 		wantErr string
 	}{
-		{name: "invalid type", mutate: func(o *createOptions) { o.exceptionType = "Suspend" }, wantErr: "--type must be one of suspend, extend, or replace"},
+		{name: "invalid type", mutate: func(o *createOptions) { o.exceptionType = "Awake" }, wantErr: "--type must be one of awake, replace (or deprecated alias suspend)"},
+		{name: "removed extend type", mutate: func(o *createOptions) { o.exceptionType = "extend" }, wantErr: "exception type 'extend' has been removed; use '--type replace' instead"},
 		{name: "invalid days", mutate: func(o *createOptions) { o.days = "MON,FUNDAY" }, wantErr: "invalid --days"},
 		{name: "invalid window", mutate: func(o *createOptions) { o.windowStart = "9:00" }, wantErr: "invalid window"},
 		{name: "invalid from", mutate: func(o *createOptions) { o.from = "not-a-time" }, wantErr: "invalid --from"},
@@ -185,7 +186,7 @@ func TestRunCreatePersistsExactPlanWithUTCValidity(t *testing.T) {
 		wellknown.LabelPartOf: wellknown.AppName,
 	}, got.Labels)
 	assert.Equal(t, hibernatorv1alpha1.PlanReference{Name: "payments"}, got.Spec.PlanRef)
-	assert.Equal(t, hibernatorv1alpha1.ExceptionSuspend, got.Spec.Type)
+	assert.Equal(t, hibernatorv1alpha1.ExceptionAwake, got.Spec.Type)
 	wantFrom := time.Date(2026, time.October, 2, 1, 0, 0, 0, time.UTC)
 	wantUntil := time.Date(2026, time.October, 2, 3, 0, 0, 0, time.UTC)
 	assert.True(t, got.Spec.ValidFrom.Time.Equal(wantFrom))
@@ -346,7 +347,7 @@ func TestRunCreatePrintsRecreationCommandForFailedPlans(t *testing.T) {
 	err := runCreate(ctx, opts, "maintenance")
 	require.Error(t, err)
 
-	want := `kubectl hibernator exception create maintenance -n team-a --plan plan-b --type suspend --from "in 1 hour" --until "in 2 hours" --window-start 22:00 --window-end 06:00 --days MON,TUE`
+	want := `kubectl hibernator exception create maintenance -n team-a --plan plan-b --type awake --from "in 1 hour" --until "in 2 hours" --window-start 22:00 --window-end 06:00 --days MON,TUE`
 	assert.Contains(t, err.Error(), want)
 	assert.Contains(t, buf.String(), want)
 }
@@ -409,7 +410,7 @@ func TestRunCreateDryRunJSONRendersFullObjects(t *testing.T) {
 	require.Len(t, got.Items, 1)
 	assert.Equal(t, "maintenance-a1b2c3d4", got.Items[0].Name)
 	assert.Equal(t, "plan-a", got.Items[0].Plan)
-	assert.Equal(t, "suspend", got.Items[0].Type)
+	assert.Equal(t, "awake", got.Items[0].Type)
 	assert.NotEmpty(t, got.Items[0].ValidFrom)
 	require.Len(t, got.Items[0].Windows, 1)
 	assert.Equal(t, "22:00", got.Items[0].Windows[0].Start)
@@ -439,7 +440,7 @@ func TestRunCreatePersistsLeadTimeForSuspend(t *testing.T) {
 	assert.Equal(t, "1h", got.Spec.LeadTime)
 }
 
-func TestRunCreateRejectsLeadTimeForNonSuspend(t *testing.T) {
+func TestRunCreateRejectsLeadTimeForNonAwake(t *testing.T) {
 	clientCalls := 0
 	restoreClientFactory(t, func(*common.RootOptions) (client.Client, error) {
 		clientCalls++
@@ -448,10 +449,10 @@ func TestRunCreateRejectsLeadTimeForNonSuspend(t *testing.T) {
 
 	now := time.Date(2026, time.October, 1, 9, 0, 0, 0, time.UTC)
 
-	nonSuspend := validCreateOptions(now)
-	nonSuspend.exceptionType = "extend"
-	nonSuspend.leadTime = "30m"
-	require.ErrorContains(t, runCreate(context.Background(), nonSuspend, "maintenance"), "only valid with --type suspend")
+	nonAwake := validCreateOptions(now)
+	nonAwake.exceptionType = "replace"
+	nonAwake.leadTime = "30m"
+	require.ErrorContains(t, runCreate(context.Background(), nonAwake, "maintenance"), "only valid with --type awake")
 
 	badDuration := validCreateOptions(now)
 	badDuration.leadTime = "soon"
@@ -708,7 +709,7 @@ func TestRunCreateUsesJSONOutputMode(t *testing.T) {
 func createCommandArgs() []string {
 	return []string{
 		"maintenance",
-		"--type", "suspend",
+		"--type", "awake",
 		"--from", "in 1 hour",
 		"--until", "in 2 hours",
 		"--window-start", "22:00",
@@ -731,7 +732,7 @@ func validCreateOptions(now time.Time) *createOptions {
 	return &createOptions{
 		root:           &common.RootOptions{Namespace: "team-a"},
 		selector:       "env=prod",
-		exceptionType:  "suspend",
+		exceptionType:  "awake",
 		from:           "in 1 hour",
 		until:          "in 2 hours",
 		windowStart:    "22:00",

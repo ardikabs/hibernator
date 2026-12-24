@@ -76,7 +76,7 @@ describe("PlanNextSchedule", () => {
             operation: "WakeUp",
             time: "2026-11-30T21:00:00Z",
             inSeconds: 3600,
-            cause: "suspend exception late-release",
+            cause: "awake exception late-release",
             exceptionName: "late-release",
           },
         })}

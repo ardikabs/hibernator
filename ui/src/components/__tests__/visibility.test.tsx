@@ -87,7 +87,7 @@ function makeException(overrides: Partial<ScheduleException> = {}): ScheduleExce
       planRef: { name: "dev-cluster", namespace: "dev-team" },
       validFrom: "2026-12-01T00:00:00Z",
       validUntil: "2026-12-02T00:00:00Z",
-      type: "suspend",
+      type: "awake",
       windows: [{ start: "18:00", end: "23:00", daysOfWeek: ["MON", "TUE"] }],
     },
     status: {
@@ -263,7 +263,7 @@ describe("Gantt timeline projection, clamping, and SSR rendering (F2)", () => {
         start: "2026-12-01T18:00:00Z",
         end: "2026-12-02T04:00:00Z",
         effectiveState: "Active",
-        layer: "suspend",
+        layer: "awake",
         cause: "Release freeze override",
         exceptionName: "release-freeze",
       },
@@ -310,7 +310,7 @@ describe("Gantt timeline projection, clamping, and SSR rendering (F2)", () => {
             start: "2026-12-01T12:00:00Z",
             end: "2026-12-02T00:00:00Z",
             effectiveState: "Active",
-            layer: "suspend",
+            layer: "awake",
             cause: "Demo override",
             exceptionName: "demo-day",
           },
@@ -335,7 +335,7 @@ describe("Gantt timeline projection, clamping, and SSR rendering (F2)", () => {
     expect(html).toContain("dev-cluster");
     expect(html).toContain("/plans/dev-team/dev-cluster");
     expect(html).toContain("gantt__segment--base");
-    expect(html).toContain("gantt__segment--suspend");
+    expect(html).toContain("gantt__segment--awake");
     expect(html).toContain("gantt__now-line");
     expect(html).toContain('data-now-percent="25"');
     expect(html).toContain("2 targets");
@@ -411,7 +411,7 @@ describe("Exception overview highlights and filtering (F6)", () => {
         planRef: { name: "hot-plan", namespace: "dev-team" },
         validFrom: "2026-12-01T00:00:00Z",
         validUntil: "2026-12-01T12:00:00Z",
-        type: "suspend",
+        type: "awake",
         windows: [{ start: "00:00", end: "12:00", daysOfWeek: ["TUE"] }],
       },
       status: { state: "Active" },
@@ -424,7 +424,7 @@ describe("Exception overview highlights and filtering (F6)", () => {
         planRef: { name: "hot-plan", namespace: "dev-team" },
         validFrom: "2026-11-20T00:00:00Z",
         validUntil: "2026-11-21T00:00:00Z",
-        type: "extend",
+        type: "replace",
         windows: [{ start: "20:00", end: "23:00", daysOfWeek: ["FRI"] }],
       },
       status: { state: "Expired" },
@@ -450,7 +450,7 @@ describe("Exception overview highlights and filtering (F6)", () => {
         planRef: { name: "staging-plan", namespace: "staging-team" },
         validFrom: "2026-12-01T00:00:00Z",
         validUntil: "2026-12-10T00:00:00Z",
-        type: "suspend",
+        type: "awake",
         windows: [{ start: "18:00", end: "22:00", daysOfWeek: ["MON"] }],
       },
       status: { state: "Active" },
@@ -498,7 +498,7 @@ describe("Exception overview highlights and filtering (F6)", () => {
       filterExceptions(exceptions, {
         ...DEFAULT_EXCEPTION_FILTERS,
         namespace: "staging-team",
-        type: "suspend",
+        type: "awake",
       }).map((e) => e.metadata.name),
     ).toEqual(["exc-other"]);
 

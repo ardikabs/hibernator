@@ -63,15 +63,15 @@ matched plans from their base schedules for the validity period (--from to --unt
 within the daily window (--window-start/--window-end, --days, defaults to all days).
 
 Either --plan or --selector (-l) is required. The exception type (--type) selects
-suspend, extend, or replace semantics; see Schedule Exceptions concepts for details.`,
-		Example: `# Suspend a plan overnight over the holidays
-kubectl hibernator exception create holiday --plan my-plan --type suspend --from "in 1 hour" --until "in 2 hours" --window-start 22:00 --window-end 06:00
+awake (or deprecated alias suspend) or replace semantics; see Schedule Exceptions concepts for details.`,
+		Example: `# Keep a plan awake overnight over the holidays
+kubectl hibernator exception create holiday --plan my-plan --type awake --from "in 1 hour" --until "in 2 hours" --window-start 22:00 --window-end 06:00
 
 # Target plans by label
-kubectl hibernator exception create freeze -l env=prod --type suspend --from "2026-12-24T18:00:00Z" --until "2026-12-27T06:00:00Z" --window-start 18:00 --window-end 06:00
+kubectl hibernator exception create freeze -l env=prod --type awake --from "2026-12-24T18:00:00Z" --until "2026-12-27T06:00:00Z" --window-start 18:00 --window-end 06:00
 
 # Preview without creating
-kubectl hibernator exception create holiday --plan my-plan --type suspend --from "in 1 hour" --until "in 2 hours" --window-start 22:00 --window-end 06:00 --dry-run`,
+kubectl hibernator exception create holiday --plan my-plan --type awake --from "in 1 hour" --until "in 2 hours" --window-start 22:00 --window-end 06:00 --dry-run`,
 		Args: cobra.ExactArgs(1),
 		RunE: output.WrapRunE(func(ctx context.Context, args []string) error {
 			return runCreate(ctx, opts, args[0])
@@ -80,7 +80,7 @@ kubectl hibernator exception create holiday --plan my-plan --type suspend --from
 
 	cmd.Flags().StringVar(&opts.plan, "plan", "", "Create an exception for this exact HibernatePlan")
 	cmd.Flags().StringVarP(&opts.selector, "selector", "l", "", "Select HibernatePlans by Kubernetes label selector")
-	cmd.Flags().StringVar(&opts.exceptionType, "type", "", "Exception type: suspend, extend, or replace")
+	cmd.Flags().StringVar(&opts.exceptionType, "type", "", "Exception type: awake, replace (or deprecated alias suspend)")
 	cmd.Flags().StringVar(&opts.from, "from", "", "Start of the exception validity period")
 	cmd.Flags().StringVar(&opts.until, "until", "", "End of the exception validity period")
 	cmd.Flags().StringVar(&opts.windowStart, "window-start", "", "Exception window start in HH:MM format")
@@ -89,7 +89,7 @@ kubectl hibernator exception create holiday --plan my-plan --type suspend --from
 	cmd.Flags().StringVar(&opts.purpose, "purpose", "", "Human reason for the exception, stored as an annotation (e.g. \"Ramadan support\")")
 	cmd.Flags().StringVar(&opts.managedBy, "managed-by", defaultManagedBy, "Tool recorded as managing the exception (standard managed-by label); empty omits it")
 	cmd.Flags().StringVarP(&opts.format, "output", "o", "", "Output format for --dry-run previews (supported: yaml)")
-	cmd.Flags().StringVar(&opts.leadTime, "lead-time", "", "Buffer before suspension windows that prevents new hibernation starts (e.g., 30m, 1h); only valid with --type suspend")
+	cmd.Flags().StringVar(&opts.leadTime, "lead-time", "", "Buffer before awake windows that prevents new hibernation starts (e.g., 30m, 1h); only valid with --type awake")
 	cmd.Flags().BoolVar(&opts.dryRun, "dry-run", false, "Preview the ScheduleExceptions that would be created without making changes")
 
 	for _, flag := range []string{"type", "from", "until", "window-start", "window-end"} {
@@ -108,9 +108,12 @@ func runCreate(ctx context.Context, opts *createOptions, prefix string) error {
 	if err != nil {
 		return err
 	}
+	if exceptionType == hibernatorv1alpha1.ExceptionSuspend {
+		output.FromContext(ctx).Warning("exception type 'suspend' is deprecated and will be removed in a future release; migrate to '--type awake'")
+	}
 	if opts.leadTime != "" {
-		if exceptionType != hibernatorv1alpha1.ExceptionSuspend {
-			return fmt.Errorf("--lead-time is only valid with --type suspend")
+		if !exceptionType.IsAwake() {
+			return fmt.Errorf("--lead-time is only valid with --type awake")
 		}
 		if _, err := time.ParseDuration(opts.leadTime); err != nil {
 			return fmt.Errorf("invalid --lead-time value: %w", err)
@@ -419,10 +422,13 @@ func shellQuote(value string) string {
 }
 
 func parseExceptionType(value string) (hibernatorv1alpha1.ExceptionType, error) {
+	if value == "extend" {
+		return "", fmt.Errorf("exception type 'extend' has been removed; use '--type replace' instead")
+	}
 	switch hibernatorv1alpha1.ExceptionType(value) {
-	case hibernatorv1alpha1.ExceptionSuspend, hibernatorv1alpha1.ExceptionExtend, hibernatorv1alpha1.ExceptionReplace:
+	case hibernatorv1alpha1.ExceptionAwake, hibernatorv1alpha1.ExceptionSuspend, hibernatorv1alpha1.ExceptionReplace:
 		return hibernatorv1alpha1.ExceptionType(value), nil
 	default:
-		return "", fmt.Errorf("--type must be one of suspend, extend, or replace")
+		return "", fmt.Errorf("--type must be one of awake, replace (or deprecated alias suspend)")
 	}
 }

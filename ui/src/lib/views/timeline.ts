@@ -189,10 +189,8 @@ export function formatTimelineLayerLabel(layer: TimelineLayer): string {
   switch (layer) {
     case "base":
       return "Base hibernation";
-    case "extend":
-      return "Extend exception";
-    case "suspend":
-      return "Suspend exception (active)";
+    case "awake":
+      return "Awake exception";
     case "replace":
       return "Replace exception";
     case "active":

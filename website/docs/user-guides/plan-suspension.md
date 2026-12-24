@@ -172,7 +172,7 @@ If the plan was in the `Error` phase when suspended, resuming clears the error s
 !!! tip
     For time-bounded pauses, you have two options:
     - **`suspend-until` annotation** (this page): pauses *all* operations and resumes automatically at the deadline. Use when you want to completely freeze the plan.
-    - **[Schedule Exceptions](schedule-exceptions.md) (type `suspend`)**: pauses only schedule-driven transitions while still allowing manual overrides and restarts. Use when you want the schedule to be temporarily inactive but still allow manual control.
+    - **[Schedule Exceptions](schedule-exceptions.md) (type `awake`)**: pauses only schedule-driven transitions while still allowing manual overrides and restarts. Use when you want the schedule to be temporarily inactive but still allow manual control.
 
 ## Annotation Reference
 

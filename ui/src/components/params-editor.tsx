@@ -38,6 +38,11 @@ export interface ParamsEditorProps {
   placeholder?: string;
   /** Shown while there is no executor type. */
   missingTypeHint?: string;
+  /**
+   * When true, blank or empty-object parameters mean "no override" (inherit base)
+   * and are not sent to the executor parameter validator.
+   */
+  allowEmpty?: boolean;
 }
 
 type Findings = Map<string, { errors: string[]; warnings: string[] }>;
@@ -57,6 +62,7 @@ export function ParamsEditor({
   disabled,
   placeholder,
   missingTypeHint = "Pick an executor type to get a form for its parameters.",
+  allowEmpty,
 }: ParamsEditorProps) {
   const baseId = useId();
   const model = useMemo(() => (executor?.schema ? buildModel(executor.schema) : undefined), [executor?.schema]);
@@ -72,7 +78,7 @@ export function ParamsEditor({
   const [choiceOverrides, setChoiceOverrides] = useState<Record<string, number>>({});
   const raw = rawChosen || !formPossible;
 
-  const validation = useParamsValidation(executor ? executorType.trim() : "", value);
+  const validation = useParamsValidation(executor ? executorType.trim() : "", value, allowEmpty);
   const findings = useMemo<Findings>(() => {
     const map: Findings = new Map();
     if (validation?.status !== "done" || !model) {
@@ -224,31 +230,52 @@ function hasDeprecated(node: FieldNode): boolean {
 // ---------------------------------------------------------------------------------------------
 // Validation
 
-function useParamsValidation(type: string, text: string): ValidationOutcome | { status: "checking" } | undefined {
+// Returns the parsed parameter object to send to the validator, or undefined when
+// validation should be skipped (missing type, invalid JSON, or empty with allowEmpty).
+export function paramsForValidation(
+  type: string,
+  text: string,
+  allowEmpty?: boolean,
+): JsonObject | undefined {
+  if (!type.trim()) {
+    return undefined;
+  }
+  const parsed = parseParams(text);
+  if (!parsed.ok) {
+    return undefined;
+  }
+  if (allowEmpty && Object.keys(parsed.value).length === 0) {
+    return undefined;
+  }
+  return parsed.value;
+}
+
+function useParamsValidation(
+  type: string,
+  text: string,
+  allowEmpty?: boolean,
+): ValidationOutcome | { status: "checking" } | undefined {
   const debounced = useDebouncedValue(text, 400);
   const begin = useLatestRequest();
   const [state, setState] = useState<ValidationOutcome | { status: "checking" } | undefined>(undefined);
 
   useEffect(() => {
-    if (!type) {
-      setState(undefined);
-      return;
-    }
-    const parsed = parseParams(debounced);
-    if (!parsed.ok) {
+    const params = paramsForValidation(type, debounced, allowEmpty);
+    if (!params) {
+      begin();
       setState(undefined);
       return;
     }
     const signal = begin();
     setState({ status: "checking" });
-    validateExecutorParams(createBrowserApiClient(), type, parsed.value, signal)
+    validateExecutorParams(createBrowserApiClient(), type, params, signal)
       .then((outcome) => {
         if (!signal.aborted) {
           setState(outcome);
         }
       })
       .catch(() => undefined);
-  }, [type, debounced, begin]);
+  }, [type, debounced, allowEmpty, begin]);
 
   return state;
 }

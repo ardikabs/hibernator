@@ -43,7 +43,7 @@ Common issues and their solutions.
       -o jsonpath='{.spec.schedule.offHours}' | jq
     ```
 
-3. Check if a `suspend` exception is active:
+3. Check if an `awake` exception is active:
     ```bash
     kubectl get scheduleexception -n hibernator-system \
       -l hibernator.ardikabs.com/plan=<name>

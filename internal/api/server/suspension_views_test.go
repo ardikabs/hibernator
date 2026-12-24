@@ -35,7 +35,7 @@ func TestTimelineAndUpcomingHonourAnnotationSuspension(t *testing.T) {
 	require.Len(t, tl.Plans, 1)
 	segs := tl.Plans[0].Segments
 	require.NotEmpty(t, segs)
-	assert.Equal(t, v1.TimelineLayerSuspend, segs[0].Layer)
+	assert.Equal(t, v1.TimelineLayerAwake, segs[0].Layer)
 	assert.True(t, segs[0].End.Equal(time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)), "suspended until the deadline, got %s", segs[0].End)
 	var hibernatedAfter bool
 	for _, s := range segs[1:] {

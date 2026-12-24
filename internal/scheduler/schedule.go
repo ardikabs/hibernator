@@ -19,16 +19,32 @@ import (
 type ExceptionType string
 
 const (
-	// ExceptionExtend adds hibernation windows to the base schedule.
-	ExceptionExtend ExceptionType = "extend"
-	// ExceptionSuspend prevents hibernation during specified windows (carve-out).
+	// ExceptionAwake keeps resources awake during specified windows (carve-out from hibernation).
+	ExceptionAwake ExceptionType = "awake"
+	// ExceptionSuspend is a deprecated alias for ExceptionAwake.
+	// Deprecated: Use ExceptionAwake ("awake") instead.
 	ExceptionSuspend ExceptionType = "suspend"
 	// ExceptionReplace completely replaces the base schedule during the exception period.
 	ExceptionReplace ExceptionType = "replace"
 )
 
+// IsAwake reports whether the exception type keeps resources awake during its
+// windows (either the canonical "awake" type or the deprecated "suspend" alias).
+func (t ExceptionType) IsAwake() bool {
+	return t == ExceptionAwake || t == ExceptionSuspend
+}
+
+// Canonical returns the canonical ExceptionType, normalizing the deprecated
+// "suspend" alias to "awake".
+func (t ExceptionType) Canonical() ExceptionType {
+	if t.IsAwake() {
+		return ExceptionAwake
+	}
+	return t
+}
+
 // dayBoundaryEndHour/Minute define the last minute of a calendar day. They are
-// used to cap overnight suspension windows so they do not overrun into a day
+// used to cap overnight awake windows so they do not overrun into a day
 // that is excluded from the window's DaysOfWeek.
 const (
 	dayBoundaryEndHour   = 23
@@ -40,7 +56,7 @@ type Exception struct {
 	// Name is the optional Kubernetes ScheduleException resource name.
 	Name string
 
-	// Type is the exception type: extend, suspend, or replace.
+	// Type is the exception type: awake, replace, or suspend (deprecated alias for awake).
 	Type ExceptionType
 
 	// ValidFrom is when the exception period starts.
@@ -49,7 +65,7 @@ type Exception struct {
 	// ValidUntil is when the exception period ends.
 	ValidUntil time.Time
 
-	// LeadTime is the buffer before suspension (only for suspend type).
+	// LeadTime is the buffer before an awake window (only for awake/suspend type).
 	LeadTime time.Duration
 
 	// Windows are the exception time windows.
@@ -180,7 +196,7 @@ func (e *ScheduleEvaluator) eval(window ScheduleWindow) (*EvaluationResult, erro
 			inGracePeriod = true
 			gracePeriodEnd = lastHibernate.Add(e.scheduleBuffer)
 
-			// Adjust nextHibernate to ensure composition functions (like applyExtend)
+			// Adjust nextHibernate so downstream stages (like applyAwake)
 			// pick up the correct next event time even if InGracePeriod flag is lost.
 			if gracePeriodEnd.Before(nextHibernate) {
 				nextHibernate = gracePeriodEnd
@@ -191,7 +207,7 @@ func (e *ScheduleEvaluator) eval(window ScheduleWindow) (*EvaluationResult, erro
 			inGracePeriod = true
 			gracePeriodEnd = lastWakeUp.Add(e.scheduleBuffer)
 
-			// Adjust nextWakeUp to ensure composition functions (like applyExtend)
+			// Adjust nextWakeUp so downstream stages (like applyAwake)
 			// pick up the correct next event time even if InGracePeriod flag is lost.
 			if gracePeriodEnd.Before(nextWakeUp) {
 				nextWakeUp = gracePeriodEnd
@@ -283,24 +299,20 @@ func (e *ScheduleEvaluator) NextRequeueTime(result *EvaluationResult) time.Durat
 // concatenated, validity expanded to the widest bounds, max LeadTime used),
 // so callers may pass the raw list without pre-merging.
 //
-// Exception composition order: replace → extend → suspend.
+// Exception composition order: replace → awake (including deprecated suspend alias).
 //   - replace: substitutes the base schedule entirely with exception windows.
-//   - extend:  unions its windows with the (possibly replaced) base.
-//   - suspend: carve-out — keeps resources awake during exception windows.
+//   - awake:   carve-out — keeps resources awake during exception windows.
 //
-// When both extend and suspend are present, suspend operates against the full
-// hibernation set (effectiveBase ∪ extend.Windows) so it correctly sees all
-// windows that could trigger hibernation.
+// Pre-existing persisted exceptions with unknown/legacy types (such as removed
+// "extend") are ignored during evaluation so upgrades never block reconciliation.
 func (e *ScheduleEvaluator) Evaluate(baseWindows []OffHourWindow, timezone string, exceptions []*Exception) (*EvaluationResult, error) {
 	activeExceptions := e.filterActive(exceptions)
 	rep := mergeByType(activeExceptions, ExceptionReplace)
-	ext := mergeByType(activeExceptions, ExceptionExtend)
-	sus := mergeByType(activeExceptions, ExceptionSuspend)
+	awake := mergeByType(activeExceptions, ExceptionAwake)
 
 	return runEvaluationPipeline(
 		// Stage 1: Base — seed the pipeline with the base schedule evaluation.
-		// Replace silently folds in here: applyReplace substitutes baseWindows
-		// with rep.Windows when a Replace exception is active.
+		// Replace folds in here: substitute baseWindows with rep.Windows when active.
 		func(_ *EvaluationResult) (*EvaluationResult, error) {
 			if rep != nil {
 				baseWindows = rep.Windows
@@ -309,14 +321,9 @@ func (e *ScheduleEvaluator) Evaluate(baseWindows []OffHourWindow, timezone strin
 			return e.evaluateWindows(baseWindows, timezone)
 		},
 
-		// Stage 2: Extend — union additional hibernation windows on top of the base.
-		evaluateWhen(ext != nil, func(r *EvaluationResult) (*EvaluationResult, error) {
-			return e.applyExtend(r, ext.Windows, timezone)
-		}),
-
-		// Stage 3: Suspend — carve out suspension windows from the computed result.
-		evaluateWhen(sus != nil, func(r *EvaluationResult) (*EvaluationResult, error) {
-			return e.applySuspend(r, sus, timezone)
+		// Stage 2: Awake — carve out awake windows from the computed result.
+		evaluateWhen(awake != nil, func(r *EvaluationResult) (*EvaluationResult, error) {
+			return e.applyAwake(r, awake, timezone)
 		}),
 	)
 }
@@ -342,7 +349,7 @@ func (e *ScheduleEvaluator) isExceptionActive(exception *Exception) bool {
 // evaluateWindows evaluates a set of OffHourWindows and returns the result.
 // Each window is evaluated independently via cron and the results are
 // OR-combined: hibernation is triggered when ANY window says hibernate.
-// This correctly handles merged multi-exception windows (e.g., two Extend
+// This correctly handles merged multi-exception windows (e.g., two Replace
 // exceptions producing [{09:00-12:00}, {14:00-17:00}]).
 func (e *ScheduleEvaluator) evaluateWindows(windows []OffHourWindow, timezone string) (*EvaluationResult, error) {
 	if len(windows) == 0 {
@@ -413,69 +420,10 @@ func (e *ScheduleEvaluator) evaluateWindows(windows []OffHourWindow, timezone st
 	return combined, nil
 }
 
-// applyExtend combines a pre-computed base result with exception windows using a
-// union (OR). Hibernation occurs when EITHER the base schedule OR the exception
-// schedule says hibernate. Semantically, Extend adds additional hibernation windows
-// on top of the base schedule.
-func (e *ScheduleEvaluator) applyExtend(baseResult *EvaluationResult, exceptionWindows []OffHourWindow, timezone string) (*EvaluationResult, error) {
-	// Evaluate exception windows
-	exceptionResult, err := e.evaluateWindows(exceptionWindows, timezone)
-	if err != nil {
-		return nil, fmt.Errorf("evaluate exception windows: %w", err)
-	}
-
-	// Hibernate when either schedule says hibernate
-	shouldHibernate := baseResult.ShouldHibernate || exceptionResult.ShouldHibernate
-
-	// Calculate next hibernate (take the earlier of the two)
-	nextHibernate := earlierTime(baseResult.NextHibernateTime, exceptionResult.NextHibernateTime)
-
-	// Calculate next wakeup: the naive min(base.nextWakeUp, extend.nextWakeUp) can produce a
-	// spurious wakeup event when the base wakeup time falls inside (or at the start of) an
-	// extend window — because the extend window would immediately re-hibernate at that instant.
-	// Example: base wakes at 06:00, extend is 06:00–13:00 → the true next wakeup is 13:00, not 06:00.
-	// Fix: if the base nextWakeUp falls inside an extend window, replace it with the extend wakeup.
-	nextWakeUp := baseResult.NextWakeUpTime
-	if !nextWakeUp.IsZero() && isInTimeWindows(exceptionWindows, nextWakeUp) {
-		// The base wakeup lands inside an extend (hibernate) window — skip it.
-		nextWakeUp = exceptionResult.NextWakeUpTime
-	} else {
-		nextWakeUp = earlierTime(nextWakeUp, exceptionResult.NextWakeUpTime)
-	}
-
-	state := "active"
-	if shouldHibernate {
-		state = "hibernated"
-	}
-
-	// Propagate grace period if the resulting state is influenced by one.
-	// For simplicity, we use the earlier grace period end if both are present.
-	inGracePeriod := baseResult.InGracePeriod || exceptionResult.InGracePeriod
-	var gracePeriodEnd time.Time
-	if baseResult.InGracePeriod && exceptionResult.InGracePeriod {
-		gracePeriodEnd = earlierTime(baseResult.GracePeriodEnd, exceptionResult.GracePeriodEnd)
-	} else if baseResult.InGracePeriod {
-		gracePeriodEnd = baseResult.GracePeriodEnd
-	} else if exceptionResult.InGracePeriod {
-		gracePeriodEnd = exceptionResult.GracePeriodEnd
-	}
-
-	return &EvaluationResult{
-		ShouldHibernate:   shouldHibernate,
-		NextHibernateTime: nextHibernate,
-		NextWakeUpTime:    nextWakeUp,
-		CurrentState:      state,
-		InGracePeriod:     inGracePeriod,
-		GracePeriodEnd:    gracePeriodEnd,
-	}, nil
-}
-
-// applySuspend applies suspension exception logic on top of a pre-computed
-// base evaluation result. It carves out suspension windows — including lead-time
-// and grace-period handling — from the given result. The base result may come
-// from evaluateWindows directly or from applyExtend; this function is agnostic
-// to the upstream evaluation pipeline.
-func (e *ScheduleEvaluator) applySuspend(baseResult *EvaluationResult, exception *Exception, timezone string) (*EvaluationResult, error) {
+// applyAwake applies awake exception logic (including deprecated suspend alias)
+// on top of a pre-computed base evaluation result. It carves out awake windows
+// — including lead-time and grace-period handling — from the given result.
+func (e *ScheduleEvaluator) applyAwake(baseResult *EvaluationResult, exception *Exception, timezone string) (*EvaluationResult, error) {
 	now := e.Clock.Now()
 	loc, err := loadLocation(timezone)
 	if err != nil {
@@ -487,11 +435,11 @@ func (e *ScheduleEvaluator) applySuspend(baseResult *EvaluationResult, exception
 		return baseResult, nil
 	}
 
-	inSuspensionWindow := isInTimeWindows(exception.Windows, localNow)
+	inAwakeWindow := isInTimeWindows(exception.Windows, localNow)
 
-	inSuspensionGrace := false
-	if !inSuspensionWindow && e.scheduleBuffer > 0 {
-		inSuspensionGrace = isInGraceTimeWindow(EndBoundary, exception.Windows, localNow, e.scheduleBuffer)
+	inAwakeGrace := false
+	if !inAwakeWindow && e.scheduleBuffer > 0 {
+		inAwakeGrace = isInGraceTimeWindow(EndBoundary, exception.Windows, localNow, e.scheduleBuffer)
 	}
 
 	inLeadTimeWindow := false
@@ -501,20 +449,19 @@ func (e *ScheduleEvaluator) applySuspend(baseResult *EvaluationResult, exception
 
 	shouldHibernate := baseResult.ShouldHibernate
 
-	if inSuspensionWindow || inSuspensionGrace {
+	if inAwakeWindow || inAwakeGrace {
 		shouldHibernate = false
 	} else if inLeadTimeWindow && !baseResult.ShouldHibernate {
 		// Not hibernating — lead time's "don't start" is a no-op here.
 	} else if inLeadTimeWindow && baseResult.ShouldHibernate {
 		// Only suppress if the cluster would still be hibernating when the
-		// suspension window opens. If it wakes naturally before then (e.g.,
-		// extend window ends at 18:00 while suspend starts at Thu 09:00), the
+		// awake window opens. If it wakes naturally before then, the
 		// lead-time suppression is unnecessary and must be skipped.
-		nextSuspStart := e.findNextSuspensionStart(exception.Windows, localNow)
-		clusterWakesBeforeSusp := !nextSuspStart.IsZero() &&
+		nextAwakeStart := e.findNextAwakeStart(exception.Windows, localNow)
+		clusterWakesBeforeAwake := !nextAwakeStart.IsZero() &&
 			!baseResult.NextWakeUpTime.IsZero() &&
-			!baseResult.NextWakeUpTime.After(nextSuspStart)
-		if !clusterWakesBeforeSusp {
+			!baseResult.NextWakeUpTime.After(nextAwakeStart)
+		if !clusterWakesBeforeAwake {
 			shouldHibernate = false
 		}
 	}
@@ -527,36 +474,36 @@ func (e *ScheduleEvaluator) applySuspend(baseResult *EvaluationResult, exception
 	nextHibernate := baseResult.NextHibernateTime
 	nextWakeUp := baseResult.NextWakeUpTime
 
-	if inSuspensionWindow || inLeadTimeWindow || inSuspensionGrace {
-		// Inside the lead time the window has not opened yet, so findSuspensionEnd
+	if inAwakeWindow || inLeadTimeWindow || inAwakeGrace {
+		// Inside the lead time the window has not opened yet, so findAwakeEnd
 		// would find nothing at localNow. The flip back to hibernation is the end
 		// of the window that is about to open.
 		endRef := localNow
-		if !inSuspensionWindow && !inSuspensionGrace {
-			if opens := e.findNextSuspensionStart(exception.Windows, localNow); !opens.IsZero() {
+		if !inAwakeWindow && !inAwakeGrace {
+			if opens := e.findNextAwakeStart(exception.Windows, localNow); !opens.IsZero() {
 				endRef = opens
 			}
 		}
-		suspensionEnd := e.findSuspensionEnd(exception.Windows, endRef)
-		if !suspensionEnd.IsZero() && suspensionEnd.After(localNow) {
-			if suspensionEnd.Before(nextHibernate) || nextHibernate.IsZero() {
-				nextHibernate = suspensionEnd
+		awakeEnd := e.findAwakeEnd(exception.Windows, endRef)
+		if !awakeEnd.IsZero() && awakeEnd.After(localNow) {
+			if awakeEnd.Before(nextHibernate) || nextHibernate.IsZero() {
+				nextHibernate = awakeEnd
 			}
 		}
 	}
 
-	// Forward-look: if the upcoming hibernate time falls inside a suspension window, advance
-	// nextHibernate past that suspension's end. Symmetric to the nextWakeUp forward-look below.
+	// Forward-look: if the upcoming hibernate time falls inside an awake window, advance
+	// nextHibernate past that awake window's end. Symmetric to the nextWakeUp forward-look below.
 	if !shouldHibernate && !nextHibernate.IsZero() {
 		if isInTimeWindows(exception.Windows, nextHibernate) {
-			if end := e.findSuspensionEnd(exception.Windows, nextHibernate); !end.IsZero() {
+			if end := e.findAwakeEnd(exception.Windows, nextHibernate); !end.IsZero() {
 				nextHibernate = end
 			}
 		}
 	}
 
 	if shouldHibernate {
-		if next := e.findNextSuspensionStart(exception.Windows, localNow); !next.IsZero() {
+		if next := e.findNextAwakeStart(exception.Windows, localNow); !next.IsZero() {
 			// Lead time wakes a still-hibernated plan before the window opens (see the
 			// inLeadTimeWindow branch above), so that is the instant ShouldHibernate
 			// flips. When the base wakes first, the lead time never applies.
@@ -574,15 +521,15 @@ func (e *ScheduleEvaluator) applySuspend(baseResult *EvaluationResult, exception
 		NextHibernateTime: nextHibernate,
 		NextWakeUpTime:    nextWakeUp,
 		CurrentState:      state,
-		InGracePeriod:     inSuspensionGrace,
+		InGracePeriod:     inAwakeGrace,
 		GracePeriodEnd:    baseResult.GracePeriodEnd,
 	}, nil
 }
 
-// findNextSuspensionStart finds when the next suspension window will start after now.
+// findNextAwakeStart finds when the next awake window will start after now.
 // It checks today and tomorrow to handle cross-midnight hibernation scenarios (e.g., the
-// system hibernates at 20:00 and a suspension window starts at 09:00 the following day).
-func (e *ScheduleEvaluator) findNextSuspensionStart(windows []OffHourWindow, now time.Time) time.Time {
+// system hibernates at 20:00 and an awake window starts at 09:00 the following day).
+func (e *ScheduleEvaluator) findNextAwakeStart(windows []OffHourWindow, now time.Time) time.Time {
 	currentTimeMinutes := now.Hour()*60 + now.Minute()
 
 	var nextStart time.Time
@@ -625,10 +572,10 @@ func (e *ScheduleEvaluator) findNextSuspensionStart(windows []OffHourWindow, now
 	return nextStart
 }
 
-// findSuspensionEnd finds when the current or upcoming suspension window ends.
+// findAwakeEnd finds when the current or upcoming awake window ends.
 // When multiple windows match the current time, it returns the latest end time
-// so that the suspension continues until every active window has expired.
-func (e *ScheduleEvaluator) findSuspensionEnd(windows []OffHourWindow, now time.Time) time.Time {
+// so that the awake carve-out continues until every active window has expired.
+func (e *ScheduleEvaluator) findAwakeEnd(windows []OffHourWindow, now time.Time) time.Time {
 	currentDay := strings.ToUpper(now.Weekday().String()[:3])
 	currentHour := now.Hour()
 	currentMin := now.Minute()
@@ -683,7 +630,7 @@ func (e *ScheduleEvaluator) findSuspensionEnd(windows []OffHourWindow, now time.
 			endTime = endTime.Add(24 * time.Hour)
 
 			// Cap the overnight end at the day boundary if the following day is
-			// not included in the window's DaysOfWeek. This keeps findSuspensionEnd
+			// not included in the window's DaysOfWeek. This keeps findAwakeEnd
 			// consistent with isInTimeWindows(), which only matches the current
 			// calendar day against DaysOfWeek. Without this cap, a TUE/WED
 			// 20:00→19:59 window would report its end as THU 19:59, causing the

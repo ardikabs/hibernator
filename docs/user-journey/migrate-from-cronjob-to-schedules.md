@@ -329,7 +329,7 @@ kubectl get hibernateplan prod-offhours-migration -o yaml | grep -A 20 status.ex
 To immediately stop/start resources:
 
 ```bash
-# Create suspend exception for incidents
+# Create awake exception for incidents
 kubectl apply -f - <<EOF
 apiVersion: hibernator.ardikabs.com/v1alpha1
 kind: HibernationPlan
@@ -339,7 +339,7 @@ spec:
   schedule:
     exceptions:
       - name: incident-override
-        type: suspend
+        type: awake
         validFrom: "2026-02-01T21:00:00Z"
         validUntil: "2026-02-02T06:00:00Z"
         leadTime: "1h"

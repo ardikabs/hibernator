@@ -2,11 +2,11 @@
 
 This guide covers creating and managing temporary schedule overrides using `ScheduleException` resources.
 
-## Extending Hibernation for a Weekday Holiday
+## Replacing Hibernation for a Weekday Holiday
 
-If your base schedule already covers weekday nights (e.g., `start: "20:00"`, `end: "06:00"`, `daysOfWeek: ["MON", "TUE", "WED", "THU", "FRI"]`), weekends are **already fully hibernated** — wakeup only triggers on listed days. So there's no need to extend for weekends.
+If your base schedule already covers weekday nights (e.g., `start: "20:00"`, `end: "06:00"`, `daysOfWeek: ["MON", "TUE", "WED", "THU", "FRI"]`), weekends are **already fully hibernated** — wakeup only triggers on listed days.
 
-A practical use of `extend` is covering a **weekday holiday**. Suppose Wednesday is a public holiday and there's no reason to wake up resources in the morning. The base schedule would wake resources at 06:00 on Wednesday, but you want them to stay hibernated all day. Add an extend exception to cover the daytime gap:
+To keep resources hibernated all day on a **weekday holiday** (e.g., Wednesday), use a `replace` exception covering the full day (the former `extend` type has been removed):
 
 ```yaml
 apiVersion: hibernator.ardikabs.com/v1alpha1
@@ -17,12 +17,12 @@ metadata:
 spec:
   planRef:
     name: dev-plan
-  type: extend
+  type: replace
   validFrom: "2026-02-11T00:00:00Z"
   validUntil: "2026-02-11T23:59:59Z"
   windows:
-    - start: "06:00"
-      end: "20:00"
+    - start: "00:00"
+      end: "23:59"
       daysOfWeek: ["WED"]
 ```
 
@@ -30,11 +30,11 @@ spec:
 kubectl apply -f exception.yaml
 ```
 
-This fills the 06:00–20:00 gap on Wednesday, creating continuous hibernation from Tuesday 20:00 through Wednesday 20:00 (when the normal nightly cycle begins again). The base schedule handles the rest — no need to modify it.
+This keeps resources hibernated for all of Wednesday. The base schedule handles the rest — no need to modify it.
 
-## Suspending Hibernation for Cross-Timezone Work
+## Keeping Resources Awake for Cross-Timezone Work
 
-When a team in a different timezone needs resources to stay alive beyond the normal hibernation start time, use a `suspend` exception to hold off hibernation.
+When a team in a different timezone needs resources to stay alive beyond the normal hibernation start time, use an `awake` exception to carve out active hours (the legacy `suspend` alias is deprecated and emits a warning):
 
 **Scenario**: Your base schedule hibernates weekday resources in `Asia/Jakarta` from 20:00 to 06:00. A team in Japan (UTC+9, 2 hours ahead) needs to debug an issue on Wednesday evening and expects resources to stay up past the Jakarta 20:00 cutoff until end of day:
 
@@ -47,7 +47,7 @@ metadata:
 spec:
   planRef:
     name: dev-plan
-  type: suspend
+  type: awake
   validFrom: "2026-02-11T00:00:00Z"
   validUntil: "2026-02-11T23:59:59Z"
   leadTime: "1h"
@@ -57,7 +57,7 @@ spec:
       daysOfWeek: ["WED"]
 ```
 
-The `leadTime: "1h"` prevents the controller from starting a new hibernate cycle within 1 hour before the suspension window begins (i.e., no hibernation from 19:00 onward on Wednesday). Resources stay awake until 23:59 on Wednesday instead of going down at 20:00.
+The `leadTime: "1h"` prevents the controller from starting a new hibernate cycle within 1 hour before the awake window begins (i.e., no hibernation from 19:00 onward on Wednesday). Resources stay awake until 23:59 on Wednesday instead of going down at 20:00.
 
 ## Emergency Incident Override
 
@@ -72,7 +72,7 @@ metadata:
 spec:
   planRef:
     name: prod-plan
-  type: suspend
+  type: awake
   validFrom: "2026-02-03T00:00:00Z"
   validUntil: "2026-02-04T23:59:59Z"
   windows:
@@ -81,7 +81,7 @@ spec:
       daysOfWeek: ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"]
 ```
 
-No `leadTime` — the suspension takes effect immediately.
+No `leadTime` — the awake carve-out takes effect immediately.
 
 ## Replacing the Schedule for Holidays
 
@@ -114,8 +114,8 @@ During the holiday week, the base schedule is ignored and replaced by the except
 ```bash
 kubectl get scheduleexception -n hibernator-system
 # NAME                  PLAN       TYPE      STATE    VALIDFROM                  VALIDUNTIL                 AGE
-# wednesday-holiday     dev-plan   extend    Active   2026-02-11T00:00:00Z       2026-02-11T23:59:59Z       2d
-# japan-team-debug      dev-plan   suspend   Pending  2026-02-11T00:00:00Z       2026-02-11T23:59:59Z       1h
+# wednesday-holiday     dev-plan   replace   Active   2026-02-11T00:00:00Z       2026-02-11T23:59:59Z       2d
+# japan-team-debug      dev-plan   awake     Pending  2026-02-11T00:00:00Z       2026-02-11T23:59:59Z       1h
 ```
 
 ### Check Plan Exception History
@@ -129,13 +129,13 @@ Up to 10 exception references are tracked, ordered by active state first, then m
 
 ## Composing Exceptions
 
-You can apply compatible exceptions to the same plan simultaneously. For example, an `extend` and `suspend` exception can coexist — the controller merges them using `mergeByType` semantics.
+You can apply compatible exceptions to the same plan simultaneously. For example, a `replace` and `awake` exception can coexist — the controller merges them using `mergeByType` semantics.
 
-For detailed scenarios covering all type combinations (extend + suspend, replace + extend, replace + suspend) and validation rules, see [Composing Multiple Exceptions](composing-multiple-exceptions.md).
+For detailed scenarios covering `replace` + `awake` and validation rules, see [Composing Multiple Exceptions](composing-multiple-exceptions.md).
 
 ## Execution Overrides (Advanced)
 
-`extend` and `replace` exceptions can also override the **execution intent** for a cycle: which targets run, their parameters, the execution strategy, and failure behavior. `suspend` exceptions support `targetOverrides` only (partial wakeup subset) — `executionOverride` remains forbidden on `suspend`. Anything not listed in an override follows the base plan spec as-is.
+`replace` exceptions can also override the **execution intent** for a cycle: which targets run, their parameters, the execution strategy, and failure behavior. `awake` (and deprecated `suspend`) exceptions support `targetOverrides` only (partial wakeup subset) — `executionOverride` remains forbidden on `awake`. Anything not listed in an override follows the base plan spec as-is.
 
 ```yaml
 apiVersion: hibernator.ardikabs.com/v1alpha1
@@ -146,7 +146,7 @@ metadata:
 spec:
   planRef:
     name: prod-plan
-  type: extend
+  type: replace
   validFrom: "2026-03-15T00:00:00Z"
   validUntil: "2026-03-16T23:59:59Z"
   windows:
@@ -173,7 +173,7 @@ In this example:
 - The `compute` target uses overridden parameters.
 - Targets run sequentially, and a single failure does not stop the cycle.
 
-Weekend subset with `suspend` (e.g. wake 2 of 10 while hibernated, auto-revert on expiry):
+Weekend subset with `awake` (e.g. wake 2 of 10 while hibernated, auto-revert on expiry):
 
 ```yaml
 apiVersion: hibernator.ardikabs.com/v1alpha1
@@ -184,7 +184,7 @@ metadata:
 spec:
   planRef:
     name: rds-fleet
-  type: suspend
+  type: awake
   validFrom: "2026-09-06T00:00:00Z"
   validUntil: "2026-09-07T23:59:00Z"
   windows:
@@ -201,7 +201,7 @@ spec:
 ```
 
 !!! warning "Only one exception with overrides per plan"
-    `extend`, `replace`, and `suspend` share a single override slot: if one exception with `targetOverrides`/`executionOverride` is active for a plan, no second exception with overrides whose validity period overlaps it can be created — even an otherwise compatible `extend` + `suspend` pair. Plain exceptions without overrides can still coexist.
+    `replace` and `awake` (including deprecated `suspend`) share a single override slot: if one exception with `targetOverrides`/`executionOverride` is active for a plan, no second exception with overrides whose validity period overlaps it can be created — even an otherwise compatible `replace` + `awake` pair. Plain exceptions without overrides can still coexist.
 
 !!! note "Disabling on DAG plans"
     Disabling any target — upstream or downstream — is allowed. A disabled target is treated as instantly succeeded, so dependents proceed normally.

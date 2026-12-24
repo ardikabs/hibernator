@@ -16,8 +16,8 @@ type evaluationStep func(prev *EvaluationResult) (*EvaluationResult, error)
 // returns fn unchanged. This lets callers declare conditional stages inline
 // without breaking the pipeline's shape:
 //
-//	evaluateWhen(ext != nil, func(r *EvaluationResult) (*EvaluationResult, error) {
-//	    return e.applyExtend(r, ext.Windows, timezone)
+//	evaluateWhen(awake != nil, func(r *EvaluationResult) (*EvaluationResult, error) {
+//	    return e.applyAwake(r, awake, timezone)
 //	})
 func evaluateWhen(active bool, fn evaluationStep) evaluationStep {
 	if active {
@@ -45,14 +45,15 @@ func runEvaluationPipeline(stages ...evaluationStep) (*EvaluationResult, error) 
 	return result, nil
 }
 
-// mergeByType collects all exceptions of the given type and merges them into a
-// single logical exception. Windows are concatenated, validity is expanded to
-// the widest bounds, and LeadTime uses the maximum. Returns nil if no exception
-// of this type exists.
+// mergeByType collects all exceptions matching t canonically (so "awake" and
+// the deprecated "suspend" alias merge together) into a single logical exception.
+// Windows are concatenated, validity is expanded to the widest bounds, and
+// LeadTime uses the maximum. Returns nil if no matching exception exists.
 func mergeByType(exceptions []*Exception, t ExceptionType) *Exception {
+	canonical := t.Canonical()
 	var matches []*Exception
 	for _, exc := range exceptions {
-		if exc.Type == t {
+		if exc.Type.Canonical() == canonical {
 			matches = append(matches, exc)
 		}
 	}
@@ -65,7 +66,7 @@ func mergeByType(exceptions []*Exception, t ExceptionType) *Exception {
 	}
 
 	merged := &Exception{
-		Type:       t,
+		Type:       canonical,
 		ValidFrom:  matches[0].ValidFrom,
 		ValidUntil: matches[0].ValidUntil,
 	}

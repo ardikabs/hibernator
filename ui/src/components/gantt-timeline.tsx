@@ -21,8 +21,7 @@ import { formatInTimezone, TimezoneTimestamp } from "./timezone-timestamp";
 const LEGEND_LAYERS: readonly TimelineLayer[] = [
   "active",
   "base",
-  "extend",
-  "suspend",
+  "awake",
   "replace",
 ];
 

@@ -151,11 +151,11 @@ func TestParseStatesHandlesEmptyAndRejectsInvalidValues(t *testing.T) {
 }
 
 func TestParseExceptionTypesNormalizesCaseInsensitiveValues(t *testing.T) {
-	types, err := parseExceptionTypes("suspend,EXTEND, Replace")
+	types, err := parseExceptionTypes("awake,SUSPEND, Replace")
 	require.NoError(t, err)
 	assert.Equal(t, map[hibernatorv1alpha1.ExceptionType]struct{}{
+		hibernatorv1alpha1.ExceptionAwake:   {},
 		hibernatorv1alpha1.ExceptionSuspend: {},
-		hibernatorv1alpha1.ExceptionExtend:  {},
 		hibernatorv1alpha1.ExceptionReplace: {},
 	}, types)
 
@@ -163,7 +163,10 @@ func TestParseExceptionTypesNormalizesCaseInsensitiveValues(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, empty)
 
-	_, err = parseExceptionTypes("suspend,bogus")
+	_, err = parseExceptionTypes("extend")
+	require.ErrorContains(t, err, "has been removed; use 'replace' instead")
+
+	_, err = parseExceptionTypes("awake,bogus")
 	require.ErrorContains(t, err, "invalid exception type")
 }
 

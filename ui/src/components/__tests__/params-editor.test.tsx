@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 
 (globalThis as unknown as { React: typeof React }).React = React;
 
-import { ParamsEditor } from "@/components/params-editor";
+import { ParamsEditor, paramsForValidation } from "@/components/params-editor";
 import { FALLBACK_EXECUTORS, type ExecutorSummary } from "@/lib/executors/catalog";
 
 function executor(type: string): ExecutorSummary {
@@ -88,5 +88,29 @@ describe("ParamsEditor", () => {
     const html = render("eks", "{ nope");
     expect(html).toContain('aria-invalid="true"');
     expect(html).toContain('role="alert"');
+  });
+});
+
+describe("paramsForValidation", () => {
+  it("validates empty parameters by default (plan targets require parameters)", () => {
+    expect(paramsForValidation("rds", "")).toEqual({});
+    expect(paramsForValidation("rds", "{}")).toEqual({});
+  });
+
+  it("skips validation for blank or empty-object parameters when allowEmpty is set", () => {
+    expect(paramsForValidation("rds", "", true)).toBeUndefined();
+    expect(paramsForValidation("rds", "   ", true)).toBeUndefined();
+    expect(paramsForValidation("rds", "{}", true)).toBeUndefined();
+  });
+
+  it("still validates non-empty parameters when allowEmpty is set", () => {
+    expect(paramsForValidation("rds", '{"selector":{"includeAll":true}}', true)).toEqual({
+      selector: { includeAll: true },
+    });
+  });
+
+  it("skips validation when executor type is missing or JSON is invalid", () => {
+    expect(paramsForValidation("", '{"a":1}', true)).toBeUndefined();
+    expect(paramsForValidation("rds", "{ bad json", true)).toBeUndefined();
   });
 });

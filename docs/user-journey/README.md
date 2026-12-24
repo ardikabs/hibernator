@@ -156,7 +156,7 @@ Covers journeys:
 - [Migrate from CronJob to Schedules](./migrate-from-cronjob-to-schedules.md)
 
 ### RFC-0003: Temporary Schedule Exceptions and Overrides
-**Exception types (suspend/extend/replace), lead time, auto-expiration, overlap prevention, Phase 5 composable multi-exception**
+**Exception types (awake/replace; deprecated alias suspend), lead time, auto-expiration, overlap prevention, Phase 5 composable multi-exception**
 
 Covers journeys:
 - [Create Emergency Exception](./create-emergency-exception.md)

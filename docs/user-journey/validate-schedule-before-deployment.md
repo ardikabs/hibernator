@@ -162,7 +162,7 @@ metadata:
 spec:
   planRef:
     name: my-app-prod-hibernation
-  type: extend
+  type: replace
   until: 2026-02-21T14:00:00Z  # Extend wakeup by 8 hours
   reason: "Emergency maintenance on RDS cluster"
 EOF

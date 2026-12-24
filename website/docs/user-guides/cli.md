@@ -158,19 +158,19 @@ matched plans from their base schedules for the validity period (--from to --unt
 within the daily window (--window-start/--window-end, --days, defaults to all days).
 
 Either --plan or --selector (-l) is required. The exception type (--type) selects
-suspend, extend, or replace semantics; see Schedule Exceptions concepts for details.
+awake (or deprecated alias suspend) or replace semantics; see Schedule Exceptions concepts for details.
 
 **Examples for `kubectl hibernator exception create`:**
 
 ```bash
-# Suspend a plan overnight over the holidays
-kubectl hibernator exception create holiday --plan my-plan --type suspend --from "in 1 hour" --until "in 2 hours" --window-start 22:00 --window-end 06:00
+# Keep a plan awake overnight over the holidays
+kubectl hibernator exception create holiday --plan my-plan --type awake --from "in 1 hour" --until "in 2 hours" --window-start 22:00 --window-end 06:00
 
 # Target plans by label
-kubectl hibernator exception create freeze -l env=prod --type suspend --from "2026-12-24T18:00:00Z" --until "2026-12-27T06:00:00Z" --window-start 18:00 --window-end 06:00
+kubectl hibernator exception create freeze -l env=prod --type awake --from "2026-12-24T18:00:00Z" --until "2026-12-27T06:00:00Z" --window-start 18:00 --window-end 06:00
 
 # Preview without creating
-kubectl hibernator exception create holiday --plan my-plan --type suspend --from "in 1 hour" --until "in 2 hours" --window-start 22:00 --window-end 06:00 --dry-run
+kubectl hibernator exception create holiday --plan my-plan --type awake --from "in 1 hour" --until "in 2 hours" --window-start 22:00 --window-end 06:00 --dry-run
 ```
 
 | Flag | Description |
@@ -178,13 +178,13 @@ kubectl hibernator exception create holiday --plan my-plan --type suspend --from
 | `--days` | Comma-separated weekdays and ranges (e.g. MON,WED-FRI); defaults to all days |
 | `--dry-run` | Preview the ScheduleExceptions that would be created without making changes |
 | `--from` (required) | Start of the exception validity period |
-| `--lead-time` | Buffer before suspension windows that prevents new hibernation starts (e.g., 30m, 1h); only valid with --type suspend |
+| `--lead-time` | Buffer before awake windows that prevents new hibernation starts (e.g., 30m, 1h); only valid with --type awake |
 | `--managed-by` | Tool recorded as managing the exception (standard managed-by label); empty omits it (default: `hibernator-cli`) |
 | `-o, --output` | Output format for --dry-run previews (supported: yaml) |
 | `--plan` | Create an exception for this exact HibernatePlan |
 | `--purpose` | Human reason for the exception, stored as an annotation (e.g. "Ramadan support") |
 | `-l, --selector` | Select HibernatePlans by Kubernetes label selector |
-| `--type` (required) | Exception type: suspend, extend, or replace |
+| `--type` (required) | Exception type: awake, replace (or deprecated alias suspend) |
 | `--until` (required) | End of the exception validity period |
 | `--window-end` (required) | Exception window end in HH:MM format |
 | `--window-start` (required) | Exception window start in HH:MM format |
@@ -263,7 +263,7 @@ List ScheduleExceptions
 Compact kubectl-get style listing of ScheduleExceptions.
 
 Filter by referenced plan (--plan), label selector (-l/--selector), or exception
-type (--type, comma-separated: suspend,extend,replace). Use -A/--all-namespaces
+type (--type, comma-separated: awake,replace,suspend). Use -A/--all-namespaces
 to list across namespaces.
 
 **Examples for `kubectl hibernator exception list`:**
@@ -276,7 +276,7 @@ kubectl hibernator exception list -A
 # List exceptions scoped to a plan
 kubectl hibernator exception list --plan my-plan
 # List exceptions filtered by label selector and type
-kubectl hibernator exception list -l env=prod --type suspend,replace
+kubectl hibernator exception list -l env=prod --type awake,replace
 ```
 
 | Flag | Description |
@@ -284,7 +284,7 @@ kubectl hibernator exception list -l env=prod --type suspend,replace
 | `-A, --all-namespaces` | List exceptions from all namespaces |
 | `--plan` | Filter exceptions referencing this HibernatePlan |
 | `-l, --selector` | Filter exceptions by Kubernetes label selector |
-| `--type` | Filter by exception type (comma-separated: suspend,extend,replace) |
+| `--type` | Filter by exception type (comma-separated: awake,replace,suspend) |
 
 ---
 

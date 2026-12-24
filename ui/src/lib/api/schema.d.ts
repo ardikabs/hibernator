@@ -787,8 +787,14 @@ export interface components {
             shutdownExecution?: components["schemas"]["ExecutionOperationSummary"];
             wakeupExecution?: components["schemas"]["ExecutionOperationSummary"];
         };
-        /** @enum {string} */
-        ExceptionType: "extend" | "suspend" | "replace";
+        /**
+         * @description Type of schedule exception:
+         *     - `awake`: keeps resources awake during specified windows (carve-out from hibernation).
+         *     - `suspend`: deprecated alias for `awake`; will be removed in a future release.
+         *     - `replace`: completely replaces the base schedule during the exception period.
+         * @enum {string}
+         */
+        ExceptionType: "awake" | "suspend" | "replace";
         /** @enum {string} */
         ExceptionState: "Pending" | "Active" | "Expired" | "Detached";
         ExceptionReference: {
@@ -1230,7 +1236,7 @@ export interface components {
         /** @enum {string} */
         TimelineEffectiveState: "Active" | "Hibernated";
         /** @enum {string} */
-        TimelineLayer: "base" | "extend" | "suspend" | "replace" | "active";
+        TimelineLayer: "base" | "awake" | "replace" | "active";
         /** @description Matches `internal/scheduler.TimelineSegment`. */
         TimelineSegment: {
             /** Format: date-time */
