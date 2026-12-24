@@ -1,3 +1,15 @@
+<a name="v1.12.0"></a>
+
+## [v1.12.0](https://github.com/ardikabs/hibernator/compare/v1.11.0...v1.12.0) (2026-12-24)
+
+### ✨ Features
+
+* **exception:** add awake type, deprecate suspend, remove extend, and fix disabled target override UI ([#247](https://github.com/ardikabs/hibernator/issues/247))
+
+
+### BREAKING CHANGE
+
+ScheduleException type "extend" has been removed; use "replace" instead. Type "suspend" is deprecated in favor of "awake".
 <a name="v1.11.0"></a>
 
 ## [v1.11.0](https://github.com/ardikabs/hibernator/compare/v1.10.0...v1.11.0) (2026-12-23)
