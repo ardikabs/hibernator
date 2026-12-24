@@ -82,4 +82,4 @@ If a wakeup time from one window coincides with the start of another window on t
 
 When a `ScheduleException` of type `replace` supplies multiple windows, those windows are evaluated using the same OR-logic (note: the former `extend` type has been removed in favor of `replace`).
 
-For combining multiple exceptions on the same plan (e.g., extend + suspend, replace + extend), see [Composing Multiple Exceptions](composing-multiple-exceptions.md).
+For combining multiple exceptions on the same plan (e.g., replace + awake), see [Composing Multiple Exceptions](composing-multiple-exceptions.md).

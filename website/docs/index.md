@@ -15,7 +15,7 @@ Hibernator is a Kubernetes operator that provides centralized, declarative manag
 ## Key Capabilities
 
 - :material-clock-outline: **Timezone-aware scheduling** with start/end times and day-of-week patterns
-- :material-pause-circle-outline: **Schedule exceptions** with an on-demand schedule override (extend, suspend, replace)
+- :material-pause-circle-outline: **Schedule exceptions** with an on-demand schedule override (awake, replace)
 - :material-graph-outline: **Dependency orchestration** using DAG, Staged, Parallel, or Sequential strategies
 - :material-power-plug-outline: **Pluggable executor model** for AWS (EKS, RDS, EC2, Karpenter)
 - :material-lock-outline: **Isolated runner jobs** with scoped RBAC, IRSA, and projected ServiceAccount tokens

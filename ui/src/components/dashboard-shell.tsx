@@ -78,7 +78,7 @@ export function DashboardShell({ principal, session, basePath = "", children }: 
         <div className="topbar__inner">
           <div className="topbar__brand-nav">
             <AppLink href="/" className="brand-mark">
-              <BrandMarkContent />
+              <BrandMarkContent basePath={basePath} />
             </AppLink>
 
             <nav className="nav-links" aria-label="Primary navigation">

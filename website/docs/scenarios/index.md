@@ -36,7 +36,7 @@ Use this matrix to find the scenario that exercises a specific feature combinati
 | Selective RDS Hibernation | Parallel | Strict | — | rds | Expression-based selection |
 | Dependency-Ordered Shutdown | DAG | Strict | — | workloadscaler, eks, ec2, rds | Ordering |
 | Staged by Criticality | Staged | Strict | — | workloadscaler, karpenter, eks, rds | Stage groups |
-| Event-Mode Overrides | Parallel (base) | Strict | extend + targetOverrides | ec2, eks, rds | Per-target overrides |
+| Event-Mode Overrides | Parallel (base) | Strict | replace + targetOverrides | ec2, eks, rds | Per-target overrides |
 | Weekend Subset Wakeup | Parallel (base) | Strict | suspend + targetOverrides | rds | Partial wakeup subset |
 | Holiday Replacement | Sequential (override) | BestEffort (override) | replace + executionOverride | eks, rds | Schedule + strategy replacement |
 | Dry-Run Rehearsal | DAG | BestEffort | — | noop | Failure simulation |

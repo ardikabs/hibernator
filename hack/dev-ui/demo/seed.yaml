@@ -150,15 +150,15 @@ spec:
 apiVersion: hibernator.ardikabs.com/v1alpha1
 kind: ScheduleException
 metadata:
-  name: release-week-extend
+  name: release-week-schedule
   namespace: team-a
 spec:
   planRef: {name: nightly-shutdown}
-  type: extend
+  type: replace
   validFrom: "__VALID_FROM__"
   validUntil: "__VALID_UNTIL__"
   windows:
-    - {start: "06:00", end: "09:00", daysOfWeek: [MON, TUE, WED, THU, FRI]}
+    - {start: "20:00", end: "09:00", daysOfWeek: [MON, TUE, WED, THU, FRI]}
 ---
 apiVersion: hibernator.ardikabs.com/v1alpha1
 kind: ScheduleException
@@ -167,7 +167,7 @@ metadata:
   namespace: team-a
 spec:
   planRef: {name: nightly-shutdown}
-  type: suspend
+  type: awake
   validFrom: "__VALID_FROM__"
   validUntil: "__VALID_UNTIL__"
   windows:

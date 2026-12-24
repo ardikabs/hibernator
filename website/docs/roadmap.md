@@ -52,7 +52,7 @@ For detailed design documents, see the [proposals directory](https://github.com/
 ### Schedule Exceptions (Phases 1–5)
 
 - [x] Independent `ScheduleException` CRD
-- [x] Three exception types: extend, suspend, replace
+- [x] Exception types: awake (deprecated alias: suspend), replace
 - [x] Lead-time configuration for suspensions
 - [x] Automatic time-based expiration
 - [x] Composable multi-exception semantics (mergeByType)

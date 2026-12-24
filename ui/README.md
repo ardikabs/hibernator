@@ -21,7 +21,7 @@ For operating the UI (installation, sign-in, access control), see the [Web UI gu
 | `src/lib/executors/`, `src/lib/params/`, `src/components/params-editor.tsx` | The executor catalog, parameter validation, and the parameters form built from each executor's schema |
 | `src/components/combobox.tsx` | The combobox used for executor types, time zones and connector names |
 | `src/lib/theme.ts`, `src/components/theme-*.tsx`, `app-footer.tsx` | Light, dark and system appearance: the saved choice, the pre-paint script and the Appearance switch in the footer |
-| `public/icon.svg` | Source of the browser icon. After editing it, run `node scripts/generate-icons.mjs` to rebuild `favicon.ico` and `apple-icon.png` |
+| `public/icon.svg` | Source of the browser and navbar icon. After editing it, run `node scripts/generate-icons.mjs` to rebuild `favicon.ico` and `apple-icon.png` |
 | `src/lib/brand.ts` | The product name shown in the tab title, top bar and sign-in card (Hibernator Console) |
 
 ## Try It: One-Command Demo
