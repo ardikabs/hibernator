@@ -498,6 +498,8 @@ func TestRegisterFlagsDefaultsAndEnv(t *testing.T) {
 		assert.True(t, opts.EnableWebhook)
 		assert.Equal(t, defaultRBACConfigMapNamespace, opts.RBACConfigMapNamespace)
 		assert.Equal(t, defaultRBACConfigMapName, opts.RBACConfigMapName)
+		assert.Equal(t, time.Hour, opts.RunnerJobActiveDeadline)
+		assert.Equal(t, 5*time.Minute, opts.RunnerPodStartupTimeout)
 	})
 
 	t.Run("env overrides", func(t *testing.T) {
@@ -508,6 +510,8 @@ func TestRegisterFlagsDefaultsAndEnv(t *testing.T) {
 		t.Setenv("API_AUTH_AUDIENCE", "custom-aud")
 		t.Setenv("API_TRUSTED_SA_NAMESPACE", "ui-ns")
 		t.Setenv("API_TRUSTED_SA_NAME", "ui-sa")
+		t.Setenv("RUNNER_JOB_ACTIVE_DEADLINE", "30m")
+		t.Setenv("RUNNER_POD_STARTUP_TIMEOUT", "3m")
 
 		fs := flag.NewFlagSet("test-env", flag.ContinueOnError)
 		var opts Options
@@ -522,6 +526,25 @@ func TestRegisterFlagsDefaultsAndEnv(t *testing.T) {
 		assert.Equal(t, "custom-aud", opts.APIAuthAudience)
 		assert.Equal(t, "ui-ns", opts.APITrustedSANamespace)
 		assert.Equal(t, "ui-sa", opts.APITrustedSAName)
+		assert.Equal(t, 30*time.Minute, opts.RunnerJobActiveDeadline)
+		assert.Equal(t, 3*time.Minute, opts.RunnerPodStartupTimeout)
+	})
+
+	t.Run("runner timeout flags override env", func(t *testing.T) {
+		t.Setenv("RUNNER_JOB_ACTIVE_DEADLINE", "30m")
+		t.Setenv("RUNNER_POD_STARTUP_TIMEOUT", "3m")
+
+		fs := flag.NewFlagSet("test-runner-flags", flag.ContinueOnError)
+		var opts Options
+		var showVersion bool
+		registerFlags(fs, &opts, &showVersion)
+		require.NoError(t, fs.Parse([]string{
+			"--runner-job-active-deadline=45m",
+			"--runner-pod-startup-timeout=2m",
+		}))
+
+		assert.Equal(t, 45*time.Minute, opts.RunnerJobActiveDeadline)
+		assert.Equal(t, 2*time.Minute, opts.RunnerPodStartupTimeout)
 	})
 
 	t.Run("removed JWT flags are rejected", func(t *testing.T) {

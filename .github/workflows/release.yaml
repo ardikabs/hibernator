@@ -226,6 +226,8 @@ jobs:
           tags: ${{ steps.meta-ui.outputs.tags }}
           labels: ${{ steps.meta-ui.outputs.labels }}
           annotations: ${{ steps.meta-ui.outputs.annotations }}
+          build-args: |
+            VERSION=${{ needs.release.outputs.new_release_version }}
           cache-from: type=gha,scope=ui
           cache-to: type=gha,mode=max,scope=ui
 

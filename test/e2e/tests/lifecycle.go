@@ -204,14 +204,16 @@ var _ = Describe("Lifecycle E2E", func() {
 		By("Verifying plan enters Hibernating at 13:01 UTC (= 20:01 WIB, off-hours for Jakarta timezone)")
 		testutil.EventuallyPhase(ctx, k8sClient, plan, hibernatorv1alpha1.PhaseHibernating)
 
-		By("Advancing clock to 23:01 UTC (= 06:01 WIB next day — wakeup window for Jakarta)")
-		fakeClock.SetTime(time.Date(2026, 3, 9, 23, 1, 10, 0, time.UTC))
+		By("Completing shutdown Job at 13:01 UTC so plan transitions to Hibernated")
 		hibernationJob := testutil.EventuallyJobCreated(ctx, k8sClient, testNamespace, plan.Name, hibernatorv1alpha1.OperationHibernate, "database")
 		testutil.SimulateJobSuccess(ctx, k8sClient, hibernationJob, fakeClock.Now())
 		testutil.EventuallyRestoreDataSaved(ctx, k8sClient, plan, 0)
 		Expect(restoreManager.Save(ctx, plan.Namespace, plan.Name, "database", &restore.Data{
 			Target: "database",
 		})).To(Succeed())
+
+		By("Advancing clock to 23:01 UTC (= 06:01 WIB next day — wakeup window for Jakarta)")
+		fakeClock.SetTime(time.Date(2026, 3, 9, 23, 1, 10, 0, time.UTC))
 
 		By("Verifying plan wakes up at 23:01 UTC (= 06:01 WIB — on-hours in Jakarta timezone)")
 		testutil.EventuallyPhase(ctx, k8sClient, plan, hibernatorv1alpha1.PhaseWakingUp)

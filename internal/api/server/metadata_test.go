@@ -6,9 +6,11 @@ Licensed under the Apache License, Version 2.0.
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -45,12 +47,14 @@ func TestMergeMetadata(t *testing.T) {
 	assert.Equal(t, map[string]string{
 		"team":                               "b",
 		wellknown.AnnotationPurpose:          "freeze",
+		wellknown.AnnotationReference:        "https://slack.example/archives/C1/p123",
 		wellknown.AnnotationSuspendedAtPhase: "Hibernated",
 	}, mergeMetadata(existing, map[string]string{
 		"team":                               "b",
 		wellknown.AnnotationPurpose:          "freeze",
+		wellknown.AnnotationReference:        "https://slack.example/archives/C1/p123",
 		wellknown.AnnotationSuspendedAtPhase: "Active",
-	}, isReservedAnnotation), "reserved keys keep their existing value; purpose is user-editable")
+	}, isReservedAnnotation), "reserved keys keep their existing value; purpose and reference are user-editable")
 }
 
 func TestValidateProtectedMetadata(t *testing.T) {
@@ -281,6 +285,110 @@ func TestUpdateExceptionSyncsPlanLabelAndPreservesMetadata(t *testing.T) {
 		wellknown.LabelPlan:      "new-plan",
 	}, stored.Labels)
 	assert.Equal(t, exc.Annotations, stored.Annotations)
+}
+
+func TestExceptionReferenceAnnotationCreateUpdateAndClear(t *testing.T) {
+	plan := baseTestPlan("team-a", "app-plan", hibernatorv1alpha1.PhaseActive, nil)
+	env := newTestEnv(t, plan)
+	token := mintToken("github:bob", "group:team-a")
+
+	from := time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)
+	spec := v1.ScheduleExceptionSpec{
+		PlanRef:    v1.PlanReference{Name: "app-plan"},
+		Type:       v1.ExceptionTypeAwake,
+		ValidFrom:  from,
+		ValidUntil: from.Add(48 * time.Hour),
+		Windows:    []v1.OffHourWindow{{Start: "20:00", End: "06:00", DaysOfWeek: []v1.DayOfWeek{v1.DayOfWeekMON}}},
+	}
+
+	// Create preserves AnnotationPurpose, AnnotationReference, and unrelated user annotations,
+	// while stripping controller-owned hibernator annotations.
+	createReq := v1.CreateExceptionRequest{
+		Metadata: v1.CreateObjectMetadata{
+			Namespace: "team-a",
+			Name:      "exception-20261130-ab12",
+			Annotations: map[string]string{
+				wellknown.AnnotationPurpose:          "Release freeze",
+				wellknown.AnnotationReference:        "https://slack.example/archives/C1/p999",
+				wellknown.AnnotationSuspendedAtPhase: "Hibernated",
+				"custom/note":                        "keep-me",
+			},
+		},
+		Spec: spec,
+	}
+	rec := doReq(t, env.handler, http.MethodPost, "/api/v1/exceptions", token, createReq)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+
+	var stored hibernatorv1alpha1.ScheduleException
+	require.NoError(t, env.client.Get(context.Background(), types.NamespacedName{Namespace: "team-a", Name: "exception-20261130-ab12"}, &stored))
+	assert.Equal(t, map[string]string{
+		wellknown.AnnotationPurpose:   "Release freeze",
+		wellknown.AnnotationReference: "https://slack.example/archives/C1/p999",
+		"custom/note":                 "keep-me",
+	}, stored.Annotations)
+
+	// Update modifies purpose & reference while preserving unrelated user annotations.
+	rec = doReq(t, env.handler, http.MethodPut, "/api/v1/exceptions/team-a/exception-20261130-ab12", token, v1.UpdateExceptionRequest{
+		Metadata: &v1.UpdateObjectMetadata{
+			Annotations: map[string]string{
+				wellknown.AnnotationPurpose:   "Extended freeze",
+				wellknown.AnnotationReference: "Email: Q4 Freeze Approval",
+				"custom/note":                 "keep-me",
+			},
+		},
+		Spec: spec,
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.NoError(t, env.client.Get(context.Background(), types.NamespacedName{Namespace: "team-a", Name: "exception-20261130-ab12"}, &stored))
+	assert.Equal(t, map[string]string{
+		wellknown.AnnotationPurpose:   "Extended freeze",
+		wellknown.AnnotationReference: "Email: Q4 Freeze Approval",
+		"custom/note":                 "keep-me",
+	}, stored.Annotations)
+
+	// Clearing reference on PUT removes AnnotationReference while keeping purpose and custom/note.
+	rec = doReq(t, env.handler, http.MethodPut, "/api/v1/exceptions/team-a/exception-20261130-ab12", token, v1.UpdateExceptionRequest{
+		Metadata: &v1.UpdateObjectMetadata{
+			Annotations: map[string]string{
+				wellknown.AnnotationPurpose: "Extended freeze",
+				"custom/note":               "keep-me",
+			},
+		},
+		Spec: spec,
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.NoError(t, env.client.Get(context.Background(), types.NamespacedName{Namespace: "team-a", Name: "exception-20261130-ab12"}, &stored))
+	assert.Equal(t, map[string]string{
+		wellknown.AnnotationPurpose: "Extended freeze",
+		"custom/note":               "keep-me",
+	}, stored.Annotations)
+	_, hasRef := stored.Annotations[wellknown.AnnotationReference]
+	assert.False(t, hasRef, "AnnotationReference should be cleared when omitted from PUT annotations map")
+
+	// Seed a controller-reserved annotation alongside purpose & reference, then send a raw-JSON
+	// PUT with {"metadata":{"annotations":{}}} to verify user annotations are cleared while
+	// reserved annotations survive JSON decoding (non-nil empty map vs omitted).
+	stored.Annotations = map[string]string{
+		wellknown.AnnotationPurpose:          "Extended freeze",
+		wellknown.AnnotationReference:        "https://slack.example/archives/C1/p999",
+		wellknown.AnnotationSuspendedAtPhase: "Hibernated",
+	}
+	require.NoError(t, env.client.Update(context.Background(), &stored))
+
+	specJSON, err := json.Marshal(spec)
+	require.NoError(t, err)
+	rawBody := []byte(`{"metadata":{"annotations":{}},"spec":` + string(specJSON) + `}`)
+	rawReq := httptest.NewRequest(http.MethodPut, "/api/v1/exceptions/team-a/exception-20261130-ab12", bytes.NewReader(rawBody))
+	rawReq.Header.Set("Content-Type", "application/json")
+	rawReq.Header.Set("Authorization", "Bearer "+token)
+	rawRec := httptest.NewRecorder()
+	env.handler.ServeHTTP(rawRec, rawReq)
+	require.Equal(t, http.StatusOK, rawRec.Code, rawRec.Body.String())
+
+	require.NoError(t, env.client.Get(context.Background(), types.NamespacedName{Namespace: "team-a", Name: "exception-20261130-ab12"}, &stored))
+	assert.Equal(t, map[string]string{
+		wellknown.AnnotationSuspendedAtPhase: "Hibernated",
+	}, stored.Annotations, "empty annotations object clears purpose and reference while preserving reserved annotations")
 }
 
 func testException(name, planName string, labels map[string]string) *hibernatorv1alpha1.ScheduleException {

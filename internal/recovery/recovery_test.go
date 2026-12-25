@@ -51,6 +51,7 @@ func TestClassifyError_Transient(t *testing.T) {
 		"service unavailable",
 		"too many requests",
 		"context deadline exceeded",
+		"DeadlineExceeded: Job was active longer than specified deadline",
 		"temporary failure in name resolution",
 	}
 

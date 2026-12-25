@@ -17,6 +17,7 @@ import (
 	"github.com/go-logr/logr"
 	batchv1 "k8s.io/api/batch/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -46,7 +47,7 @@ func (state *recoveryState) Handle(ctx context.Context) (StateResult, error) {
 	strategy := recovery.DetermineRecoveryStrategy(plan, state.Clock, lastErr)
 	if !strategy.ShouldRetry {
 		// Check for manual retry via annotation.
-		if handled, result, err := state.handleManualRetry(ctx, log); handled {
+		if handled, result, err := state.handleManualRetry(ctx, log, lastErr); handled {
 			return result, err
 		}
 		log.Info("error recovery aborted, manual intervention required",
@@ -72,9 +73,11 @@ func (state *recoveryState) Handle(ctx context.Context) (StateResult, error) {
 	return state.handleRetry(ctx, log, lastErr)
 }
 
-// handleManualRetry checks for the retry-now annotation and resets retry state if found.
+// handleManualRetry checks for the retry-now annotation and triggers an immediate
+// retry cycle if found, resetting RetryCount/LastRetryTime atomically with the
+// recovery transition while preserving the original error context.
 // Returns (handled, result, err) where handled=true means a manual retry was triggered.
-func (state *recoveryState) handleManualRetry(ctx context.Context, log logr.Logger) (bool, StateResult, error) {
+func (state *recoveryState) handleManualRetry(ctx context.Context, log logr.Logger, lastErr error) (bool, StateResult, error) {
 	plan := state.plan()
 	val, ok := plan.Annotations[wellknown.AnnotationRetryNow]
 	if !ok || val != "true" {
@@ -90,19 +93,16 @@ func (state *recoveryState) handleManualRetry(ctx context.Context, log logr.Logg
 		return true, StateResult{RequeueAfter: wellknown.RequeueIntervalOnRecoveryError}, nil
 	}
 
-	state.Statuses.PlanStatuses.Send(statusmanager.Update[*hibernatorv1alpha1.HibernatePlan]{
-		NamespacedName: state.Key,
-		Resource:       plan,
-		Mutator: statusmanager.MutatorFunc[*hibernatorv1alpha1.HibernatePlan](func(p *hibernatorv1alpha1.HibernatePlan) {
-			p.Status.RetryCount = 0
-			p.Status.LastRetryTime = nil
-		}),
-	})
-
-	return true, StateResult{Requeue: true}, nil
+	state.clearRetryAtAnnotation(ctx, log, plan)
+	result, err := state.executeRetry(ctx, log, lastErr, true)
+	return true, result, err
 }
 
 func (state *recoveryState) handleRetry(ctx context.Context, log logr.Logger, lastErr error) (StateResult, error) {
+	return state.executeRetry(ctx, log, lastErr, false)
+}
+
+func (state *recoveryState) executeRetry(ctx context.Context, log logr.Logger, lastErr error, manualReset bool) (StateResult, error) {
 	plan := state.plan()
 
 	operation := state.determineRetryOperation(log, plan)
@@ -125,6 +125,11 @@ func (state *recoveryState) handleRetry(ctx context.Context, log logr.Logger, la
 		targetPhase = hibernatorv1alpha1.PhaseWakingUp
 	}
 
+	nextAttempt := plan.Status.RetryCount + 1
+	if manualReset {
+		nextAttempt = 1
+	}
+
 	state.Statuses.PlanStatuses.Send(statusmanager.Update[*hibernatorv1alpha1.HibernatePlan]{
 		NamespacedName: state.Key,
 		Resource:       plan,
@@ -136,21 +141,37 @@ func (state *recoveryState) handleRetry(ctx context.Context, log logr.Logger, la
 			return payload
 		}),
 		Mutator: statusmanager.MutatorFunc[*hibernatorv1alpha1.HibernatePlan](func(p *hibernatorv1alpha1.HibernatePlan) {
-			if lastErr == nil {
-				lastErr = fmt.Errorf("unknown error (no error message in status)")
+			if manualReset {
+				p.Status.RetryCount = 0
+				p.Status.LastRetryTime = nil
 			}
 
-			if ok := recovery.RecordRetryAttempt(p, state.Clock, lastErr); !ok {
-				log.V(1).Info("retry attempt not recorded", "error", lastErr)
+			retryErr := lastErr
+			if retryErr == nil {
+				if manualReset {
+					retryErr = fmt.Errorf("manual retry triggered")
+				} else {
+					retryErr = fmt.Errorf("unknown error (no error message in status)")
+				}
+			}
+
+			if ok := recovery.RecordRetryAttempt(p, state.Clock, retryErr); !ok {
+				log.V(1).Info("retry attempt not recorded", "error", retryErr)
 				return
 			}
 
-			currentStage := execPlan.Stages[plan.Status.CurrentStageIndex]
-			for _, targetName := range currentStage.Targets {
-				for i, exec := range p.Status.Executions {
-					if exec.Target == targetName && exec.State == hibernatorv1alpha1.StateFailed {
-						p.Status.Executions[i].State = hibernatorv1alpha1.StatePending
-						p.Status.Executions[i].Message = "Execution state reset for retry after failure"
+			if plan.Status.CurrentStageIndex >= 0 && plan.Status.CurrentStageIndex < len(execPlan.Stages) {
+				currentStage := execPlan.Stages[plan.Status.CurrentStageIndex]
+				for _, targetName := range currentStage.Targets {
+					for i, exec := range p.Status.Executions {
+						if exec.Target == targetName && exec.State == hibernatorv1alpha1.StateFailed {
+							p.Status.Executions[i].State = hibernatorv1alpha1.StatePending
+							p.Status.Executions[i].Message = "Execution state reset for retry after failure"
+							p.Status.Executions[i].FinishedAt = nil
+							p.Status.Executions[i].StartedAt = nil
+							p.Status.Executions[i].LogsRef = ""
+							p.Status.Executions[i].JobRef = ""
+						}
 					}
 				}
 			}
@@ -165,7 +186,7 @@ func (state *recoveryState) handleRetry(ctx context.Context, log logr.Logger, la
 		"fromPhase", currentPhase,
 		"toPhase", targetPhase,
 		"operation", operation,
-		"attempt", plan.Status.RetryCount,
+		"attempt", nextAttempt,
 	)
 	return StateResult{Requeue: true}, nil
 }
@@ -232,7 +253,7 @@ func (state *recoveryState) clearRetryAtAnnotation(ctx context.Context, log logr
 
 func (state *recoveryState) relabelStaleFailedJobs(ctx context.Context, log logr.Logger, plan *hibernatorv1alpha1.HibernatePlan, operation hibernatorv1alpha1.PlanOperation) {
 	var jobList batchv1.JobList
-	if err := state.List(ctx, &jobList,
+	if err := state.podReader().List(ctx, &jobList,
 		client.InNamespace(plan.Namespace),
 		client.MatchingLabels{
 			wellknown.LabelPlan:      plan.Name,
@@ -244,6 +265,13 @@ func (state *recoveryState) relabelStaleFailedJobs(ctx context.Context, log logr
 		return
 	}
 
+	failedTargets := make(map[string]bool)
+	for _, exec := range plan.Status.Executions {
+		if exec.State == hibernatorv1alpha1.StateFailed {
+			failedTargets[exec.Target] = true
+		}
+	}
+
 	count := 0
 	for i := range jobList.Items {
 		job := &jobList.Items[i]
@@ -252,9 +280,17 @@ func (state *recoveryState) relabelStaleFailedJobs(ctx context.Context, log logr
 			continue
 		}
 
-		if job.Status.Failed == 0 {
+		// Never relabel succeeded Jobs as stale (even if an earlier pod attempt failed
+		// before a retry pod succeeded).
+		if isJobComplete(job) && !isJobFailed(job) {
 			continue
 		}
+
+		jobFailed := job.Status.Failed > 0 || isJobFailed(job)
+		if !jobFailed && !failedTargets[job.Labels[wellknown.LabelTarget]] {
+			continue
+		}
+
 		orig := job.DeepCopy()
 		if job.Labels == nil {
 			job.Labels = make(map[string]string)
@@ -262,10 +298,19 @@ func (state *recoveryState) relabelStaleFailedJobs(ctx context.Context, log logr
 		job.Labels[wellknown.LabelStaleRunnerJob] = "true"
 		job.Labels[wellknown.LabelStaleReasonRunnerJob] = "retry-recovery"
 		if err := state.Patch(ctx, job, client.MergeFrom(orig)); err != nil {
-			log.Error(err, "failed to relabel stale job", "job", job.Name)
-			return
-		} else {
-			count++
+			if !apierrors.IsNotFound(err) {
+				log.Error(err, "failed to relabel stale job", "job", job.Name)
+			}
+			continue
+		}
+		count++
+
+		// Stranded non-terminal stuck Job for a failed target (e.g. pod startup
+		// timeout where Delete transiently failed): delete in background to free quota.
+		if !jobFailed {
+			if delErr := state.Delete(ctx, job, client.PropagationPolicy(metav1.DeletePropagationBackground)); delErr != nil && !apierrors.IsNotFound(delErr) {
+				log.Error(delErr, "failed to delete stranded runner job during recovery", "job", job.Name)
+			}
 		}
 	}
 	if count > 0 {

@@ -4,6 +4,7 @@ package testutil
 
 import (
 	"context"
+	"maps"
 	"reflect"
 	"sort"
 	"time"
@@ -14,6 +15,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	hibernatorv1alpha1 "github.com/ardikabs/hibernator/api/v1alpha1"
@@ -129,14 +131,39 @@ func EventuallyMultiJobsCreated(ctx context.Context, k8sClient client.Client, na
 	return lo.Values(jobs)
 }
 
-// SimulateJobRunning updates the Job status to running.
+// SimulateJobRunning updates the Job status to running and creates an owned running runner Pod
+// so pod startup inspection sees the runner container as started.
 func SimulateJobRunning(ctx context.Context, k8sClient client.Client, job *batchv1.Job, completionTime time.Time) {
 	Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(job), job)).To(Succeed())
+
+	startTime := completionTime.Add(-5 * time.Minute)
+	if job.Status.StartTime != nil {
+		startTime = job.Status.StartTime.Time
+	}
+
+	pod := newOwnedRunnerPod(job)
+	Expect(k8sClient.Create(ctx, pod)).To(Succeed())
+
+	podPatch := client.MergeFrom(pod.DeepCopy())
+	pod.Status.Phase = corev1.PodRunning
+	pod.Status.ContainerStatuses = []corev1.ContainerStatus{
+		{
+			Name:    "runner",
+			Ready:   true,
+			Started: ptr.To(true),
+			State: corev1.ContainerState{
+				Running: &corev1.ContainerStateRunning{
+					StartedAt: metav1.Time{Time: startTime},
+				},
+			},
+		},
+	}
+	Expect(k8sClient.Status().Patch(ctx, pod, podPatch)).To(Succeed())
 
 	patch := client.MergeFrom(job.DeepCopy())
 	job.Status.Active = 1
 	if job.Status.StartTime == nil {
-		job.Status.StartTime = &metav1.Time{Time: completionTime.Add(-5 * time.Minute)}
+		job.Status.StartTime = &metav1.Time{Time: startTime}
 	}
 	Expect(k8sClient.Status().Patch(ctx, job, patch)).To(Succeed())
 
@@ -148,6 +175,122 @@ func SimulateJobRunning(ctx context.Context, k8sClient client.Client, job *batch
 		}
 		return j.Status.Active > 0
 	}, DefaultTimeout, DefaultInterval).Should(BeTrueBecause("Job status should be reflected in API server"))
+}
+
+// SimulateJobPodWaiting creates an owned runner Pod stuck in Pending with a container Waiting
+// state (such as ContainerCreating or ImagePullBackOff) and marks the Job active.
+func SimulateJobPodWaiting(ctx context.Context, k8sClient client.Client, job *batchv1.Job, reason, message string) *corev1.Pod {
+	Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(job), job)).To(Succeed())
+
+	pod := newOwnedRunnerPod(job)
+	Expect(k8sClient.Create(ctx, pod)).To(Succeed())
+
+	podPatch := client.MergeFrom(pod.DeepCopy())
+	pod.Status.Phase = corev1.PodPending
+	pod.Status.ContainerStatuses = []corev1.ContainerStatus{
+		{
+			Name: "runner",
+			State: corev1.ContainerState{
+				Waiting: &corev1.ContainerStateWaiting{
+					Reason:  reason,
+					Message: message,
+				},
+			},
+		},
+	}
+	Expect(k8sClient.Status().Patch(ctx, pod, podPatch)).To(Succeed())
+
+	patch := client.MergeFrom(job.DeepCopy())
+	job.Status.Active = 1
+	if job.Status.StartTime == nil {
+		job.Status.StartTime = pod.CreationTimestamp.DeepCopy()
+	}
+	Expect(k8sClient.Status().Patch(ctx, job, patch)).To(Succeed())
+
+	Eventually(func() bool {
+		var p corev1.Pod
+		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(pod), &p); err != nil {
+			return false
+		}
+		return p.Status.Phase == corev1.PodPending &&
+			len(p.Status.ContainerStatuses) > 0 &&
+			p.Status.ContainerStatuses[0].State.Waiting != nil &&
+			p.Status.ContainerStatuses[0].State.Waiting.Reason == reason
+	}, DefaultTimeout, DefaultInterval).Should(BeTrueBecause("Waiting Pod status should be reflected in API server"))
+
+	return pod
+}
+
+// SimulateJobDeadlineExceeded updates the Job status to reflect Kubernetes ActiveDeadlineSeconds
+// expiry where JobFailed=True (Reason=DeadlineExceeded) while Status.Failed remains 0.
+func SimulateJobDeadlineExceeded(ctx context.Context, k8sClient client.Client, job *batchv1.Job, failureTime time.Time) {
+	Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(job), job)).To(Succeed())
+
+	patch := client.MergeFrom(job.DeepCopy())
+	job.Status.Active = 0
+	job.Status.Failed = 0
+	job.Status.Succeeded = 0
+	if job.Status.StartTime == nil {
+		job.Status.StartTime = &metav1.Time{Time: failureTime.Add(-wellknown.DefaultJobActiveDeadline)}
+	}
+	job.Status.Conditions = []batchv1.JobCondition{
+		{
+			Type:               batchv1.JobFailureTarget,
+			Status:             corev1.ConditionTrue,
+			LastTransitionTime: metav1.Time{Time: failureTime},
+			Reason:             "DeadlineExceeded",
+			Message:            "Job was active longer than specified deadline",
+		},
+		{
+			Type:               batchv1.JobFailed,
+			Status:             corev1.ConditionTrue,
+			LastTransitionTime: metav1.Time{Time: failureTime},
+			Reason:             "DeadlineExceeded",
+			Message:            "Job was active longer than specified deadline",
+		},
+	}
+	Expect(k8sClient.Status().Patch(ctx, job, patch)).To(Succeed())
+
+	Eventually(func() bool {
+		var j batchv1.Job
+		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(job), &j); err != nil {
+			return false
+		}
+		for _, cond := range j.Status.Conditions {
+			if cond.Type == batchv1.JobFailed && cond.Status == corev1.ConditionTrue && cond.Reason == "DeadlineExceeded" {
+				return true
+			}
+		}
+		return false
+	}, DefaultTimeout, DefaultInterval).Should(BeTrueBecause("DeadlineExceeded condition should be reflected in API server"))
+}
+
+func newOwnedRunnerPod(job *batchv1.Job) *corev1.Pod {
+	return &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			GenerateName: job.Name + "-",
+			Namespace:    job.Namespace,
+			Labels:       maps.Clone(job.Spec.Template.Labels),
+			OwnerReferences: []metav1.OwnerReference{
+				{
+					APIVersion: batchv1.SchemeGroupVersion.String(),
+					Kind:       "Job",
+					Name:       job.Name,
+					UID:        job.UID,
+					Controller: ptr.To(true),
+				},
+			},
+		},
+		Spec: corev1.PodSpec{
+			RestartPolicy: corev1.RestartPolicyNever,
+			Containers: []corev1.Container{
+				{
+					Name:  "runner",
+					Image: "ghcr.io/ardikabs/hibernator-runner:test",
+				},
+			},
+		},
+	}
 }
 
 // SimulateJobSuccess updates the Job status to successful.

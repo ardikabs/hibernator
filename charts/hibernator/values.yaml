@@ -206,6 +206,13 @@ operator:
     # operator.connector.probeUnreferenced -- Probe connectors that no active HibernatePlan uses. By default they are skipped and report NotInUse
     probeUnreferenced: false
 
+  # operator.runner -- Runner Job reliability and timeout configuration
+  runner:
+    # operator.runner.activeDeadline -- Hard execution deadline (ActiveDeadlineSeconds) for HibernatePlan runner Jobs
+    activeDeadline: "1h"
+    # operator.runner.podStartupTimeout -- Maximum time a runner Job's Pod may remain unstarted before failing
+    podStartupTimeout: "5m"
+
   # operator.jobResources -- Shared resource defaults and optional workload overrides for runner Jobs. Invalid JSON or quantities are logged and fall back to built-in defaults.
   jobResources:
     # operator.jobResources.default -- Shared runner Job resource defaults. CPU limits are unset unless explicitly set in a workload override.

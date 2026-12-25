@@ -42,6 +42,10 @@ type ProviderOptions struct {
 	RunnerServiceAccount string
 	// JobResources contains resolved resource requirements for runner Jobs.
 	JobResources jobresources.Profiles
+	// JobActiveDeadline is the hard execution deadline (ActiveDeadlineSeconds) for runner Jobs.
+	JobActiveDeadline time.Duration
+	// PodStartupTimeout is the maximum time a runner Job's Pod may remain unstarted before failing.
+	PodStartupTimeout time.Duration
 
 	// NotificationOptions configures the notification subsystem.
 	// E2E tests use this to inject custom sinks via notification.WithSink().
@@ -88,6 +92,8 @@ func Setup(mgr ctrl.Manager, clk clock.Clock, opts ProviderOptions) error {
 		RunnerImage:            opts.RunnerImage,
 		RunnerServiceAccount:   opts.RunnerServiceAccount,
 		JobResources:           opts.JobResources,
+		JobActiveDeadline:      opts.JobActiveDeadline,
+		PodStartupTimeout:      opts.PodStartupTimeout,
 		NotificationOptions:    opts.NotificationOptions,
 		Statuses:               statuses,
 	}); err != nil {

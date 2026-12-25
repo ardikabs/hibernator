@@ -47,6 +47,7 @@ import (
 	"github.com/ardikabs/hibernator/internal/streaming/pubsub"
 	"github.com/ardikabs/hibernator/internal/validationwebhook"
 	"github.com/ardikabs/hibernator/internal/version"
+	"github.com/ardikabs/hibernator/internal/wellknown"
 	"github.com/ardikabs/hibernator/pkg/envutil"
 	"github.com/ardikabs/hibernator/pkg/httpclient"
 )
@@ -77,6 +78,8 @@ type Options struct {
 	RunnerImage             string
 	RunnerServiceAccount    string
 	JobResources            string
+	RunnerJobActiveDeadline time.Duration
+	RunnerPodStartupTimeout time.Duration
 	GRPCServerAddr          string
 	WebSocketServerAddr     string
 	EnableStreaming         bool
@@ -135,6 +138,10 @@ func registerFlags(fs *flag.FlagSet, opts *Options, showVersion *bool) *zap.Opti
 		"The runner container image to use for execution jobs.")
 	fs.StringVar(&opts.JobResources, "runner-job-resources", envutil.GetString("RUNNER_JOB_RESOURCES", ""),
 		"JSON resource requirements for runner Jobs.")
+	fs.DurationVar(&opts.RunnerJobActiveDeadline, "runner-job-active-deadline", envutil.GetDuration("RUNNER_JOB_ACTIVE_DEADLINE", wellknown.DefaultJobActiveDeadline),
+		"Hard execution deadline (ActiveDeadlineSeconds) for HibernatePlan runner Jobs.")
+	fs.DurationVar(&opts.RunnerPodStartupTimeout, "runner-pod-startup-timeout", envutil.GetDuration("RUNNER_POD_STARTUP_TIMEOUT", wellknown.DefaultPodStartupTimeout),
+		"Maximum time a runner Job's Pod may remain unstarted (Pending/ContainerCreating/ImagePullBackOff) before failing.")
 	fs.StringVar(&opts.RunnerServiceAccount, "runner-service-account", "hibernator-runner",
 		"The ServiceAccount name used by runner pods.")
 	fs.StringVar(&opts.ControlPlaneEndpoint, "control-plane-endpoint", envutil.GetString("CONTROL_PLANE_ENDPOINT", ""),
@@ -333,6 +340,8 @@ func setupControllerComponents(mgr ctrl.Manager, opts Options, clk clock.Clock, 
 		RunnerImage:            opts.RunnerImage,
 		RunnerServiceAccount:   opts.RunnerServiceAccount,
 		JobResources:           jobResources,
+		JobActiveDeadline:      opts.RunnerJobActiveDeadline,
+		PodStartupTimeout:      opts.RunnerPodStartupTimeout,
 		NotificationOptions: []notification.Option{
 			notification.WithHTTPClientFactory(httpClients),
 		},

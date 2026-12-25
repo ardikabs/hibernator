@@ -73,20 +73,31 @@ var exceptionStateChangedPredicate = predicate.Funcs{
 	},
 }
 
+// isJobTerminal reports whether a Job carries a terminal condition (JobComplete=True or JobFailed=True).
+func isJobTerminal(job *batchv1.Job) bool {
+	for _, cond := range job.Status.Conditions {
+		if cond.Status != corev1.ConditionTrue {
+			continue
+		}
+		if cond.Type == batchv1.JobComplete || cond.Type == batchv1.JobFailed {
+			return true
+		}
+	}
+	return false
+}
+
 // isJobTerminalTransition reports whether a Job crossed into a terminal state:
-// the first 0→1+ transition of Status.Succeeded or Status.Failed. Pure helper
+// the first transition to JobComplete=True or JobFailed=True. Pure helper
 // so the terminal-detection rule is unit-testable without a reconciler.
 func isJobTerminalTransition(oldJob, newJob *batchv1.Job) bool {
 	if oldJob == nil || newJob == nil {
 		return false
 	}
-	wasTerminal := oldJob.Status.Succeeded > 0 || oldJob.Status.Failed > 0
-	isTerminal := newJob.Status.Succeeded > 0 || newJob.Status.Failed > 0
-	return !wasTerminal && isTerminal
+	return !isJobTerminal(oldJob) && isJobTerminal(newJob)
 }
 
 // onJobTerminalUpdate is the predicate UpdateFunc for owned Jobs. On the first
-// 0→1+ transition of Job.Status.Succeeded or Job.Status.Failed it increments
+// transition to JobComplete=True or JobFailed=True it increments
 // DependencyNonces for the owning plan so that the subsequent Reconcile embeds a
 // changed DeliveryNonce into the PlanContext — preventing watchable.Map from
 // suppressing re-delivery to subscribers when no HibernatePlan field has changed.
@@ -128,12 +139,10 @@ func (r *PlanReconciler) onJobTerminalUpdate(e event.UpdateEvent) bool {
 }
 
 // jobTerminalPredicate triggers provider reconciliation only when an owned Job
-// first reaches a terminal state. Detection uses the monotonically
-// increasing Succeeded/Failed counters rather than the Active counter, because
-// Active is non-monotonic (0→N→0) and informer coalescing can squash the
-// intermediate updates, turning the sequence into Active 0→0 which would be
-// invisible. Succeeded and Failed only ever increase, so the 0→1+ transition
-// fires exactly once per Job regardless of coalescing.
+// first reaches a terminal state (JobComplete=True or JobFailed=True). Terminal
+// Job conditions are monotonic — unlike Active (0→N→0) or intermediate Failed
+// backoff retries (0→1→2) — and also fire for DeadlineExceeded where Failed may
+// remain 0.
 func (r *PlanReconciler) jobTerminalPredicate() predicate.Funcs {
 	return predicate.Funcs{
 		UpdateFunc:  r.onJobTerminalUpdate,

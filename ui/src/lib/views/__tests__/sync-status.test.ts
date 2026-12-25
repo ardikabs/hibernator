@@ -68,13 +68,19 @@ describe("describeSyncBadge", () => {
 describe("describeSyncDetails", () => {
   const live = { status: "connected" as const, lastSyncMs: T0, nextSyncMs: T0 + 15_000, intervalMs: 15_000 };
 
-  it("shows the connection, last sync, next sync and check-in interval while live", () => {
-    const details = describeSyncDetails({ ...live, nowMs: T0 + 5_600 }, fmt);
+  it("shows the connection, controller version, last sync, next sync and check-in interval while live", () => {
+    const details = describeSyncDetails({ ...live, controllerVersion: "1.13.0", nowMs: T0 + 5_600 }, fmt);
     expect(row(details, "Connection")).toBe("Connected to the controller");
+    expect(row(details, "Controller")).toBe("v1.13.0");
     expect(row(details, "Last synced")).toBe("09:30:00, 5 seconds ago");
     expect(row(details, "Next sync")).toBe("in 10 seconds");
     expect(row(details, "Checks in")).toBe("every 15 seconds");
     expect(details.note).toMatch(/changes appear as they happen/i);
+  });
+
+  it("normalizes already-prefixed and dev controller versions", () => {
+    expect(row(describeSyncDetails({ ...live, controllerVersion: "v1.13.0", nowMs: T0 }, fmt), "Controller")).toBe("v1.13.0");
+    expect(row(describeSyncDetails({ ...live, controllerVersion: "dev", nowMs: T0 }, fmt), "Controller")).toBe("dev");
   });
 
   it("uses the singular for one second", () => {

@@ -1,4 +1,8 @@
 import type { ExceptionState, ExceptionType, ScheduleException } from "@/lib/api/types";
+import {
+  EXCEPTION_REASON_ANNOTATION,
+  EXCEPTION_REFERENCE_ANNOTATION,
+} from "@/lib/forms/exception-name";
 
 export const HIGH_EXCEPTION_COUNT_THRESHOLD = 3;
 
@@ -46,6 +50,27 @@ export function getExceptionState(item: ScheduleException): ExceptionState {
 
 export function getExceptionTargetNamespace(item: ScheduleException): string {
   return item.spec.planRef.namespace || item.metadata.namespace;
+}
+
+export function getExceptionReason(item: ScheduleException): string {
+  return (item.metadata.annotations?.[EXCEPTION_REASON_ANNOTATION] ?? "").trim();
+}
+
+export function getExceptionReference(item: ScheduleException): string {
+  return (item.metadata.annotations?.[EXCEPTION_REFERENCE_ANNOTATION] ?? "").trim();
+}
+
+export function isSafeHttpUrl(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed || /\s/.test(trimmed) || !/^https?:\/\//i.test(trimmed)) {
+    return false;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return (parsed.protocol === "http:" || parsed.protocol === "https:") && Boolean(parsed.hostname);
+  } catch {
+    return false;
+  }
 }
 
 export function isStaleException(item: ScheduleException): boolean {
@@ -189,6 +214,8 @@ export function filterExceptions(
         state,
         item.status.message ?? "",
         item.ownership.reference ?? "",
+        getExceptionReason(item),
+        getExceptionReference(item),
       ];
       if (!haystacks.some((value) => value.toLowerCase().includes(query))) {
         return false;

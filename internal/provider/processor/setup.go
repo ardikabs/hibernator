@@ -10,6 +10,7 @@ package processor
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/go-logr/logr"
 	"k8s.io/utils/clock"
@@ -52,6 +53,10 @@ type Options struct {
 	RunnerServiceAccount string
 	// JobResources contains resolved resource requirements for runner Jobs.
 	JobResources jobresources.Profiles
+	// JobActiveDeadline is the hard execution deadline (ActiveDeadlineSeconds) for runner Jobs.
+	JobActiveDeadline time.Duration
+	// PodStartupTimeout is the maximum time a runner Job's Pod may remain unstarted before failing.
+	PodStartupTimeout time.Duration
 
 	// NotificationOptions configures the notification subsystem.
 	// E2E tests use this to inject custom sinks via notification.WithSink().
@@ -153,6 +158,8 @@ func SetupWithManager(mgr ctrl.Manager, clk clock.Clock, opts Options) error {
 					RunnerImage:          opts.RunnerImage,
 					RunnerServiceAccount: opts.RunnerServiceAccount,
 					Resources:            opts.JobResources.HibernatePlan,
+					JobActiveDeadline:    opts.JobActiveDeadline,
+					PodStartupTimeout:    opts.PodStartupTimeout,
 				},
 				Log:            opts.Logger.WithName("processor").WithName("plan"),
 				Planner:        planner,

@@ -702,7 +702,7 @@ paths:
         - name: search
           in: query
           required: false
-          description: Case-insensitive substring filter across exception name, namespace, target plan, target namespace, type, state, status message, and ownership reference.
+          description: Case-insensitive substring filter across exception name, namespace, target plan, target namespace, type, state, status message, ownership reference, reason (`hibernator.ardikabs.com/purpose`), and reference (`hibernator.ardikabs.com/reference`).
           schema:
             type: string
         - name: expiringSoon
@@ -1490,7 +1490,7 @@ components:
         (override-action, override-phase-target, override-until, retry-now, retry-at, revert,
         restart, fresh, suspend-until, suspend-reason) are rejected with 400. Other
         `hibernator.ardikabs.com/*` annotations are controller-owned and dropped, except
-        `hibernator.ardikabs.com/purpose`.
+        `hibernator.ardikabs.com/purpose` and `hibernator.ardikabs.com/reference`.
       required:
         - name
         - namespace
@@ -1519,7 +1519,8 @@ components:
         the map are removed, keys present are set.
 
         Reserved keys always keep their existing values, whatever the payload says:
-        `hibernator.ardikabs.com/*` annotations (except `hibernator.ardikabs.com/purpose`),
+        `hibernator.ardikabs.com/*` annotations (except `hibernator.ardikabs.com/purpose`
+        and `hibernator.ardikabs.com/reference`),
         GitOps ownership markers, `app.kubernetes.io/managed-by` and
         `app.kubernetes.io/part-of`. On ScheduleExceptions the `hibernator.ardikabs.com/plan`
         label is always synced to `spec.planRef.name`.
@@ -3676,6 +3677,11 @@ components:
             Every API replica watching the same cluster publishes the same event,
             so equal (type, resourceKind, namespace, name, resourceVersion) means
             the same change and consumers may drop repeats.
+        controllerVersion:
+          type: string
+          description: >-
+            Display version of the Hibernator controller serving the stream
+            (e.g., "v1.13.0" or "dev"), attached to heartbeat events.
         timestamp:
           type: string
           format: date-time

@@ -23,7 +23,7 @@ const CLOSE_DELAY_MS = 150;
  * is open, so the top bar doesn't re-render every second.
  */
 export function SyncIndicator() {
-  const { status, sync } = useFleetEvents();
+  const { status, sync, controllerVersion } = useFleetEvents();
   const badge = describeSyncBadge(status);
   const [open, setOpen] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -83,7 +83,14 @@ export function SyncIndicator() {
 
   const details = open
     ? describeSyncDetails(
-        { status, lastSyncMs: sync?.lastSyncMs, nextSyncMs: sync?.nextSyncMs, intervalMs: sync?.intervalMs, nowMs },
+        {
+          status,
+          controllerVersion,
+          lastSyncMs: sync?.lastSyncMs,
+          nextSyncMs: sync?.nextSyncMs,
+          intervalMs: sync?.intervalMs,
+          nowMs,
+        },
         formatTime,
       )
     : null;

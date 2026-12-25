@@ -243,6 +243,15 @@ export function exportScheduleExceptionYaml(
   return `${serializeYaml(manifest, 0)}\n`;
 }
 
+export function exportScheduleExceptionsYaml(
+  exceptions: ReadonlyArray<ScheduleException | CreateExceptionRequest>,
+): string {
+  if (exceptions.length === 0) {
+    return "";
+  }
+  return `${exceptions.map((item) => exportScheduleExceptionYaml(item).trimEnd()).join("\n---\n")}\n`;
+}
+
 export function exportConnectorYaml(
   connector: Connector | CreateConnectorRequest,
 ): string {

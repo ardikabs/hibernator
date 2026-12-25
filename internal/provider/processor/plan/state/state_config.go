@@ -6,6 +6,8 @@ Licensed under the Apache License, Version 2.0.
 package state
 
 import (
+	"time"
+
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -37,6 +39,8 @@ type ExecutorInfra struct {
 	RunnerServiceAccount string
 	ControlPlaneEndpoint string
 	Resources            corev1.ResourceRequirements
+	JobActiveDeadline    time.Duration
+	PodStartupTimeout    time.Duration
 }
 
 // StateCallbacks groups worker-owned closure pairs that implement the

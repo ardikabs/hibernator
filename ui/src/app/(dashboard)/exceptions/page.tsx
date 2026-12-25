@@ -36,9 +36,12 @@ import {
 import {
   DEFAULT_EXCEPTION_FILTERS,
   HIGH_EXCEPTION_COUNT_THRESHOLD,
+  getExceptionReason,
+  getExceptionReference,
   getExceptionState,
   getExceptionTargetNamespace,
   hasActiveExceptionFilters,
+  isSafeHttpUrl,
   isStaleException,
   type ExceptionFilters,
   type ExceptionHighlightFilter,
@@ -327,7 +330,7 @@ export default function ExceptionsOverviewPage() {
             id="exc-search"
             type="search"
             className="input"
-            placeholder="Exception, plan, message..."
+            placeholder="Exception, plan, reason, reference..."
             value={filters.search}
             onChange={(event) => updateFilter("search", event.target.value)}
           />
@@ -475,6 +478,8 @@ export default function ExceptionsOverviewPage() {
                   <th>Exception</th>
                   <th>Target Plan</th>
                   <th>Type &amp; Windows</th>
+                  <th>Reason</th>
+                  <th>Source / Reference</th>
                   <th>State</th>
                   <th>Validity Window</th>
                   <th>Ownership</th>
@@ -486,6 +491,8 @@ export default function ExceptionsOverviewPage() {
                 const state = getExceptionState(exc);
                 const stale = isStaleException(exc);
                 const planNs = getExceptionTargetNamespace(exc);
+                const reason = getExceptionReason(exc);
+                const reference = getExceptionReference(exc);
                 const planHref = `/plans/${encodeURIComponent(planNs)}/${encodeURIComponent(exc.spec.planRef.name)}`;
                 const editHref = `/exceptions/${encodeURIComponent(exc.metadata.namespace)}/${encodeURIComponent(exc.metadata.name)}/edit`;
 
@@ -530,6 +537,38 @@ export default function ExceptionsOverviewPage() {
                           {exc.spec.leadTime ? `, lead ${exc.spec.leadTime}` : ""}
                         </span>
                       </div>
+                    </td>
+
+                    <td>
+                      {reason ? (
+                        <span className="exception-cell-text" title={reason}>
+                          {reason}
+                        </span>
+                      ) : (
+                        <span className="muted">—</span>
+                      )}
+                    </td>
+
+                    <td>
+                      {reference ? (
+                        isSafeHttpUrl(reference) ? (
+                          <a
+                            href={reference}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="exception-cell-link"
+                            title={reference}
+                          >
+                            {reference}
+                          </a>
+                        ) : (
+                          <span className="exception-cell-text" title={reference}>
+                            {reference}
+                          </span>
+                        )
+                      ) : (
+                        <span className="muted">—</span>
+                      )}
                     </td>
 
                     <td>

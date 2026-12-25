@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import type { HibernatePlan, ScheduleException } from "@/lib/api/types";
+import type { Connector, HibernatePlan, ScheduleException } from "@/lib/api/types";
 import {
   deleteConfirmationMatches,
+  describeConnectorDeletion,
   describeExceptionDeletion,
   describePlanDeletion,
   formatDeleteErrorNotice,
@@ -58,6 +59,30 @@ describe("describeExceptionDeletion", () => {
 
   it("says a pending exception never takes effect", () => {
     expect(describeExceptionDeletion(exception("Pending"))[0]).toMatch(/hasn't started yet/);
+  });
+});
+
+describe("describeConnectorDeletion", () => {
+  it("describes CloudProvider deletion and reassures that referenced Secrets stay untouched", () => {
+    const cp = {
+      kind: "CloudProvider",
+      metadata: { name: "aws-prod", namespace: "hibernator-system" },
+    } as unknown as Connector;
+    const lines = describeConnectorDeletion(cp);
+    expect(lines.join(" ")).toContain("CloudProvider aws-prod");
+    expect(lines.join(" ")).toContain("hibernator-system");
+    expect(lines.join(" ")).toMatch(/Secret.*untouched/i);
+  });
+
+  it("describes K8SCluster deletion and reassures that Secrets and CloudProvider stay untouched", () => {
+    const cluster = {
+      kind: "K8SCluster",
+      metadata: { name: "staging-eks", namespace: "team-a" },
+    } as unknown as Connector;
+    const lines = describeConnectorDeletion(cluster);
+    expect(lines.join(" ")).toContain("K8SCluster staging-eks");
+    expect(lines.join(" ")).toContain("team-a");
+    expect(lines.join(" ")).toMatch(/CloudProvider.*untouched/i);
   });
 });
 

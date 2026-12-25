@@ -2,6 +2,11 @@
 
 import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog";
 import {
+  ConfirmWriteDialog,
+  shouldSurfaceWriteErrorOnPage,
+  type ConfirmWriteItem,
+} from "@/components/confirm-write-dialog";
+import {
   describePlanDeletion,
   shouldSurfaceDeleteErrorOnPage,
 } from "@/lib/views/delete-confirmation";
@@ -208,7 +213,10 @@ export function PlanForm({ mode, initialPlan, onSuccess, onDeleted }: PlanFormPr
   const [connectorNotice, setConnectorNotice] = useState<string>("");
   const [connectorsLoaded, setConnectorsLoaded] = useState<boolean>(false);
 
+  const [validating, setValidating] = useState<boolean>(false);
   const [submitting, setSubmitting] = useState<boolean>(false);
+  const [pendingWrite, setPendingWrite] = useState<CreatePlanRequest | null>(null);
+  const [dialogError, setDialogError] = useState<string>("");
   const [confirmDelete, setConfirmDelete] = useState<boolean>(false);
   const errorBannerRef = useRef<HTMLDivElement>(null);
   const [validationError, setValidationError] = useState<string>("");
@@ -456,12 +464,13 @@ export function PlanForm({ mode, initialPlan, onSuccess, onDeleted }: PlanFormPr
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (isReadOnly) {
+    if (isReadOnly || validating || submitting) {
       return;
     }
 
     setValidationError("");
     setApiError(null);
+    setDialogError("");
 
     const built = buildPayload();
     if (!built.request) {
@@ -469,7 +478,7 @@ export function PlanForm({ mode, initialPlan, onSuccess, onDeleted }: PlanFormPr
       return;
     }
 
-    setSubmitting(true);
+    setValidating(true);
     try {
       const client = createBrowserApiClient();
       // Same validators as the admission webhook: errors block saving, warnings don't.
@@ -487,6 +496,27 @@ export function PlanForm({ mode, initialPlan, onSuccess, onDeleted }: PlanFormPr
         setValidationError(paramErrors);
         return;
       }
+      setPendingWrite(built.request);
+    } catch {
+      setApiError({
+        status: 500,
+        code: "network_error",
+        message: "Failed to reach the API server. Please try again.",
+      });
+    } finally {
+      setValidating(false);
+    }
+  }
+
+  async function confirmWrite() {
+    if (!pendingWrite || submitting) {
+      return;
+    }
+    setSubmitting(true);
+    setDialogError("");
+    setApiError(null);
+    try {
+      const client = createBrowserApiClient();
       if (isEdit && initialPlan) {
         const { data, error, response } = await client.PUT("/api/v1/plans/{namespace}/{name}", {
           params: {
@@ -500,17 +530,24 @@ export function PlanForm({ mode, initialPlan, onSuccess, onDeleted }: PlanFormPr
             // controller-owned ones); resourceVersion turns a concurrent edit into a 409.
             metadata: {
               // An empty map (not undefined) so removing every label row deletes them.
-              labels: built.request.metadata.labels ?? {},
+              labels: pendingWrite.metadata.labels ?? {},
               resourceVersion: initialPlan.metadata.resourceVersion,
             },
-            spec: built.request.spec,
+            spec: pendingWrite.spec,
           },
         });
 
         if (error || !data) {
-          setApiError(parseApiError(error, response.status));
+          const parsed = parseApiError(error, response.status);
+          if (shouldSurfaceWriteErrorOnPage(parsed)) {
+            setPendingWrite(null);
+            setApiError(parsed);
+          } else {
+            setDialogError(parsed.message);
+          }
           return;
         }
+        setPendingWrite(null);
         if (onSuccess) {
           onSuccess(data);
         } else if (typeof window !== "undefined") {
@@ -523,12 +560,19 @@ export function PlanForm({ mode, initialPlan, onSuccess, onDeleted }: PlanFormPr
         }
       } else {
         const { data, error, response } = await client.POST("/api/v1/plans", {
-          body: built.request,
+          body: pendingWrite,
         });
         if (error || !data) {
-          setApiError(parseApiError(error, response.status));
+          const parsed = parseApiError(error, response.status);
+          if (shouldSurfaceWriteErrorOnPage(parsed)) {
+            setPendingWrite(null);
+            setApiError(parsed);
+          } else {
+            setDialogError(parsed.message);
+          }
           return;
         }
+        setPendingWrite(null);
         if (onSuccess) {
           onSuccess(data);
         } else if (typeof window !== "undefined") {
@@ -541,11 +585,7 @@ export function PlanForm({ mode, initialPlan, onSuccess, onDeleted }: PlanFormPr
         }
       }
     } catch {
-      setApiError({
-        status: 500,
-        code: "network_error",
-        message: "Failed to reach the API server. Please try again.",
-      });
+      setDialogError("Failed to reach the API server. Please try again.");
     } finally {
       setSubmitting(false);
     }
@@ -1408,15 +1448,17 @@ export function PlanForm({ mode, initialPlan, onSuccess, onDeleted }: PlanFormPr
           <button
             type="submit"
             className="btn btn--primary"
-            disabled={isReadOnly || submitting}
+            disabled={isReadOnly || validating || submitting}
           >
-            {submitting
-              ? isEdit
-                ? "Saving Changes..."
-                : "Creating Plan..."
-              : isEdit
-                ? "Save HibernatePlan"
-                : "Create HibernatePlan"}
+            {validating
+              ? "Validating..."
+              : submitting
+                ? isEdit
+                  ? "Saving Changes..."
+                  : "Creating Plan..."
+                : isEdit
+                  ? "Save HibernatePlan"
+                  : "Create HibernatePlan"}
           </button>
           <AppLink
             href={
@@ -1444,6 +1486,72 @@ export function PlanForm({ mode, initialPlan, onSuccess, onDeleted }: PlanFormPr
         ) : null}
       </div>
     </form>
+    {pendingWrite ? (() => {
+      const labelCount = Object.keys(pendingWrite.metadata.labels ?? {}).length;
+      const windowsSummary = pendingWrite.spec.schedule.offHours
+        .map((w) => `${w.start}–${w.end} (${w.daysOfWeek.join(", ")})`)
+        .join("; ");
+      const strategy = pendingWrite.spec.execution.strategy;
+      const behavior = pendingWrite.spec.behavior;
+      const executionParts = [
+        strategy.type,
+        strategy.maxConcurrency ? `max ${strategy.maxConcurrency}` : null,
+        behavior?.mode ?? "Strict",
+        behavior?.retries !== undefined ? `${behavior.retries} ${behavior.retries === 1 ? "retry" : "retries"}` : null,
+      ].filter(Boolean);
+      const reviewItems: ConfirmWriteItem[] = [
+        { label: "Action", value: isEdit ? "Update HibernatePlan" : "Create HibernatePlan" },
+        {
+          label: "Plan",
+          value: (
+            <span className="mono">
+              {pendingWrite.metadata.namespace}/{pendingWrite.metadata.name}
+            </span>
+          ),
+        },
+        {
+          label: "Timezone",
+          value: <span className="mono">{pendingWrite.spec.schedule.timezone}</span>,
+        },
+        { label: "Off-hours", value: windowsSummary },
+        { label: "Execution", value: executionParts.join(" · ") },
+        {
+          label: "Schedule state",
+          value: pendingWrite.spec.suspend ? "Suspended" : "Enabled",
+        },
+        {
+          label: "Labels",
+          value: labelCount === 0 ? "None" : `${labelCount} ${labelCount === 1 ? "label" : "labels"}`,
+        },
+      ];
+      const warnings = pendingWrite.spec.suspend
+        ? ["Schedule evaluation is suspended. Targets will not hibernate or wake automatically while suspended."]
+        : [];
+      return (
+        <ConfirmWriteDialog
+          title={isEdit ? "Confirm HibernatePlan updates" : "Confirm HibernatePlan creation"}
+          description="Review the configuration before applying changes to the cluster."
+          items={reviewItems}
+          listSection={{
+            heading: `Targets (${pendingWrite.spec.targets.length})`,
+            items: pendingWrite.spec.targets.map((t) => ({
+              primary: t.name,
+              secondary: `${t.type} · ${t.connectorRef.kind}/${t.connectorRef.namespace ? `${t.connectorRef.namespace}/` : ""}${t.connectorRef.name}`,
+            })),
+          }}
+          warnings={warnings}
+          confirmLabel={isEdit ? "Save Changes" : "Create HibernatePlan"}
+          busyLabel={isEdit ? "Saving Changes..." : "Creating Plan..."}
+          submitting={submitting}
+          error={dialogError || undefined}
+          onConfirm={() => void confirmWrite()}
+          onCancel={() => {
+            setPendingWrite(null);
+            setDialogError("");
+          }}
+        />
+      );
+    })() : null}
     {isEdit && confirmDelete && initialPlan ? (
       <ConfirmDeleteDialog
         noun="plan"

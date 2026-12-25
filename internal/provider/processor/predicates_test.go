@@ -164,10 +164,10 @@ func TestExceptionStateChangedPredicate_NilObjects_Blocked(t *testing.T) {
 // jobTerminalPredicate / onJobTerminalUpdate
 // ---------------------------------------------------------------------------
 
-func jobWithStatus(succeeded, failed int32, owned bool) *batchv1.Job {
+func jobWithStatus(succeeded, failed int32, owned bool, conds ...batchv1.JobCondition) *batchv1.Job {
 	job := &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{Name: "runner-abc", Namespace: "default"},
-		Status:     batchv1.JobStatus{Succeeded: succeeded, Failed: failed},
+		Status:     batchv1.JobStatus{Succeeded: succeeded, Failed: failed, Conditions: conds},
 	}
 	if owned {
 		job.OwnerReferences = []metav1.OwnerReference{{
@@ -187,7 +187,10 @@ func TestJobTerminalPredicate_SucceededTransition_PassesAndIncrementsNonce(t *te
 
 	passed := r.onJobTerminalUpdate(event.UpdateEvent{
 		ObjectOld: jobWithStatus(0, 0, true),
-		ObjectNew: jobWithStatus(1, 0, true),
+		ObjectNew: jobWithStatus(1, 0, true, batchv1.JobCondition{
+			Type:   batchv1.JobComplete,
+			Status: corev1.ConditionTrue,
+		}),
 	})
 
 	assert.True(t, passed)
@@ -198,20 +201,56 @@ func TestJobTerminalPredicate_FailedTransition_Passes(t *testing.T) {
 	r := &PlanReconciler{Log: logr.Discard()}
 
 	passed := r.onJobTerminalUpdate(event.UpdateEvent{
-		ObjectOld: jobWithStatus(0, 0, true),
-		ObjectNew: jobWithStatus(0, 3, true),
+		ObjectOld: jobWithStatus(0, 2, true),
+		ObjectNew: jobWithStatus(0, 3, true, batchv1.JobCondition{
+			Type:   batchv1.JobFailed,
+			Status: corev1.ConditionTrue,
+			Reason: "BackoffLimitExceeded",
+		}),
 	})
 
 	assert.True(t, passed)
 	assert.Equal(t, int64(1), r.DependencyNonces.Get(types.NamespacedName{Name: "p", Namespace: "default"}))
 }
 
-func TestJobTerminalPredicate_AlreadyTerminal_Blocked(t *testing.T) {
+func TestJobTerminalPredicate_DeadlineExceededWithZeroFailed_Passes(t *testing.T) {
 	r := &PlanReconciler{Log: logr.Discard()}
+	key := types.NamespacedName{Name: "p", Namespace: "default"}
 
 	passed := r.onJobTerminalUpdate(event.UpdateEvent{
-		ObjectOld: jobWithStatus(1, 0, true),
-		ObjectNew: jobWithStatus(1, 1, true),
+		ObjectOld: jobWithStatus(0, 0, true),
+		ObjectNew: jobWithStatus(0, 0, true, batchv1.JobCondition{
+			Type:    batchv1.JobFailed,
+			Status:  corev1.ConditionTrue,
+			Reason:  "DeadlineExceeded",
+			Message: "Job was active longer than specified deadline",
+		}),
+	})
+
+	assert.True(t, passed, "DeadlineExceeded with Failed==0 must trigger terminal predicate")
+	assert.Equal(t, int64(1), r.DependencyNonces.Get(key))
+}
+
+func TestJobTerminalPredicate_IntermediateBackoffRetry_Blocked(t *testing.T) {
+	r := &PlanReconciler{Log: logr.Discard()}
+	key := types.NamespacedName{Name: "p", Namespace: "default"}
+
+	passed := r.onJobTerminalUpdate(event.UpdateEvent{
+		ObjectOld: jobWithStatus(0, 0, true),
+		ObjectNew: jobWithStatus(0, 1, true),
+	})
+
+	assert.False(t, passed, "intermediate backoff failure without JobFailed condition must not fire early")
+	assert.Equal(t, int64(0), r.DependencyNonces.Get(key))
+}
+
+func TestJobTerminalPredicate_AlreadyTerminal_Blocked(t *testing.T) {
+	r := &PlanReconciler{Log: logr.Discard()}
+	completeCond := batchv1.JobCondition{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}
+
+	passed := r.onJobTerminalUpdate(event.UpdateEvent{
+		ObjectOld: jobWithStatus(1, 0, true, completeCond),
+		ObjectNew: jobWithStatus(1, 1, true, completeCond),
 	})
 
 	assert.False(t, passed)
@@ -234,7 +273,10 @@ func TestJobTerminalPredicate_NoOwner_PassesWithoutNonce(t *testing.T) {
 
 	passed := r.onJobTerminalUpdate(event.UpdateEvent{
 		ObjectOld: jobWithStatus(0, 0, false),
-		ObjectNew: jobWithStatus(1, 0, false),
+		ObjectNew: jobWithStatus(1, 0, false, batchv1.JobCondition{
+			Type:   batchv1.JobComplete,
+			Status: corev1.ConditionTrue,
+		}),
 	})
 
 	// Event still proceeds to Reconcile; only the nonce bump is skipped.
