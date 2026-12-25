@@ -586,7 +586,7 @@ func TestReattachment_DetachedExceptionTransitionsOnPlanRecreate(t *testing.T) {
 
 	// (b) Pending window: starts in 3h, ends in 6h
 	excPending := baseScheduleException("exc-pending", "my-plan")
-	excPending.Spec.Type = "extend"
+	excPending.Spec.Type = hibernatorv1alpha1.ExceptionReplace
 	excPending.Spec.ValidFrom = metav1.Time{Time: now.Add(3 * time.Hour)}
 	excPending.Spec.ValidUntil = metav1.Time{Time: now.Add(6 * time.Hour)}
 	excPending.Labels = map[string]string{wellknown.LabelPlan: "my-plan"}
@@ -749,7 +749,7 @@ func TestUpdateExceptionReferences_BuildsSortedRefs(t *testing.T) {
 	pendingExc := hibernatorv1alpha1.ScheduleException{
 		ObjectMeta: metav1.ObjectMeta{Name: "exc-pending", Namespace: "default"},
 		Spec: hibernatorv1alpha1.ScheduleExceptionSpec{
-			Type:       "extend",
+			Type:       hibernatorv1alpha1.ExceptionReplace,
 			ValidFrom:  metav1.Time{Time: now.Add(5 * time.Hour)},
 			ValidUntil: metav1.Time{Time: now.Add(10 * time.Hour)},
 		},
@@ -819,7 +819,7 @@ func TestUpdateExceptionReferences_SkipsDeletingExceptions(t *testing.T) {
 	activeExc := hibernatorv1alpha1.ScheduleException{
 		ObjectMeta: metav1.ObjectMeta{Name: "exc-active", Namespace: "default"},
 		Spec: hibernatorv1alpha1.ScheduleExceptionSpec{
-			Type:       "extend",
+			Type:       hibernatorv1alpha1.ExceptionReplace,
 			ValidFrom:  metav1.Time{Time: now.Add(-1 * time.Hour)},
 			ValidUntil: metav1.Time{Time: now.Add(2 * time.Hour)},
 		},

@@ -1,4 +1,4 @@
-# Event-Mode Overrides (extend + targetOverrides)
+# Event-Mode Overrides (replace + targetOverrides)
 
 Black Friday week is coming. Your production stack normally hibernates weeknights — but this week is different:
 

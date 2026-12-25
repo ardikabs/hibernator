@@ -17,7 +17,7 @@ Hibernator is a Kubernetes operator that provides centralized, declarative manag
 **Key capabilities:**
 
 - 🕐 **Timezone-aware scheduling** with start/end times and day-of-week patterns
-- ⏸️ **Schedule exceptions** with lead-time grace periods (extend, suspend, replace)
+- ⏸️ **Schedule exceptions** with lead-time grace periods (awake, replace)
 - 🔗 **Dependency orchestration** using DAG, Staged, Parallel, or Sequential strategies
 - 🔌 **Pluggable executor model** for AWS (EKS, RDS, EC2, Karpenter)
 - 🔒 **Isolated runner jobs** with scoped RBAC, IRSA, and projected ServiceAccount tokens

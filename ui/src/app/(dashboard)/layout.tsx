@@ -68,13 +68,13 @@ function readDevLogin(): { users: string[]; error: string | null } {
   }
 }
 
-function StatusPage({ children }: Readonly<{ children: ReactNode }>) {
+function StatusPage({ basePath, children }: Readonly<{ basePath: string; children: ReactNode }>) {
   return (
     <div className="app-shell">
       <header className="topbar">
         <div className="topbar__inner">
           <div className="brand-mark">
-            <BrandMarkContent />
+            <BrandMarkContent basePath={basePath} />
           </div>
         </div>
       </header>
@@ -103,7 +103,7 @@ export default async function DashboardLayout({
     }
     console.error(`hibernator-ui: auth proxy misconfigured (${err.name})`);
     return (
-      <StatusPage>
+      <StatusPage basePath={basePath}>
         <section className="panel auth-card" aria-label="Auth proxy is misconfigured">
           <div className="banner banner--error" role="alert">
             <strong>Auth proxy is misconfigured</strong>
@@ -120,7 +120,7 @@ export default async function DashboardLayout({
     } catch (err) {
       if (err instanceof AuthProxyUnavailableError) {
         return (
-          <StatusPage>
+          <StatusPage basePath={basePath}>
             <section className="panel auth-card" aria-label="Authentication service unavailable">
               <h1 className="page-title">Authentication service unavailable</h1>
               <p className="page-subtitle" style={{ marginBottom: "1.25rem" }}>
@@ -135,7 +135,7 @@ export default async function DashboardLayout({
         throw err;
       }
       return (
-        <StatusPage>
+        <StatusPage basePath={basePath}>
           <section className="panel auth-card" aria-label="Session expired">
             <h1 className="page-title">Session expired</h1>
             <p className="page-subtitle" style={{ marginBottom: "1.25rem" }}>
@@ -184,7 +184,7 @@ export default async function DashboardLayout({
         <header className="topbar">
           <div className="topbar__inner">
             <div className="brand-mark">
-              <BrandMarkContent />
+              <BrandMarkContent basePath={basePath} />
             </div>
           </div>
         </header>

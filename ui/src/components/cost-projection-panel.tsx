@@ -168,7 +168,7 @@ export function CostProjectionView({
                 <span>Projected / month</span>
                 <InfoHint label="projected monthly savings">
                   The weekly projection scaled to a 30-day month (× 30/7). It reflects the typical
-                  base schedule, so an active Extend or Suspend exception does not change it.
+                  base schedule, so an active Awake or Replace exception does not change it.
                 </InfoHint>
               </div>
               <div className="summary-metric__value tabular-nums">

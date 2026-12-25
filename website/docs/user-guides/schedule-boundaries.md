@@ -146,8 +146,7 @@ The safety buffer (10s) is not configurable.
 
 When schedule exceptions are active, they modify the effective schedule:
 
-- **Extend**: New windows are unioned with base windows (OR-logic)
-- **Suspend**: Specified windows are carved out of the effective schedule
+- **Awake** (deprecated alias: `suspend`): Specified windows are carved out of the effective schedule
 - **Replace**: Base schedule is completely ignored; only exception windows apply
 
 These modifications affect all boundary calculations, including the `daysOfWeek` execution boundary. For example, an `awake` exception (or deprecated alias `suspend`) that covers a Friday night window prevents the overnight hibernation even though the base schedule includes it. A `replace` exception that includes `SAT` in `daysOfWeek` would cause a Saturday wakeup that would otherwise not occur.

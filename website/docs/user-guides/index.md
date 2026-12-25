@@ -20,7 +20,7 @@ Step-by-step guides for common Hibernator operations.
 | [Error Recovery](error-recovery.md) | Handle and recover from execution failures |
 | [Notifications](notifications.md) | Configure notifications for hibernation events |
 | [Schedule Boundaries](schedule-boundaries.md) | Understand edge cases in schedule evaluation |
-| [Composing Multiple Exceptions](composing-multiple-exceptions.md) | Combine extend, suspend, and replace exceptions on the same plan |
+| [Composing Multiple Exceptions](composing-multiple-exceptions.md) | Combine awake and replace exceptions on the same plan |
 
 ## Executor Guides
 
