@@ -15,6 +15,8 @@ export interface FleetEventsContextValue {
   revision: number;
   /** When the console last heard from the server, and when it expects to next, by the browser's clock. */
   sync: SyncTimes | null;
+  /** Display version of the controller serving the stream (e.g. "v1.13.0"), learned from heartbeats. */
+  controllerVersion: string | null;
   lastEvent: FleetStreamEvent | null;
 }
 
@@ -32,6 +34,7 @@ const FleetEventsContext = createContext<FleetEventsContextValue>({
   status: "connecting",
   revision: 0,
   sync: null,
+  controllerVersion: null,
   lastEvent: null,
 });
 
@@ -48,6 +51,10 @@ function parseFleetEvent(raw: string, fallbackType?: FleetStreamEventType): Flee
       namespace: parsed.namespace,
       name: parsed.name,
       phase: parsed.phase,
+      controllerVersion:
+        typeof parsed.controllerVersion === "string" && parsed.controllerVersion.trim() !== ""
+          ? parsed.controllerVersion.trim()
+          : undefined,
       timestamp: typeof parsed.timestamp === "string" ? parsed.timestamp : new Date().toISOString(),
     };
   } catch {
@@ -69,6 +76,7 @@ export function FleetEventsProvider({
   const [status, setStatus] = useState<FleetStreamConnectionState>("connecting");
   const [revision, setRevision] = useState(0);
   const [sync, setSync] = useState<SyncTimes | null>(null);
+  const [controllerVersion, setControllerVersion] = useState<string | null>(null);
   const [lastEvent, setLastEvent] = useState<FleetStreamEvent | null>(null);
 
   useEffect(() => {
@@ -90,6 +98,10 @@ export function FleetEventsProvider({
       const handleIncoming = (event: MessageEvent<string>, fallbackType?: FleetStreamEventType) => {
         setStatus("connected");
         const parsed = parseFleetEvent(event.data, fallbackType);
+
+        if (parsed?.controllerVersion) {
+          setControllerVersion(parsed.controllerVersion);
+        }
 
         if (parsed?.type === "heartbeat") {
           setSync(clock.beat(Date.now()));
@@ -167,7 +179,7 @@ export function FleetEventsProvider({
   }, [streamUrl]);
 
   return (
-    <FleetEventsContext.Provider value={{ status, revision, sync, lastEvent }}>
+    <FleetEventsContext.Provider value={{ status, revision, sync, controllerVersion, lastEvent }}>
       {children}
     </FleetEventsContext.Provider>
   );

@@ -102,6 +102,7 @@ func ClassifyError(err error) ErrorClassification {
 		"service unavailable",
 		"too many requests",
 		"deadline exceeded",
+		"deadlineexceeded",
 	}
 
 	for _, pattern := range transientPatterns {

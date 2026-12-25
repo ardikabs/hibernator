@@ -2,6 +2,7 @@
 // between, the server checks in on a fixed interval, and that check-in is the "sync" the
 // countdown points at.
 import type { FleetStreamConnectionState } from "@/components/fleet-events-context";
+import { formatDisplayVersion } from "@/lib/brand";
 
 /** The server's check-in interval (defaultKeepAliveInterval in internal/api/server). */
 export const DEFAULT_SYNC_INTERVAL_MS = 15_000;
@@ -74,6 +75,7 @@ export function describeSyncBadge(status: FleetStreamConnectionState): SyncBadge
 
 export interface SyncInput {
   status: FleetStreamConnectionState;
+  controllerVersion?: string | null;
   lastSyncMs?: number;
   nextSyncMs?: number;
   intervalMs?: number;
@@ -119,6 +121,9 @@ const NOTES: Record<FleetStreamConnectionState, string> = {
 export function describeSyncDetails(input: SyncInput, formatTime: (ms: number) => string): SyncDetails {
   const status = input.status in NOTES ? input.status : "connecting";
   const rows: SyncDetailRow[] = [{ term: "Connection", value: describeSyncBadge(status).announcement }];
+  if (input.controllerVersion && input.controllerVersion.trim() !== "") {
+    rows.push({ term: "Controller", value: formatDisplayVersion(input.controllerVersion) });
+  }
   if (input.lastSyncMs !== undefined) {
     const relative = ago(input.nowMs - input.lastSyncMs);
     const time = formatTime(input.lastSyncMs);

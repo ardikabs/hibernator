@@ -40,12 +40,15 @@ func isPrivilegedControlAnnotation(key string) bool {
 
 // isReservedAnnotation reports annotation keys the API never lets a payload
 // change: controller-owned Hibernator annotations and GitOps markers. The
-// purpose annotation is user intent, not controller state, so it stays editable.
+// purpose and reference annotations carry user intent, not controller state,
+// so they stay editable.
 func isReservedAnnotation(key string) bool {
 	if ownership.IsGitOpsMarker(key) {
 		return true
 	}
-	return strings.HasPrefix(key, wellknown.AnnotationKeyPrefix) && key != wellknown.AnnotationPurpose
+	return strings.HasPrefix(key, wellknown.AnnotationKeyPrefix) &&
+		key != wellknown.AnnotationPurpose &&
+		key != wellknown.AnnotationReference
 }
 
 // isReservedLabel reports label keys the API never lets a payload change:

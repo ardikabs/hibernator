@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
-	"sort"
 	"strings"
 	"time"
 
@@ -33,6 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	hibernatorv1alpha1 "github.com/ardikabs/hibernator/api/v1alpha1"
+	"github.com/ardikabs/hibernator/internal/provider/jobdiag"
 	statusmanager "github.com/ardikabs/hibernator/internal/provider/status"
 	"github.com/ardikabs/hibernator/internal/wellknown"
 )
@@ -247,7 +247,7 @@ func (r *Reconciler) reconcileProbe(ctx context.Context, t probeTarget) (ctrl.Re
 // generation and secret version the Job was created for.
 func (r *Reconciler) consume(ctx context.Context, t probeTarget, job *batchv1.Job, now metav1.Time) {
 	gen, sv := probeJobStamp(job)
-	msg := r.terminationMessage(ctx, job)
+	msg := jobdiag.TerminationMessage(ctx, r.reader(), job)
 	if jobConditionTrue(job, batchv1.JobFailed) {
 		if msg == "" {
 			t.sendFailed(now, gen, sv, "job failed without a termination message")
@@ -319,42 +319,6 @@ func (r *Reconciler) inFlightProbes(ctx context.Context) (int, error) {
 		}
 	}
 	return n, nil
-}
-
-// terminationMessage returns the runner's termination message for a Job.
-// Mirrors getTerminationMessageFromPod in plan/state/state_execution.go, but
-// filters pods by owner: probe pod labels are shared by all Jobs of a connector.
-func (r *Reconciler) terminationMessage(ctx context.Context, job *batchv1.Job) string {
-	var pods corev1.PodList
-	if err := r.Client.List(ctx, &pods, client.InNamespace(job.Namespace),
-		client.MatchingLabels(job.Spec.Template.Labels)); err != nil {
-		return ""
-	}
-
-	owned := make([]corev1.Pod, 0, len(pods.Items))
-	for _, pod := range pods.Items {
-		for _, ref := range pod.OwnerReferences {
-			if ref.Kind == "Job" && ref.Name == job.Name {
-				owned = append(owned, pod)
-				break
-			}
-		}
-	}
-	sort.Slice(owned, func(i, j int) bool {
-		return owned[j].CreationTimestamp.Before(&owned[i].CreationTimestamp)
-	})
-
-	for _, pod := range owned {
-		for _, st := range pod.Status.ContainerStatuses {
-			if st.State.Terminated != nil && st.State.Terminated.Message != "" {
-				return st.State.Terminated.Message
-			}
-			if st.LastTerminationState.Terminated != nil && st.LastTerminationState.Terminated.Message != "" {
-				return st.LastTerminationState.Terminated.Message
-			}
-		}
-	}
-	return ""
 }
 
 // secretVersion combines the resourceVersions of the referenced Secrets.

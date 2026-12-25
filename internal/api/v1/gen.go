@@ -1024,7 +1024,7 @@ type CreateConnectorRequest struct {
 	// (override-action, override-phase-target, override-until, retry-now, retry-at, revert,
 	// restart, fresh, suspend-until, suspend-reason) are rejected with 400. Other
 	// `hibernator.ardikabs.com/*` annotations are controller-owned and dropped, except
-	// `hibernator.ardikabs.com/purpose`.
+	// `hibernator.ardikabs.com/purpose` and `hibernator.ardikabs.com/reference`.
 	Metadata CreateObjectMetadata `json:"metadata"`
 
 	// Spec Set `cloudProvider` for kind CloudProvider, or `k8sCluster` for kind K8SCluster.
@@ -1040,7 +1040,7 @@ type CreateExceptionRequest struct {
 	// (override-action, override-phase-target, override-until, retry-now, retry-at, revert,
 	// restart, fresh, suspend-until, suspend-reason) are rejected with 400. Other
 	// `hibernator.ardikabs.com/*` annotations are controller-owned and dropped, except
-	// `hibernator.ardikabs.com/purpose`.
+	// `hibernator.ardikabs.com/purpose` and `hibernator.ardikabs.com/reference`.
 	Metadata CreateObjectMetadata  `json:"metadata"`
 	Spec     ScheduleExceptionSpec `json:"spec"`
 }
@@ -1052,7 +1052,7 @@ type CreateExceptionRequest struct {
 // (override-action, override-phase-target, override-until, retry-now, retry-at, revert,
 // restart, fresh, suspend-until, suspend-reason) are rejected with 400. Other
 // `hibernator.ardikabs.com/*` annotations are controller-owned and dropped, except
-// `hibernator.ardikabs.com/purpose`.
+// `hibernator.ardikabs.com/purpose` and `hibernator.ardikabs.com/reference`.
 type CreateObjectMetadata struct {
 	Annotations map[string]string `json:"annotations,omitempty"`
 	Labels      map[string]string `json:"labels,omitempty"`
@@ -1069,7 +1069,7 @@ type CreatePlanRequest struct {
 	// (override-action, override-phase-target, override-until, retry-now, retry-at, revert,
 	// restart, fresh, suspend-until, suspend-reason) are rejected with 400. Other
 	// `hibernator.ardikabs.com/*` annotations are controller-owned and dropped, except
-	// `hibernator.ardikabs.com/purpose`.
+	// `hibernator.ardikabs.com/purpose` and `hibernator.ardikabs.com/reference`.
 	Metadata CreateObjectMetadata `json:"metadata"`
 	Spec     HibernatePlanSpec    `json:"spec"`
 }
@@ -1311,10 +1311,12 @@ type FleetCostSummary struct {
 
 // FleetStreamEvent defines model for FleetStreamEvent.
 type FleetStreamEvent struct {
-	Name         *string                  `json:"name,omitempty"`
-	Namespace    *string                  `json:"namespace,omitempty"`
-	Phase        *PlanPhase               `json:"phase,omitempty"`
-	ResourceKind *FleetStreamResourceKind `json:"resourceKind,omitempty"`
+	// ControllerVersion Display version of the Hibernator controller serving the stream (e.g., "v1.13.0" or "dev"), attached to heartbeat events.
+	ControllerVersion *string                  `json:"controllerVersion,omitempty"`
+	Name              *string                  `json:"name,omitempty"`
+	Namespace         *string                  `json:"namespace,omitempty"`
+	Phase             *PlanPhase               `json:"phase,omitempty"`
+	ResourceKind      *FleetStreamResourceKind `json:"resourceKind,omitempty"`
 
 	// ResourceVersion Kubernetes resourceVersion of the object at the time of the change. Every API replica watching the same cluster publishes the same event, so equal (type, resourceKind, namespace, name, resourceVersion) means the same change and consumers may drop repeats.
 	ResourceVersion *string              `json:"resourceVersion,omitempty"`
@@ -2016,7 +2018,8 @@ type UpdateConnectorRequest struct {
 	// the map are removed, keys present are set.
 	//
 	// Reserved keys always keep their existing values, whatever the payload says:
-	// `hibernator.ardikabs.com/*` annotations (except `hibernator.ardikabs.com/purpose`),
+	// `hibernator.ardikabs.com/*` annotations (except `hibernator.ardikabs.com/purpose`
+	// and `hibernator.ardikabs.com/reference`),
 	// GitOps ownership markers, `app.kubernetes.io/managed-by` and
 	// `app.kubernetes.io/part-of`. On ScheduleExceptions the `hibernator.ardikabs.com/plan`
 	// label is always synced to `spec.planRef.name`.
@@ -2038,7 +2041,8 @@ type UpdateExceptionRequest struct {
 	// the map are removed, keys present are set.
 	//
 	// Reserved keys always keep their existing values, whatever the payload says:
-	// `hibernator.ardikabs.com/*` annotations (except `hibernator.ardikabs.com/purpose`),
+	// `hibernator.ardikabs.com/*` annotations (except `hibernator.ardikabs.com/purpose`
+	// and `hibernator.ardikabs.com/reference`),
 	// GitOps ownership markers, `app.kubernetes.io/managed-by` and
 	// `app.kubernetes.io/part-of`. On ScheduleExceptions the `hibernator.ardikabs.com/plan`
 	// label is always synced to `spec.planRef.name`.
@@ -2056,7 +2060,8 @@ type UpdateExceptionRequest struct {
 // the map are removed, keys present are set.
 //
 // Reserved keys always keep their existing values, whatever the payload says:
-// `hibernator.ardikabs.com/*` annotations (except `hibernator.ardikabs.com/purpose`),
+// `hibernator.ardikabs.com/*` annotations (except `hibernator.ardikabs.com/purpose`
+// and `hibernator.ardikabs.com/reference`),
 // GitOps ownership markers, `app.kubernetes.io/managed-by` and
 // `app.kubernetes.io/part-of`. On ScheduleExceptions the `hibernator.ardikabs.com/plan`
 // label is always synced to `spec.planRef.name`.
@@ -2084,7 +2089,8 @@ type UpdatePlanRequest struct {
 	// the map are removed, keys present are set.
 	//
 	// Reserved keys always keep their existing values, whatever the payload says:
-	// `hibernator.ardikabs.com/*` annotations (except `hibernator.ardikabs.com/purpose`),
+	// `hibernator.ardikabs.com/*` annotations (except `hibernator.ardikabs.com/purpose`
+	// and `hibernator.ardikabs.com/reference`),
 	// GitOps ownership markers, `app.kubernetes.io/managed-by` and
 	// `app.kubernetes.io/part-of`. On ScheduleExceptions the `hibernator.ardikabs.com/plan`
 	// label is always synced to `spec.planRef.name`.
@@ -2184,7 +2190,7 @@ type ListExceptionsParams struct {
 	// Type Filter exceptions by exception type.
 	Type *ExceptionType `form:"type,omitempty" json:"type,omitempty"`
 
-	// Search Case-insensitive substring filter across exception name, namespace, target plan, target namespace, type, state, status message, and ownership reference.
+	// Search Case-insensitive substring filter across exception name, namespace, target plan, target namespace, type, state, status message, ownership reference, reason (`hibernator.ardikabs.com/purpose`), and reference (`hibernator.ardikabs.com/reference`).
 	Search *string `form:"search,omitempty" json:"search,omitempty"`
 
 	// ExpiringSoon When true, return only exceptions expiring within 24 hours. When false, return only exceptions not expiring soon.

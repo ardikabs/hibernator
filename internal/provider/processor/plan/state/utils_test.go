@@ -212,6 +212,25 @@ func TestCountRunningJobsInStage_CountsOnlyActive(t *testing.T) {
 	assert.Equal(t, 1, count, "only active jobs for stage targets should be counted")
 }
 
+func TestCountRunningJobsInStage_ExcludesDeletingJobs(t *testing.T) {
+	now := metav1.Now()
+	jobs := []batchv1.Job{
+		{
+			ObjectMeta: metav1.ObjectMeta{
+				Labels:            map[string]string{wellknown.LabelTarget: "t1"},
+				DeletionTimestamp: &now,
+			},
+			Status: batchv1.JobStatus{Active: 1},
+		},
+		{
+			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{wellknown.LabelTarget: "t1"}},
+			Status:     batchv1.JobStatus{Active: 1},
+		},
+	}
+
+	assert.Equal(t, 1, CountRunningJobsInStage(jobs, targetStage("t1")))
+}
+
 // ---------------------------------------------------------------------------
 // FindExecutionStatus
 // ---------------------------------------------------------------------------
@@ -419,6 +438,14 @@ func TestJobExistsForTarget_StaleIgnored(t *testing.T) {
 	jobs := []batchv1.Job{makeTestJob("app", hibernatorv1alpha1.OperationHibernate, "c1", true)}
 	assert.False(t, JobExistsForTarget(jobs, "app", hibernatorv1alpha1.OperationHibernate, "c1"),
 		"stale job should not count as existing")
+}
+
+func TestJobExistsForTarget_DeletingIgnored(t *testing.T) {
+	now := metav1.Now()
+	job := makeTestJob("app", hibernatorv1alpha1.OperationHibernate, "c1", false)
+	job.DeletionTimestamp = &now
+	assert.False(t, JobExistsForTarget([]batchv1.Job{job}, "app", hibernatorv1alpha1.OperationHibernate, "c1"),
+		"deleting job should not block new dispatch")
 }
 
 // ---------------------------------------------------------------------------

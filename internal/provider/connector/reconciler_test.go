@@ -312,6 +312,135 @@ func TestReconcile_ConsumeFinishedJob(t *testing.T) {
 	}
 }
 
+func TestReconcile_ConsumeFailedProbeJobFallbackDiagnostics(t *testing.T) {
+	t.Run("DeadlineExceeded without pod surfaces Job condition", func(t *testing.T) {
+		f := newFixture(t, cloudProvider("aws"))
+		job := probeJob(f, kindCP, "aws", "connector-probe-deadline", batchv1.JobFailed)
+		job.Status.Conditions = []batchv1.JobCondition{{
+			Type:    batchv1.JobFailed,
+			Status:  corev1.ConditionTrue,
+			Reason:  "DeadlineExceeded",
+			Message: "Job was active longer than specified deadline",
+		}}
+		require.NoError(t, f.c.Create(context.Background(), job))
+
+		_, err := f.r.Reconcile(context.Background(), req("aws"))
+		require.NoError(t, err)
+
+		got := getCP(t, f.c, "aws")
+		assert.False(t, got.Status.Ready)
+		assert.Equal(t, "probe failed: job failed: DeadlineExceeded: Job was active longer than specified deadline", got.Status.Message)
+	})
+
+	t.Run("stuck ImagePullBackOff pod without termination log surfaces waiting reason", func(t *testing.T) {
+		f := newFixture(t, cloudProvider("aws"))
+		job := probeJob(f, kindCP, "aws", "connector-probe-img", batchv1.JobFailed)
+		job.Status.Conditions = []batchv1.JobCondition{{
+			Type:    batchv1.JobFailed,
+			Status:  corev1.ConditionTrue,
+			Reason:  "DeadlineExceeded",
+			Message: "Job was active longer than specified deadline",
+		}}
+		pod := probePod(job, "")
+		pod.Status = corev1.PodStatus{
+			Phase: corev1.PodPending,
+			ContainerStatuses: []corev1.ContainerStatus{{
+				Name: "runner",
+				State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{
+					Reason:  "ImagePullBackOff",
+					Message: "Back-off pulling image",
+				}},
+			}},
+		}
+		require.NoError(t, f.c.Create(context.Background(), job))
+		require.NoError(t, f.c.Create(context.Background(), pod))
+
+		_, err := f.r.Reconcile(context.Background(), req("aws"))
+		require.NoError(t, err)
+
+		got := getCP(t, f.c, "aws")
+		assert.False(t, got.Status.Ready)
+		assert.Equal(t, "probe failed: job failed: ImagePullBackOff: Back-off pulling image", got.Status.Message)
+	})
+
+	t.Run("multi-container pod with istio-proxy sidecar reads runner JSON termination log", func(t *testing.T) {
+		f := newFixture(t, cloudProvider("aws"))
+		job := probeJob(f, kindCP, "aws", "connector-probe-sidecar-ok", batchv1.JobComplete)
+		valid := connectorprobe.Result{Ready: true, Message: "authenticated", AccessVerified: true}.Marshal()
+		pod := probePod(job, valid)
+		pod.Status = corev1.PodStatus{
+			Phase: corev1.PodSucceeded,
+			ContainerStatuses: []corev1.ContainerStatus{
+				{
+					Name: "istio-proxy",
+					State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+						ExitCode: 137,
+						Reason:   "Error",
+						Message:  "envoy shutdown",
+					}},
+				},
+				{
+					Name: "runner",
+					State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+						ExitCode: 0,
+						Reason:   "Completed",
+						Message:  valid,
+					}},
+				},
+			},
+		}
+		require.NoError(t, f.c.Create(context.Background(), job))
+		require.NoError(t, f.c.Create(context.Background(), pod))
+
+		_, err := f.r.Reconcile(context.Background(), req("aws"))
+		require.NoError(t, err)
+
+		got := getCP(t, f.c, "aws")
+		assert.True(t, got.Status.Ready)
+		assert.Equal(t, "authenticated", got.Status.Message)
+	})
+
+	t.Run("DeadlineExceeded with istio-proxy and runner SIGKILL surfaces DeadlineExceeded", func(t *testing.T) {
+		f := newFixture(t, cloudProvider("aws"))
+		job := probeJob(f, kindCP, "aws", "connector-probe-sidecar-deadline", batchv1.JobFailed)
+		job.Status.Conditions = []batchv1.JobCondition{{
+			Type:    batchv1.JobFailed,
+			Status:  corev1.ConditionTrue,
+			Reason:  "DeadlineExceeded",
+			Message: "Job was active longer than specified deadline",
+		}}
+		pod := probePod(job, "")
+		pod.Status = corev1.PodStatus{
+			Phase: corev1.PodFailed,
+			ContainerStatuses: []corev1.ContainerStatus{
+				{
+					Name: "istio-proxy",
+					State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+						ExitCode: 143,
+						Reason:   "Error",
+					}},
+				},
+				{
+					Name: "runner",
+					State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+						ExitCode: 137,
+						Reason:   "Error",
+					}},
+				},
+			},
+		}
+		require.NoError(t, f.c.Create(context.Background(), job))
+		require.NoError(t, f.c.Create(context.Background(), pod))
+
+		_, err := f.r.Reconcile(context.Background(), req("aws"))
+		require.NoError(t, err)
+
+		got := getCP(t, f.c, "aws")
+		assert.False(t, got.Status.Ready)
+		assert.Equal(t, "probe failed: job failed: DeadlineExceeded: Job was active longer than specified deadline", got.Status.Message)
+	})
+}
+
 func TestReconcile_StaleJobVerdictKeepsProbeDue(t *testing.T) {
 	tests := []struct {
 		name       string

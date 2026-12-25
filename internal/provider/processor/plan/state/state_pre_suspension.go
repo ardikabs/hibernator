@@ -28,10 +28,10 @@ import (
 // status (CycleID, StageIndex, Executions) is accurate at suspension time, enabling
 // resumeFromExecution to resume or route correctly on resume.
 //
-// Note: there is no drain timeout. If a Job never reaches a terminal state the plan
-// holds at the current execution phase indefinitely. Use the Job TTL or manual Job
-// deletion to unblock. When the deadline fires (onDeadline=true) the drain is
-// bypassed and the suspension is written immediately.
+// Drain timeout: awaitExecutionDrain arms TimeoutTransitionToSuspended (30m).
+// Stuck runner Jobs are also failed by the pod startup timeout or Job
+// activeDeadlineSeconds, unblocking drain earlier. When the drain deadline fires
+// (OnDeadline), the drain is bypassed and suspension is written immediately.
 type preSuspensionState struct {
 	*state
 }

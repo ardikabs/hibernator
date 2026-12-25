@@ -1508,6 +1508,8 @@ export interface components {
             phase?: components["schemas"]["PlanPhase"];
             /** @description Kubernetes resourceVersion of the object at the time of the change. Every API replica watching the same cluster publishes the same event, so equal (type, resourceKind, namespace, name, resourceVersion) means the same change and consumers may drop repeats. */
             resourceVersion?: string;
+            /** @description Display version of the Hibernator controller serving the stream (e.g., "v1.13.0" or "dev"), attached to heartbeat events. */
+            controllerVersion?: string;
             /** Format: date-time */
             timestamp: string;
         };

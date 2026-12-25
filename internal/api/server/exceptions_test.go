@@ -17,6 +17,7 @@ import (
 
 	hibernatorv1alpha1 "github.com/ardikabs/hibernator/api/v1alpha1"
 	v1 "github.com/ardikabs/hibernator/internal/api/v1"
+	"github.com/ardikabs/hibernator/internal/wellknown"
 )
 
 func makeTestException(
@@ -128,5 +129,51 @@ func TestListExceptionsPaginationFiltersSummaryFacetsAndRBAC(t *testing.T) {
 		assert.Equal(t, 0, resp.Summary.Detached)
 		assert.Equal(t, []string{"team-a"}, resp.Facets.Namespaces)
 		assert.Equal(t, 3, resp.Pagination.Total)
+	})
+}
+
+func TestListExceptionsSearchMatchesPurposeAndReference(t *testing.T) {
+	now := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
+
+	e1 := makeTestException("team-a", "exc-ramadan", "plan-a", hibernatorv1alpha1.ExceptionAwake, hibernatorv1alpha1.ExceptionStateActive, now.Add(-2*time.Hour), now.Add(24*time.Hour), "")
+	e1.Annotations = map[string]string{
+		wellknown.AnnotationPurpose:   "Ramadan traffic spike support",
+		wellknown.AnnotationReference: "Email: Ramadan Readiness Approval",
+	}
+
+	e2 := makeTestException("team-a", "exc-incident", "plan-b", hibernatorv1alpha1.ExceptionReplace, hibernatorv1alpha1.ExceptionStatePending, now.Add(2*time.Hour), now.Add(48*time.Hour), "")
+	e2.Annotations = map[string]string{
+		wellknown.AnnotationPurpose:   "Database migration window",
+		wellknown.AnnotationReference: "https://workspace.slack.com/archives/C0123/p1732960000",
+	}
+
+	env := newTestEnv(t, e1, e2)
+	admin := mintToken("github:alice")
+
+	t.Run("matches reason (AnnotationPurpose) case-insensitively", func(t *testing.T) {
+		rec := doReq(t, env.handler, http.MethodGet, "/api/v1/exceptions?search=TRAFFIC+SPIKE", admin, nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var resp v1.ExceptionListResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		require.Len(t, resp.Items, 1)
+		assert.Equal(t, "exc-ramadan", resp.Items[0].Metadata.Name)
+	})
+
+	t.Run("matches reference URL (AnnotationReference) case-insensitively", func(t *testing.T) {
+		rec := doReq(t, env.handler, http.MethodGet, "/api/v1/exceptions?search=archives/c0123", admin, nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var resp v1.ExceptionListResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		require.Len(t, resp.Items, 1)
+		assert.Equal(t, "exc-incident", resp.Items[0].Metadata.Name)
+	})
+
+	t.Run("matches email subject reference", func(t *testing.T) {
+		rec := doReq(t, env.handler, http.MethodGet, "/api/v1/exceptions?search=readiness+approval", admin, nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var resp v1.ExceptionListResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		require.Len(t, resp.Items, 1)
+		assert.Equal(t, "exc-ramadan", resp.Items[0].Metadata.Name)
 	})
 }

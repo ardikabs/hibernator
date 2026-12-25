@@ -540,8 +540,9 @@ func (s *Server) StreamEvents(w http.ResponseWriter, r *http.Request, params v1.
 
 	// Emit initial heartbeat immediately so clients and proxies receive the SSE stream open.
 	_ = writeSSEFrame(w, flusher, string(v1.FleetStreamEventTypeHeartbeat), v1.FleetStreamEvent{
-		Type:      v1.FleetStreamEventTypeHeartbeat,
-		Timestamp: s.clock.Now().UTC(),
+		Type:              v1.FleetStreamEventTypeHeartbeat,
+		ControllerVersion: optString(s.controllerVersion),
+		Timestamp:         s.clock.Now().UTC(),
 	})
 
 	ticker := time.NewTicker(s.keepAliveInterval)
@@ -560,8 +561,9 @@ func (s *Server) StreamEvents(w http.ResponseWriter, r *http.Request, params v1.
 			return
 		case <-ticker.C:
 			_ = writeSSEFrame(w, flusher, string(v1.FleetStreamEventTypeHeartbeat), v1.FleetStreamEvent{
-				Type:      v1.FleetStreamEventTypeHeartbeat,
-				Timestamp: s.clock.Now().UTC(),
+				Type:              v1.FleetStreamEventTypeHeartbeat,
+				ControllerVersion: optString(s.controllerVersion),
+				Timestamp:         s.clock.Now().UTC(),
 			})
 		case ev, open := <-eventsCh:
 			if !open {

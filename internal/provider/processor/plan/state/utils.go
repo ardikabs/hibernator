@@ -13,6 +13,7 @@ import (
 	"github.com/samber/lo/mutable"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/clock"
 
 	hibernatorv1alpha1 "github.com/ardikabs/hibernator/api/v1alpha1"
@@ -115,6 +116,10 @@ func CountRunningJobsInStage(jobs []batchv1.Job, stage scheduler.ExecutionStage)
 		targetSet[t] = true
 	}
 	for _, job := range jobs {
+		// Deleting jobs are terminating and no longer occupy a concurrency slot.
+		if job.DeletionTimestamp != nil {
+			continue
+		}
 		// Stale jobs have been superseded; they no longer occupy a concurrency slot.
 		if _, stale := job.Labels[wellknown.LabelStaleRunnerJob]; stale {
 			continue
@@ -133,12 +138,23 @@ func CountRunningJobsInStage(jobs []batchv1.Job, stage scheduler.ExecutionStage)
 // isJobTerminal returns true when the Job has reached a terminal state, i.e. it
 // has either completed successfully or exceeded its backoff limit.
 func isJobTerminal(job *batchv1.Job) bool {
-	for _, cond := range job.Status.Conditions {
-		if cond.Status != corev1.ConditionTrue {
-			continue
-		}
+	return isJobComplete(job) || isJobFailed(job)
+}
 
-		if cond.Type == batchv1.JobComplete || cond.Type == batchv1.JobFailed {
+// isJobComplete returns true when the Job has a JobComplete condition with Status True.
+func isJobComplete(job *batchv1.Job) bool {
+	for _, cond := range job.Status.Conditions {
+		if cond.Type == batchv1.JobComplete && cond.Status == corev1.ConditionTrue {
+			return true
+		}
+	}
+	return false
+}
+
+// isJobFailed returns true when the Job has a JobFailed condition with Status True.
+func isJobFailed(job *batchv1.Job) bool {
+	for _, cond := range job.Status.Conditions {
+		if cond.Type == batchv1.JobFailed && cond.Status == corev1.ConditionTrue {
 			return true
 		}
 	}
@@ -214,16 +230,24 @@ func BuildOperationSummary(clk clock.Clock, plan *hibernatorv1alpha1.HibernatePl
 			Message:     exec.Message,
 		})
 	}
+	if summary.StartTime.IsZero() && clk != nil {
+		summary.StartTime = metav1.NewTime(clk.Now())
+	}
 	return summary
+}
+
+// isExecutionTerminal reports whether an execution has reached a terminal state.
+func isExecutionTerminal(st hibernatorv1alpha1.ExecutionState) bool {
+	return st == hibernatorv1alpha1.StateCompleted ||
+		st == hibernatorv1alpha1.StateFailed ||
+		st == hibernatorv1alpha1.StateAborted ||
+		st == hibernatorv1alpha1.StateSkipped
 }
 
 // IsOperationComplete checks if all targets in an operation have reached terminal state.
 func IsOperationComplete(plan *hibernatorv1alpha1.HibernatePlan) bool {
 	return lo.EveryBy(plan.Status.Executions, func(exec hibernatorv1alpha1.ExecutionStatus) bool {
-		return exec.State == hibernatorv1alpha1.StateCompleted ||
-			exec.State == hibernatorv1alpha1.StateFailed ||
-			exec.State == hibernatorv1alpha1.StateAborted ||
-			exec.State == hibernatorv1alpha1.StateSkipped
+		return isExecutionTerminal(exec.State)
 	})
 }
 
@@ -237,10 +261,15 @@ func hasExecutionProgress(plan *hibernatorv1alpha1.HibernatePlan) bool {
 	})
 }
 
-// JobExistsForTarget checks if a non-stale job already exists for a given target/operation/cycleID.
-// Stale runner jobs (LabelStaleRunnerJob) are excluded — their presence does not block new job dispatch.
+// JobExistsForTarget checks if a non-stale, non-deleting job already exists for a given target/operation/cycleID.
+// Stale runner jobs (LabelStaleRunnerJob) and terminating jobs (DeletionTimestamp != nil) are excluded —
+// their presence does not block new job dispatch.
 func JobExistsForTarget(jobs []batchv1.Job, targetName string, operation hibernatorv1alpha1.PlanOperation, cycleID string) bool {
 	return lo.SomeBy(jobs, func(job batchv1.Job) bool {
+		// Skip deleting jobs — they are terminating and do not block re-dispatch.
+		if job.DeletionTimestamp != nil {
+			return false
+		}
 		// Skip stale runner jobs marked during retry/recovery.
 		if _, ok := job.Labels[wellknown.LabelStaleRunnerJob]; ok {
 			return false

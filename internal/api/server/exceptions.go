@@ -201,7 +201,9 @@ func matchesExceptionFilter(
 			!containsFold(string(exc.Spec.Type), searchNeedle) &&
 			!containsFold(string(state), searchNeedle) &&
 			!containsFold(exc.Status.Message, searchNeedle) &&
-			!containsFold(own.Reference, searchNeedle) {
+			!containsFold(own.Reference, searchNeedle) &&
+			!containsFold(exc.Annotations[wellknown.AnnotationPurpose], searchNeedle) &&
+			!containsFold(exc.Annotations[wellknown.AnnotationReference], searchNeedle) {
 			return false
 		}
 	}

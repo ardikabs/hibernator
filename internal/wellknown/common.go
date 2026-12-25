@@ -1,5 +1,7 @@
 package wellknown
 
+import "time"
+
 const (
 	// AppName is the canonical Hibernator application identifier for standard labels.
 	AppName = "hibernator"
@@ -36,6 +38,19 @@ const (
 
 	// DefaultJobBackoffLimit is the maximum retries for runner jobs.
 	DefaultJobBackoffLimit = 3
+
+	// DefaultJobActiveDeadline is the hard execution deadline (ActiveDeadlineSeconds) for runner jobs.
+	DefaultJobActiveDeadline = time.Hour
+
+	// DefaultPodStartupTimeout is the maximum time a runner Job's Pod may remain unstarted
+	// (Pending, ContainerCreating, ImagePullBackOff, or 0-Pod) before the controller fails
+	// the execution and deletes the Job.
+	DefaultPodStartupTimeout = 5 * time.Minute
+
+	// RunnerDeadlineGrace is subtracted from JobActiveDeadline when computing the runner
+	// container's --timeout flag so the runner attempts graceful cancellation before
+	// Kubernetes forcefully terminates the Pod.
+	RunnerDeadlineGrace = 90 * time.Second
 
 	// DefaultRecoveryMaxRetryAttempts is the default max retry attempts for recovery.
 	DefaultRecoveryMaxRetryAttempts = int32(3)

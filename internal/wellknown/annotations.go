@@ -14,6 +14,10 @@ const (
 	// time via the CLI --purpose flag.
 	AnnotationPurpose = "hibernator.ardikabs.com/purpose"
 
+	// AnnotationReference records the external source or reference for creating a
+	// ScheduleException (e.g. an email subject, Slack thread link, or ticket URL).
+	AnnotationReference = "hibernator.ardikabs.com/reference"
+
 	// AnnotationTarget is the annotation for target name.
 	AnnotationTarget = "hibernator.ardikabs.com/target"
 

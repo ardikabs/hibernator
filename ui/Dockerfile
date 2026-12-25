@@ -14,6 +14,8 @@ ENV NEXT_TELEMETRY_DISABLED=1
 # Use --build-arg BFF_ASSET_PREFIX=none for plain standalone use. See README "Serving under a sub-path".
 ARG BFF_ASSET_PREFIX=/_hibernator
 ENV BFF_ASSET_PREFIX=$BFF_ASSET_PREFIX
+ARG VERSION=dev
+ENV NEXT_PUBLIC_APP_VERSION=$VERSION
 RUN mkdir -p public && npm run build
 
 FROM node:26-alpine AS runner

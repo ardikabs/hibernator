@@ -126,10 +126,15 @@ spec:
               protocol: TCP
             {{- end }}
           env:
+            {{- $runner := (.Values.operator | default dict).runner | default dict }}
             - name: RUNNER_IMAGE
               value: "{{ .Values.image.runner.repository }}:{{ .Values.image.runner.tag | default .Chart.AppVersion }}"
             - name: RUNNER_JOB_RESOURCES
               value: {{ .Values.operator.jobResources | toJson | quote }}
+            - name: RUNNER_JOB_ACTIVE_DEADLINE
+              value: {{ $runner.activeDeadline | default "1h" | quote }}
+            - name: RUNNER_POD_STARTUP_TIMEOUT
+              value: {{ $runner.podStartupTimeout | default "5m" | quote }}
             - name: CONTROL_PLANE_ENDPOINT
               value: {{ .Values.controlPlane.endpoint }}
             - name: CONTROL_PLANE_NAMESPACE

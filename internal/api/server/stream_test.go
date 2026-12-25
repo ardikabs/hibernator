@@ -10,6 +10,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -18,6 +21,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/valkey-io/valkey-go"
+	clocktesting "k8s.io/utils/clock/testing"
 	"k8s.io/utils/ptr"
 
 	"github.com/ardikabs/hibernator/internal/api/auth"
@@ -483,4 +487,47 @@ func TestValkeyStreamBusCloseEndsSubscribers(t *testing.T) {
 	require.NoError(t, err)
 	requireClosed(t, late)
 	assert.Equal(t, 1, fc.receiveCount(), "a closed bus must not resubscribe")
+}
+
+func TestStreamEventsHeartbeatIncludesControllerVersion(t *testing.T) {
+	bus := NewMemoryStreamBus()
+	t.Cleanup(func() { _ = bus.Close() })
+
+	srv := &Server{
+		bus:               bus,
+		clock:             clocktesting.NewFakeClock(time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)),
+		keepAliveInterval: time.Hour,
+		controllerVersion: "v1.13.0",
+		draining:          make(chan struct{}),
+	}
+
+	reqCtx, cancel := context.WithCancel(context.Background())
+	reqCtx = auth.ContextWithPrincipal(reqCtx, &auth.Principal{Subject: "alice"})
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/stream/events", nil).WithContext(reqCtx)
+	rec := httptest.NewRecorder()
+
+	// Cancel right after StreamEvents writes the initial heartbeat and enters the select loop.
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		cancel()
+	}()
+
+	srv.StreamEvents(rec, req, v1.StreamEventsParams{})
+
+	body := rec.Body.String()
+	require.Contains(t, body, "event: heartbeat\n")
+
+	var dataLine string
+	for _, line := range strings.Split(body, "\n") {
+		if strings.HasPrefix(line, "data: ") {
+			dataLine = strings.TrimPrefix(line, "data: ")
+			break
+		}
+	}
+	require.NotEmpty(t, dataLine)
+
+	var ev v1.FleetStreamEvent
+	require.NoError(t, json.Unmarshal([]byte(dataLine), &ev))
+	assert.Equal(t, v1.FleetStreamEventTypeHeartbeat, ev.Type)
+	assert.Equal(t, "v1.13.0", ptr.Deref(ev.ControllerVersion, ""))
 }

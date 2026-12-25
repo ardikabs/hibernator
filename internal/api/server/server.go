@@ -26,6 +26,7 @@ import (
 	v1 "github.com/ardikabs/hibernator/internal/api/v1"
 	"github.com/ardikabs/hibernator/internal/cost"
 	"github.com/ardikabs/hibernator/internal/cost/catalog"
+	"github.com/ardikabs/hibernator/internal/version"
 )
 
 const (
@@ -64,6 +65,9 @@ type Config struct {
 	// CostDefaultRegion sets the default pricing region of the empty catalog used
 	// when neither CostProjector nor CostPricer is set (defaults to us-east-1).
 	CostDefaultRegion string
+	// ControllerVersion overrides the controller display version advertised in
+	// SSE heartbeat events. Defaults to version.DisplayVersion().
+	ControllerVersion string
 }
 
 // Server implements v1.ServerInterface and controller-runtime manager.Runnable.
@@ -80,6 +84,7 @@ type Server struct {
 	keepAliveInterval time.Duration
 	valkeyConfigured  bool
 	costProjector     *cost.Projector
+	controllerVersion string
 	// listening is true only while the HTTP listener is bound and serving.
 	listening atomic.Bool
 	// draining is closed when shutdown begins. SSE streams never end on their
@@ -142,6 +147,10 @@ func New(cfg Config) (*Server, error) {
 	if costProjector == nil {
 		costProjector = cost.NewProjector(resolveCostPricer(cfg), defaultCostExecutorRegistry())
 	}
+	controllerVersion := version.FormatDisplayVersion(cfg.ControllerVersion)
+	if cfg.ControllerVersion == "" {
+		controllerVersion = version.DisplayVersion()
+	}
 
 	srv := &Server{
 		bindAddr:          bindAddr,
@@ -156,6 +165,7 @@ func New(cfg Config) (*Server, error) {
 		keepAliveInterval: keepAlive,
 		valkeyConfigured:  cfg.ValkeyConfigured,
 		costProjector:     costProjector,
+		controllerVersion: controllerVersion,
 		draining:          make(chan struct{}),
 	}
 	handler, err := srv.buildHandler()

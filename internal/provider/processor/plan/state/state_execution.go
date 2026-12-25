@@ -9,13 +9,14 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
+	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/samber/lo"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/clock"
 	"k8s.io/utils/ptr"
@@ -24,6 +25,7 @@ import (
 
 	hibernatorv1alpha1 "github.com/ardikabs/hibernator/api/v1alpha1"
 	"github.com/ardikabs/hibernator/internal/metrics"
+	"github.com/ardikabs/hibernator/internal/provider/jobdiag"
 	statusmanager "github.com/ardikabs/hibernator/internal/provider/status"
 	"github.com/ardikabs/hibernator/internal/restore"
 	"github.com/ardikabs/hibernator/internal/scheduler"
@@ -245,11 +247,7 @@ func (s *state) executeForStage(
 		// Skip targets already in a terminal state (previously pruned, completed,
 		// or skipped by override).
 		execStatus := FindExecutionStatus(plan, target.Type, targetName)
-		if execStatus != nil &&
-			(execStatus.State == hibernatorv1alpha1.StateFailed ||
-				execStatus.State == hibernatorv1alpha1.StateCompleted ||
-				execStatus.State == hibernatorv1alpha1.StateAborted ||
-				execStatus.State == hibernatorv1alpha1.StateSkipped) {
+		if execStatus != nil && isExecutionTerminal(execStatus.State) {
 			continue
 		}
 
@@ -330,16 +328,26 @@ func (s *state) pruneTarget(plan *hibernatorv1alpha1.HibernatePlan, targetName, 
 	})
 }
 
+// podReader returns the uncached APIReader when configured, falling back to the
+// controller Client (e.g. in unit tests that omit APIReader).
+func (s *state) podReader() client.Reader {
+	if s.APIReader != nil {
+		return s.APIReader
+	}
+	return s.Client
+}
+
 // getCurrentCycleJobs returns the runner Jobs for the current execution cycle of a plan.
 // It reads from the API server directly via client.Reader (typically mgr.GetAPIReader())
 // to avoid cache staleness that could cause phantom "job missing" resets during
-// informer re-list gaps. Returns nil if the plan has no active cycle.
+// informer re-list gaps. Deleting jobs (DeletionTimestamp != nil) are excluded.
+// Returns nil if the plan has no active cycle.
 func (s *state) getCurrentCycleJobs(ctx context.Context, plan *hibernatorv1alpha1.HibernatePlan) ([]batchv1.Job, error) {
 	if plan.Status.CurrentCycleID == "" || plan.Status.CurrentOperation == "" {
 		return nil, nil
 	}
 	var jobList batchv1.JobList
-	if err := s.APIReader.List(ctx, &jobList,
+	if err := s.podReader().List(ctx, &jobList,
 		client.InNamespace(plan.Namespace),
 		client.MatchingLabels{
 			wellknown.LabelPlan:      plan.Name,
@@ -349,19 +357,30 @@ func (s *state) getCurrentCycleJobs(ctx context.Context, plan *hibernatorv1alpha
 	); err != nil {
 		return nil, err
 	}
-	return jobList.Items, nil
+	active := make([]batchv1.Job, 0, len(jobList.Items))
+	for _, job := range jobList.Items {
+		if job.DeletionTimestamp != nil {
+			continue
+		}
+		active = append(active, job)
+	}
+	return active, nil
 }
 
-// updateExecutionStatuses updates execution statuses in the plan based on job conditions.
-// It mirrors updatePlanExecutionStatuses in the legacy controller exactly:
+// updateExecutionStatuses updates execution statuses in the plan based on job conditions
+// and Pod startup state.
 //   - Iterates by execution status (not by job) to preserve ordering.
-//   - Skips stale runner jobs marked during retry/recovery (LabelStaleRunnerJob).
+//   - Skips already-terminal executions so a lingering/deleting Job can never regress status.
+//   - Skips stale runner jobs (LabelStaleRunnerJob) and deleting jobs (DeletionTimestamp != nil).
 //   - Uses JobComplete/JobFailed conditions rather than Succeeded/Failed counts.
+//   - For non-terminal Jobs, inspects the newest owned Pod via jobdiag.InspectStartup:
+//     surfaces deterministic waiting diagnostics during startup grace, and fails the target
+//     (staling + deleting the stuck Job) once PodStartupTimeout elapses.
 //   - Handles GC'd jobs: if no job is found and FinishedAt is set while state is Running,
 //     the state is inferred as Completed.
 //   - Handles lost jobs: if no job is found, FinishedAt is nil, and state is Running,
 //     onJobMissing is called. Once the miss threshold is reached the target is reset to
-//     StatePending so executeStageTargets will re-dispatch a new runner Job.
+//     StatePending (clearing LogsRef and JobRef) so executeForStage will re-dispatch a Job.
 //   - Sets RestoreConfigMapRef, JobRef, and Attempts fields.
 //
 // Instead of writing directly to the status sub-resource (which clobbers the worker's
@@ -369,8 +388,6 @@ func (s *state) getCurrentCycleJobs(ctx context.Context, plan *hibernatorv1alpha
 // mutates in-place, and only queues a PlanStatuses.Send when drift is detected.
 // This keeps the write path through the StatusWriter — the single point of status
 // persistence — and avoids redundant writes on poll ticks where nothing changed.
-//
-// onJobMissing and onJobFound are optional closures (nil disables the safeguard).
 func (s *state) updateExecutionStatuses(ctx context.Context,
 	log logr.Logger,
 	plan *hibernatorv1alpha1.HibernatePlan,
@@ -379,14 +396,25 @@ func (s *state) updateExecutionStatuses(ctx context.Context,
 	prevSnapshot := snapshotExecutionStates(plan.Status.Executions)
 	log.V(1).Info("updating execution statuses", "totalExecutions", len(plan.Status.Executions))
 
+	podStartupTimeout := resolvePodStartupTimeout(s.ExecutorInfra.PodStartupTimeout)
+
 	for i := range plan.Status.Executions {
 		exec := &plan.Status.Executions[i]
 		log.V(1).Info("processing execution status", "target", exec.Target, "currentState", exec.State, "index", i)
 
+		// Skip executions already in a terminal state so a lingering or deleting Job
+		// can never regress status back to Running or Pending.
+		if isExecutionTerminal(exec.State) {
+			continue
+		}
+
 		found := false
 		for _, job := range jobs {
-			// Skip stale runner jobs marked during retry/recovery.
+			// Skip stale or deleting runner jobs.
 			if _, ok := job.Labels[wellknown.LabelStaleRunnerJob]; ok {
+				continue
+			}
+			if job.DeletionTimestamp != nil {
 				continue
 			}
 
@@ -411,52 +439,12 @@ func (s *state) updateExecutionStatuses(ctx context.Context,
 				s.Callbacks.OnJobFound(exec.Target)
 			}
 
-			if exec.StartedAt == nil && job.Status.StartTime != nil {
-				exec.StartedAt = job.Status.StartTime
-			}
-
-			if job.Status.Active > 0 {
-				exec.State = hibernatorv1alpha1.StateRunning
-				exec.Message = fmt.Sprintf("A %s operation is already in progress", plan.Status.CurrentOperation)
-			}
-
-			for _, cond := range job.Status.Conditions {
-				if cond.Type == batchv1.JobComplete && cond.Status == corev1.ConditionTrue {
-					exec.State = hibernatorv1alpha1.StateCompleted
-					if msg := s.getTerminationMessageFromPod(ctx, &job); msg != "" {
-						exec.Message = msg
-					}
-					exec.FinishedAt = cond.LastTransitionTime.DeepCopy()
-					break
+			if exec.StartedAt == nil {
+				if job.Status.StartTime != nil {
+					exec.StartedAt = job.Status.StartTime
+				} else {
+					exec.StartedAt = ptr.To(metav1.NewTime(s.Clock.Now()))
 				}
-
-				if cond.Type == batchv1.JobFailed && cond.Status == corev1.ConditionTrue {
-					exec.State = hibernatorv1alpha1.StateFailed
-					if msg := s.getTerminationMessageFromPod(ctx, &job); msg != "" {
-						exec.Message = msg
-					}
-					exec.FinishedAt = cond.LastTransitionTime.DeepCopy()
-					break
-				}
-			}
-			// Emit per-target execution metrics on first transition to a terminal state.
-			if prevState != exec.State &&
-				(exec.State == hibernatorv1alpha1.StateCompleted || exec.State == hibernatorv1alpha1.StateFailed) {
-
-				operation := plan.Status.CurrentOperation
-				status := "success"
-				if exec.State == hibernatorv1alpha1.StateFailed {
-					status = "failed"
-				}
-				metrics.ExecutionTotal.WithLabelValues(s.Key.String(), string(operation), exec.Executor, status).Inc()
-				if exec.StartedAt != nil && exec.FinishedAt != nil {
-					duration := exec.FinishedAt.Sub(exec.StartedAt.Time).Seconds()
-					metrics.ExecutionDuration.WithLabelValues(s.Key.String(), string(operation), exec.Executor, status).Observe(duration)
-				}
-
-				// Mark job as stale immediately upon reaching terminal state.
-				// This prevents the job from being re-associated on restart.
-				go s.markJobAsStale(ctx, log, job.DeepCopy())
 			}
 
 			if execID, ok := job.Labels[wellknown.LabelExecutionID]; ok {
@@ -465,6 +453,115 @@ func (s *state) updateExecutionStatuses(ctx context.Context,
 			exec.RestoreConfigMapRef = fmt.Sprintf("%s/%s", job.Namespace, restore.GetRestoreConfigMap(plan.Name))
 			exec.JobRef = fmt.Sprintf("%s/%s", job.Namespace, job.Name)
 			exec.Attempts = job.Status.Failed + job.Status.Succeeded
+
+			terminal := false
+			for _, cond := range job.Status.Conditions {
+				if cond.Type == batchv1.JobComplete && cond.Status == corev1.ConditionTrue {
+					terminal = true
+					exec.State = hibernatorv1alpha1.StateCompleted
+					if msg := jobdiag.TerminationMessage(ctx, s.podReader(), &job); msg != "" {
+						exec.Message = msg
+					} else if strings.HasPrefix(exec.Message, "Waiting for pod startup (") {
+						exec.Message = fmt.Sprintf("Completed %s operation", plan.Status.CurrentOperation)
+					}
+					if !cond.LastTransitionTime.IsZero() {
+						exec.FinishedAt = cond.LastTransitionTime.DeepCopy()
+					} else {
+						exec.FinishedAt = ptr.To(metav1.NewTime(s.Clock.Now()))
+					}
+					break
+				}
+
+				if cond.Type == batchv1.JobFailed && cond.Status == corev1.ConditionTrue {
+					terminal = true
+					exec.State = hibernatorv1alpha1.StateFailed
+					if msg := jobdiag.TerminationMessage(ctx, s.podReader(), &job); msg != "" {
+						exec.Message = msg
+					} else {
+						exec.Message = "runner job failed without a diagnostic message"
+					}
+					if !cond.LastTransitionTime.IsZero() {
+						exec.FinishedAt = cond.LastTransitionTime.DeepCopy()
+					} else {
+						exec.FinishedAt = ptr.To(metav1.NewTime(s.Clock.Now()))
+					}
+					break
+				}
+			}
+
+			if terminal {
+				// Emit per-target execution metrics on first transition to a terminal state.
+				if prevState != exec.State &&
+					(exec.State == hibernatorv1alpha1.StateCompleted || exec.State == hibernatorv1alpha1.StateFailed) {
+					s.emitExecutionMetrics(plan.Status.CurrentOperation, exec)
+					// Mark job as stale synchronously upon reaching terminal state to
+					// eliminate the resurrection race on the next reconcile or restart.
+					_ = s.markJobAsStale(ctx, log, job.DeepCopy(), "terminal-state-reached")
+				}
+				break
+			}
+
+			// Non-terminal Job: inspect newest owned Pod startup state.
+			startup, err := jobdiag.InspectStartup(ctx, s.podReader(), &job)
+			if err != nil {
+				log.Error(err, "failed to inspect runner pod startup", "job", job.Name, "target", exec.Target)
+				if job.Status.Active > 0 {
+					exec.State = hibernatorv1alpha1.StateRunning
+					if exec.Message == "" {
+						exec.Message = fmt.Sprintf("A %s operation is already in progress", plan.Status.CurrentOperation)
+					}
+				}
+				break
+			}
+
+			if !startup.Started {
+				startupSince := startup.Since
+				// When no Pod exists yet and Kubernetes has not populated job.Status.StartTime,
+				// anchor to exec.StartedAt (stamped with s.Clock) so apiserver/controller clock
+				// skew (or fakeClock stepping in envtest) cannot prematurely time out a freshly
+				// dispatched Job on its very first observation.
+				if startup.Reason == "PodCreationPending" && job.Status.StartTime == nil && exec.StartedAt != nil {
+					startupSince = exec.StartedAt.Time
+				}
+				if !startupSince.IsZero() && s.Clock.Since(startupSince) >= podStartupTimeout {
+					log.Info("runner pod exceeded startup timeout, failing execution and deleting job",
+						"target", exec.Target,
+						"job", job.Name,
+						"timeout", podStartupTimeout,
+						"diagnostic", startup.Diagnostic())
+
+					staleJob := job.DeepCopy()
+					staleErr := s.markJobAsStale(ctx, log, staleJob, "pod-startup-timeout")
+					delErr := s.Delete(ctx, staleJob, client.PropagationPolicy(metav1.DeletePropagationBackground))
+					if apierrors.IsNotFound(delErr) {
+						delErr = nil
+					} else if delErr != nil {
+						log.Error(delErr, "failed to delete stuck runner job after startup timeout", "job", job.Name, "target", exec.Target)
+					}
+
+					if staleErr != nil && delErr != nil {
+						log.Error(staleErr, "failed both to mark stale and delete stuck runner job, deferring failure to next poll tick",
+							"job", job.Name, "target", exec.Target)
+						break
+					}
+
+					exec.State = hibernatorv1alpha1.StateFailed
+					exec.FinishedAt = ptr.To(metav1.NewTime(s.Clock.Now()))
+					exec.Message = fmt.Sprintf("pod startup timeout (%s): %s", podStartupTimeout, startup.Diagnostic())
+					s.emitExecutionMetrics(plan.Status.CurrentOperation, exec)
+				} else {
+					exec.Message = fmt.Sprintf("Waiting for pod startup (%s)", startup.Diagnostic())
+					if job.Status.Active > 0 {
+						exec.State = hibernatorv1alpha1.StateRunning
+					}
+				}
+				break
+			}
+
+			if job.Status.Active > 0 {
+				exec.State = hibernatorv1alpha1.StateRunning
+				exec.Message = fmt.Sprintf("A %s operation is already in progress", plan.Status.CurrentOperation)
+			}
 			break
 		}
 
@@ -477,13 +574,20 @@ func (s *state) updateExecutionStatuses(ctx context.Context,
 			} else if exec.FinishedAt == nil && exec.State == hibernatorv1alpha1.StateRunning {
 				// Job missing while still in-flight — track consecutive misses.
 				// Once the threshold is reached the target is reset to StatePending so
-				// executeStageTargets will re-dispatch a replacement runner Job.
+				// executeForStage will re-dispatch a replacement runner Job. Clear LogsRef
+				// and JobRef so awaitExecutionDrain does not hang on stale references.
 				if s.Callbacks.OnJobMissing != nil && s.Callbacks.OnJobMissing(exec.Target) {
 					exec.State = hibernatorv1alpha1.StatePending
+					exec.LogsRef = ""
+					exec.JobRef = ""
 					log.Info("consecutive job-miss threshold reached, resetting target to pending for re-dispatch", "target", exec.Target)
 				} else {
 					log.V(1).Info("job not found for running target, tracking consecutive misses", "target", exec.Target)
 				}
+			} else if exec.FinishedAt == nil && exec.State == hibernatorv1alpha1.StatePending && (exec.LogsRef != "" || exec.JobRef != "") {
+				exec.LogsRef = ""
+				exec.JobRef = ""
+				log.Info("job not found for pending target with stale references, clearing LogsRef and JobRef", "target", exec.Target)
 			} else {
 				log.V(1).Info("no job found for execution", "target", exec.Target, "currentState", exec.State)
 			}
@@ -509,40 +613,21 @@ func (s *state) updateExecutionStatuses(ctx context.Context,
 	}
 }
 
-// getTerminationMessageFromPod fetches the termination message from a pod of a job.
-// This captures both error messages (from failed pods) and success messages (from completed pods)
-// written to /dev/termination-log by the runner.
-func (s *state) getTerminationMessageFromPod(ctx context.Context, job *batchv1.Job) string {
-	var podList corev1.PodList
-	if err := s.List(ctx, &podList,
-		client.InNamespace(job.Namespace),
-		client.MatchingLabels(job.Spec.Template.Labels),
-	); err != nil {
-		return ""
+func (s *state) emitExecutionMetrics(operation hibernatorv1alpha1.PlanOperation, exec *hibernatorv1alpha1.ExecutionStatus) {
+	status := "success"
+	if exec.State == hibernatorv1alpha1.StateFailed {
+		status = "failed"
 	}
-
-	pods := podList.Items
-	sort.Slice(pods, func(i, j int) bool {
-		return pods[j].CreationTimestamp.Before(&pods[i].CreationTimestamp)
-	})
-
-	for _, pod := range pods {
-		for _, status := range pod.Status.ContainerStatuses {
-			if status.State.Terminated != nil && status.State.Terminated.Message != "" {
-				return status.State.Terminated.Message
-			}
-			if status.LastTerminationState.Terminated != nil && status.LastTerminationState.Terminated.Message != "" {
-				return status.LastTerminationState.Terminated.Message
-			}
-		}
+	metrics.ExecutionTotal.WithLabelValues(s.Key.String(), string(operation), exec.Executor, status).Inc()
+	if exec.StartedAt != nil && exec.FinishedAt != nil {
+		duration := exec.FinishedAt.Sub(exec.StartedAt.Time).Seconds()
+		metrics.ExecutionDuration.WithLabelValues(s.Key.String(), string(operation), exec.Executor, status).Observe(duration)
 	}
-	return ""
 }
 
 // markJobAsStale patches the job with the stale label to prevent it from being
-// re-associated with execution status on restart. This is called asynchronously
-// when a job reaches a terminal state (Completed or Failed).
-func (s *state) markJobAsStale(ctx context.Context, log logr.Logger, job *batchv1.Job) {
+// re-associated with execution status on subsequent reconciles or restarts.
+func (s *state) markJobAsStale(ctx context.Context, log logr.Logger, job *batchv1.Job, reason string) error {
 	patch := client.MergeFrom(job.DeepCopy())
 
 	if job.Labels == nil {
@@ -550,13 +635,39 @@ func (s *state) markJobAsStale(ctx context.Context, log logr.Logger, job *batchv
 	}
 
 	job.Labels[wellknown.LabelStaleRunnerJob] = "true"
-	job.Labels[wellknown.LabelStaleReasonRunnerJob] = "terminal-state-reached"
+	job.Labels[wellknown.LabelStaleReasonRunnerJob] = reason
 
 	if err := s.Patch(ctx, job, patch); err != nil {
-		log.Error(err, "failed to mark job as stale", "job", job.Name)
-	} else {
-		log.V(1).Info("marked job as stale", "job", job.Name)
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		log.Error(err, "failed to mark job as stale", "job", job.Name, "reason", reason)
+		return err
 	}
+	log.V(1).Info("marked job as stale", "job", job.Name, "reason", reason)
+	return nil
+}
+
+func resolveJobActiveDeadline(d time.Duration) time.Duration {
+	if d <= 0 {
+		return wellknown.DefaultJobActiveDeadline
+	}
+	return d
+}
+
+func resolvePodStartupTimeout(d time.Duration) time.Duration {
+	if d <= 0 {
+		return wellknown.DefaultPodStartupTimeout
+	}
+	return d
+}
+
+func resolveRunnerTimeout(activeDeadline time.Duration) time.Duration {
+	if activeDeadline <= 0 {
+		return activeDeadline
+	}
+	grace := min(wellknown.RunnerDeadlineGrace, (activeDeadline / 4).Truncate(time.Second))
+	return activeDeadline - grace
 }
 
 // buildExecutionPlan creates a scheduler.ExecutionPlan from the plan's strategy.
@@ -628,6 +739,9 @@ func (s *state) createRunnerJob(ctx context.Context, log logr.Logger, clk clock.
 	backoffLimit := int32(wellknown.DefaultJobBackoffLimit)
 	ttlSeconds := int32(wellknown.DefaultJobTTLSeconds)
 	tokenExpiration := int64(wellknown.StreamTokenExpirationSeconds)
+	activeDeadline := resolveJobActiveDeadline(infra.JobActiveDeadline)
+	activeDeadlineSeconds := max(int64(activeDeadline.Seconds()), 1)
+	runnerTimeout := resolveRunnerTimeout(activeDeadline)
 
 	if infra.RunnerServiceAccount == "" {
 		infra.RunnerServiceAccount = "hibernator-runner"
@@ -665,6 +779,7 @@ func (s *state) createRunnerJob(ctx context.Context, log logr.Logger, clk clock.
 		Spec: batchv1.JobSpec{
 			BackoffLimit:            &backoffLimit,
 			TTLSecondsAfterFinished: &ttlSeconds,
+			ActiveDeadlineSeconds:   ptr.To(activeDeadlineSeconds),
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{
 					Labels: map[string]string{
@@ -694,6 +809,7 @@ func (s *state) createRunnerJob(ctx context.Context, log logr.Logger, clk clock.
 								"--target", target.Name,
 								"--target-type", target.Type,
 								"--plan", plan.Name,
+								"--timeout", runnerTimeout.String(),
 							},
 							Env: []corev1.EnvVar{
 								{Name: "POD_NAMESPACE", Value: plan.Namespace},

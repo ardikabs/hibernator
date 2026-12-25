@@ -2092,6 +2092,11 @@ pre,
   color: var(--text-muted);
 }
 
+.app-footer__version {
+  font-variant-numeric: tabular-nums;
+  opacity: 0.85;
+}
+
 /* Segmented control: a fieldset of radios, so the keyboard and screen readers get it for free. */
 .segmented {
   display: inline-flex;
