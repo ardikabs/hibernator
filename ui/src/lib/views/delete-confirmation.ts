@@ -1,7 +1,7 @@
 // What the delete dialogs say will happen, so the person deleting knows what they are
 // giving up before typing the name. Each line matches what the controller actually does on
 // delete (internal/provider/processor/plan/state/state_lifecycle.go handleDelete).
-import type { HibernatePlan, ParsedApiError, ScheduleException } from "@/lib/api/types";
+import type { Connector, HibernatePlan, ParsedApiError, ScheduleException } from "@/lib/api/types";
 
 /**
  * Non-retriable delete failures (403 Forbidden, 409 Conflict) should close the confirmation
@@ -61,4 +61,19 @@ export function describeExceptionDeletion(exception: ScheduleException): string[
     default:
       return [`It hasn't started yet, so ${plan} keeps its regular schedule.`];
   }
+}
+
+/** What deleting a connector does to the cluster and referenced objects. */
+export function describeConnectorDeletion(connector: Connector): string[] {
+  const { name, namespace } = connector.metadata;
+  if (connector.kind === "CloudProvider") {
+    return [
+      `Removes CloudProvider ${name} from namespace ${namespace}.`,
+      "Any Kubernetes Secret it references stays untouched in the cluster.",
+    ];
+  }
+  return [
+    `Removes K8SCluster ${name} from namespace ${namespace}.`,
+    "Any kubeconfig Secret or CloudProvider it references stays untouched in the cluster.",
+  ];
 }

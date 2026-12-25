@@ -14,13 +14,21 @@ import type {
 } from "@/lib/api/types";
 import {
   exportHibernatePlanYaml,
+  exportScheduleExceptionsYaml,
   exportScheduleExceptionYaml,
 } from "@/lib/yaml/export";
 import {
   buildTargetOverrides,
   ExceptionForm,
+  matchesPlanFilter,
+  resolveBulkPlanTimezones,
+  validateExceptionName,
   withExecutionOverride,
 } from "../exception-form";
+import {
+  EXCEPTION_REASON_ANNOTATION,
+  EXCEPTION_REFERENCE_ANNOTATION,
+} from "@/lib/forms/exception-name";
 import { buildExecutionStages } from "../plan-dag-view";
 import { PlanForm } from "../plan-form";
 import { ReadinessPanel } from "../readiness-panel";
@@ -665,5 +673,155 @@ describe("GitOps YAML export utilities", () => {
     expect(yaml).toContain("type: awake");
     expect(yaml).toContain('validFrom: "2026-12-01T00:00:00Z"');
     expect(yaml).not.toContain("status:");
+  });
+
+  it("serializes multiple ScheduleExceptions as multi-document YAML separated by ---", () => {
+    const baseSpec = makeException({ source: "hibernator", editable: true, reason: "UI" }).spec;
+    const req1: CreateExceptionRequest = {
+      metadata: {
+        name: "exception-20261225-aa11",
+        namespace: "team-a",
+        annotations: {
+          [EXCEPTION_REASON_ANNOTATION]: "Release freeze",
+          [EXCEPTION_REFERENCE_ANNOTATION]: "https://slack.example/archives/C1/p1",
+        },
+      },
+      spec: { ...baseSpec, planRef: { name: "plan-a", namespace: "team-a" } },
+    };
+    const req2: CreateExceptionRequest = {
+      metadata: {
+        name: "exception-20261225-bb22",
+        namespace: "team-b",
+      },
+      spec: { ...baseSpec, planRef: { name: "plan-b", namespace: "team-b" } },
+    };
+
+    expect(exportScheduleExceptionsYaml([])).toBe("");
+    const multi = exportScheduleExceptionsYaml([req1, req2]);
+    const docs = multi.split("\n---\n");
+    expect(docs).toHaveLength(2);
+    expect(docs[0]).toContain("name: exception-20261225-aa11");
+    expect(docs[0]).toContain("hibernator.ardikabs.com/purpose");
+    expect(docs[0]).toContain("hibernator.ardikabs.com/reference");
+    expect(docs[1]).toContain("name: exception-20261225-bb22");
+    expect(docs[1]).toContain("namespace: team-b");
+  });
+});
+
+describe("ExceptionForm bulk plan selection, timezones, and reason/reference fields", () => {
+  it("filters plans by namespace, name, and exact key=value labels", () => {
+    const planA = makePlan({
+      metadata: {
+        name: "staging-api",
+        namespace: "team-a",
+        labels: { env: "staging", team: "payments", "meta/tag": "a=b" },
+      },
+    });
+    const planB = makePlan({
+      metadata: {
+        name: "dev-worker",
+        namespace: "team-b",
+        labels: { env: "production", myenv: "prod", team: "core" },
+      },
+    });
+
+    expect(matchesPlanFilter(planA, "", "")).toBe(true);
+    expect(matchesPlanFilter(planA, "team-a", "")).toBe(true);
+    expect(matchesPlanFilter(planA, "team-b", "")).toBe(false);
+    expect(matchesPlanFilter(planA, "", "env=staging")).toBe(true);
+    expect(matchesPlanFilter(planA, "", "env=staging team=payments")).toBe(true);
+    expect(matchesPlanFilter(planA, "", "env=dev")).toBe(false);
+    expect(matchesPlanFilter(planB, "", "team-b/dev")).toBe(true);
+
+    // Exact key and value matching on key=value tokens (no accidental substring matches).
+    expect(matchesPlanFilter(planB, "", "env=prod")).toBe(false);
+    expect(matchesPlanFilter(planB, "", "env=production")).toBe(true);
+    expect(matchesPlanFilter(planB, "", "myenv=prod")).toBe(true);
+    // Trailing "=" matches any plan with that exact label key.
+    expect(matchesPlanFilter(planA, "", "env=")).toBe(true);
+    expect(matchesPlanFilter(planA, "", "missing=")).toBe(false);
+    // Bare "=" or empty key is ignored.
+    expect(matchesPlanFilter(planA, "", "=")).toBe(true);
+    expect(matchesPlanFilter(planA, "", "=staging")).toBe(true);
+    // Splits at first "=" so values containing "=" still match exactly.
+    expect(matchesPlanFilter(planA, "", "meta/tag=a=b")).toBe(true);
+    expect(matchesPlanFilter(planA, "", "meta/tag=a")).toBe(false);
+  });
+
+  it("detects shared vs mixed and invalid/missing plan timezones for bulk selection", () => {
+    const jkt1 = makePlan({ spec: { ...makePlan().spec, schedule: { ...makePlan().spec.schedule, timezone: "Asia/Jakarta" } } });
+    const jkt2 = makePlan({ spec: { ...makePlan().spec, schedule: { ...makePlan().spec.schedule, timezone: "Asia/Jakarta" } } });
+    const utc = makePlan({ spec: { ...makePlan().spec, schedule: { ...makePlan().spec.schedule, timezone: "UTC" } } });
+    const invalidTz = makePlan({ spec: { ...makePlan().spec, schedule: { ...makePlan().spec.schedule, timezone: "Mars/Phobos" } } });
+    const missingTz = makePlan({ spec: { ...makePlan().spec, schedule: { ...makePlan().spec.schedule, timezone: "" } } });
+
+    expect(resolveBulkPlanTimezones([jkt1, jkt2])).toEqual({
+      sharedTimezone: "Asia/Jakarta",
+      distinctTimezones: ["Asia/Jakarta"],
+      isMultiTimezone: false,
+    });
+
+    expect(resolveBulkPlanTimezones([jkt1, utc])).toEqual({
+      sharedTimezone: undefined,
+      distinctTimezones: ["Asia/Jakarta", "UTC"],
+      isMultiTimezone: true,
+    });
+
+    // Any invalid or missing timezone alongside valid ones must never assume another plan's timezone.
+    expect(resolveBulkPlanTimezones([jkt1, invalidTz])).toEqual({
+      sharedTimezone: undefined,
+      distinctTimezones: ["Asia/Jakarta"],
+      isMultiTimezone: false,
+    });
+
+    expect(resolveBulkPlanTimezones([jkt1, missingTz])).toEqual({
+      sharedTimezone: undefined,
+      distinctTimezones: ["Asia/Jakarta"],
+      isMultiTimezone: false,
+    });
+  });
+
+  it("validates literal DNS-1123 exception names for single-plan creation", () => {
+    expect(validateExceptionName("holiday-override")).toBeUndefined();
+    expect(validateExceptionName("exception-20261225-ab12")).toBeUndefined();
+    expect(validateExceptionName("release.2026-q4")).toBeUndefined();
+    expect(validateExceptionName("")).toBe("Exception name is required.");
+    expect(validateExceptionName("   ")).toBe("Exception name is required.");
+    expect(validateExceptionName("Holiday_Override")).toContain("DNS-1123");
+    expect(validateExceptionName("-bad-start")).toContain("DNS-1123");
+    expect(validateExceptionName("bad space")).toContain("DNS-1123");
+  });
+
+  it("renders literal editable name with Generate button, plus Reason and Source/Reference inputs", () => {
+    const createHtml = renderToStaticMarkup(
+      React.createElement(ExceptionForm, {
+        mode: "create",
+        defaultPlanName: "staging-app",
+        defaultNamespace: "staging",
+      }),
+    );
+    expect(createHtml).toContain('data-exception-name="true"');
+    expect(createHtml).toContain('placeholder="e.g., holiday-override"');
+    expect(createHtml).toContain('data-generate-name="true"');
+    expect(createHtml).toContain(">Generate</button>");
+    expect(createHtml).not.toContain('data-generated-names-list="true"');
+    expect(createHtml).toContain('data-exception-reason="true"');
+    expect(createHtml).toContain('data-exception-reference="true"');
+    expect(createHtml).toContain("Email subject or Slack thread link");
+    expect(createHtml).toContain('data-plan-picker-search="true"');
+    expect(createHtml).toContain('data-selected-plan-count="true"');
+
+    const editableEx = makeException({ source: "hibernator", editable: true, reason: "UI" });
+    editableEx.metadata.annotations = {
+      [EXCEPTION_REASON_ANNOTATION]: "Ramadan support",
+      [EXCEPTION_REFERENCE_ANNOTATION]: "https://slack.example/archives/C1/p999",
+    };
+    const editHtml = renderToStaticMarkup(
+      React.createElement(ExceptionForm, { mode: "edit", initialException: editableEx }),
+    );
+    expect(editHtml).toContain('data-exception-reason="true"');
+    expect(editHtml).toContain("Ramadan support");
+    expect(editHtml).toContain('data-exception-reference="true"');
+    expect(editHtml).toContain("https://slack.example/archives/C1/p999");
   });
 });

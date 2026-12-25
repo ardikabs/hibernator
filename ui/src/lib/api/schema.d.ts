@@ -550,7 +550,7 @@ export interface components {
          *     (override-action, override-phase-target, override-until, retry-now, retry-at, revert,
          *     restart, fresh, suspend-until, suspend-reason) are rejected with 400. Other
          *     `hibernator.ardikabs.com/*` annotations are controller-owned and dropped, except
-         *     `hibernator.ardikabs.com/purpose`.
+         *     `hibernator.ardikabs.com/purpose` and `hibernator.ardikabs.com/reference`.
          */
         CreateObjectMetadata: {
             name: string;
@@ -569,7 +569,8 @@ export interface components {
          *     the map are removed, keys present are set.
          *
          *     Reserved keys always keep their existing values, whatever the payload says:
-         *     `hibernator.ardikabs.com/*` annotations (except `hibernator.ardikabs.com/purpose`),
+         *     `hibernator.ardikabs.com/*` annotations (except `hibernator.ardikabs.com/purpose`
+         *     and `hibernator.ardikabs.com/reference`),
          *     GitOps ownership markers, `app.kubernetes.io/managed-by` and
          *     `app.kubernetes.io/part-of`. On ScheduleExceptions the `hibernator.ardikabs.com/plan`
          *     label is always synced to `spec.planRef.name`.
@@ -2077,7 +2078,7 @@ export interface operations {
                 state?: components["schemas"]["ExceptionState"];
                 /** @description Filter exceptions by exception type. */
                 type?: components["schemas"]["ExceptionType"];
-                /** @description Case-insensitive substring filter across exception name, namespace, target plan, target namespace, type, state, status message, and ownership reference. */
+                /** @description Case-insensitive substring filter across exception name, namespace, target plan, target namespace, type, state, status message, ownership reference, reason (`hibernator.ardikabs.com/purpose`), and reference (`hibernator.ardikabs.com/reference`). */
                 search?: string;
                 /** @description When true, return only exceptions expiring within 24 hours. When false, return only exceptions not expiring soon. */
                 expiringSoon?: boolean;

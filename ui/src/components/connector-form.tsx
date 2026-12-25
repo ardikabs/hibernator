@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { AppLink } from "@/components/app-link";
 import { createBrowserApiClient } from "@/lib/api/client";
 import {
@@ -28,6 +28,11 @@ import { connectorHref, fetchAllConnectors } from "@/lib/views/connectors";
 import { exportConnectorYaml } from "@/lib/yaml/export";
 import { formatGitOpsTool, OwnershipBadge } from "@/components/ownership-badge";
 import { Combobox, type ComboboxOption } from "@/components/combobox";
+import {
+  ConfirmWriteDialog,
+  shouldSurfaceWriteErrorOnPage,
+  type ConfirmWriteItem,
+} from "@/components/confirm-write-dialog";
 
 export interface ConnectorFormProps {
   mode: "create" | "edit";
@@ -112,8 +117,17 @@ export function ConnectorForm({ mode, initialConnector, defaultNamespace, onSucc
   const [errors, setErrors] = useState<ConnectorFormErrors>({});
   const [submitted, setSubmitted] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [pendingConfirm, setPendingConfirm] = useState(false);
+  const [dialogError, setDialogError] = useState("");
   const [apiError, setApiError] = useState<ParsedApiError | null>(null);
+  const errorBannerRef = useRef<HTMLDivElement>(null);
   const [cloudProviders, setCloudProviders] = useState<ConnectorSummary[]>([]);
+
+  useEffect(() => {
+    if (apiError) {
+      errorBannerRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  }, [apiError]);
 
   // CloudProviders the caller can see, offered as providerRef suggestions. A failure only
   // loses the suggestions; the field still takes any name.
@@ -151,20 +165,29 @@ export function ConnectorForm({ mode, initialConnector, defaultNamespace, onSucc
     [form],
   );
 
-  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+  function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (isReadOnly) {
+    if (isReadOnly || submitting) {
       return;
     }
     setSubmitted(true);
     setApiError(null);
+    setDialogError("");
     const found = validateConnectorForm(form, mode);
     setErrors(found);
     if (Object.keys(found).length > 0) {
       return;
     }
+    setPendingConfirm(true);
+  }
 
+  async function confirmWrite() {
+    if (submitting) {
+      return;
+    }
     setSubmitting(true);
+    setDialogError("");
+    setApiError(null);
     try {
       const client = createBrowserApiClient();
       if (isEdit && initialConnector) {
@@ -182,26 +205,36 @@ export function ConnectorForm({ mode, initialConnector, defaultNamespace, onSucc
           },
         );
         if (error || !data) {
-          setApiError(parseApiError(error, response.status));
+          const parsed = parseApiError(error, response.status);
+          if (shouldSurfaceWriteErrorOnPage(parsed)) {
+            setPendingConfirm(false);
+            setApiError(parsed);
+          } else {
+            setDialogError(parsed.message);
+          }
           return;
         }
+        setPendingConfirm(false);
         onSuccess(data);
       } else {
         const { data, error, response } = await client.POST("/api/v1/connectors", {
           body: buildCreateConnectorRequest(form),
         });
         if (error || !data) {
-          setApiError(parseApiError(error, response.status));
+          const parsed = parseApiError(error, response.status);
+          if (shouldSurfaceWriteErrorOnPage(parsed)) {
+            setPendingConfirm(false);
+            setApiError(parsed);
+          } else {
+            setDialogError(parsed.message);
+          }
           return;
         }
+        setPendingConfirm(false);
         onSuccess(data);
       }
     } catch {
-      setApiError({
-        status: 500,
-        code: "network_error",
-        message: "Failed to reach the API server. Please try again.",
-      });
+      setDialogError("Failed to reach the API server. Please try again.");
     } finally {
       setSubmitting(false);
     }
@@ -285,7 +318,98 @@ export function ConnectorForm({ mode, initialConnector, defaultNamespace, onSucc
 
   const fieldErrorCount = Object.keys(errors).length;
 
+  function buildReviewItems(): ConfirmWriteItem[] {
+    const ns = form.namespace.trim() || DEFAULT_NAMESPACE;
+    const review: ConfirmWriteItem[] = [
+      { label: "Action", value: isEdit ? "Update connector" : "Create connector" },
+      { label: "Kind", value: form.kind },
+      {
+        label: "Connector",
+        value: (
+          <span className="mono">
+            {ns}/{form.name.trim()}
+          </span>
+        ),
+      },
+    ];
+
+    if (form.kind === "CloudProvider") {
+      review.push({
+        label: "AWS account",
+        value: <span className="mono">{form.awsAccountId.trim()}</span>,
+      });
+      review.push({
+        label: "Region",
+        value: <span className="mono">{form.awsRegion.trim()}</span>,
+      });
+      const secretLabel = form.awsSecretName.trim()
+        ? `${form.awsSecretNamespace.trim() || ns}/${form.awsSecretName.trim()}`
+        : "";
+      const authSummary =
+        form.awsAuth === "serviceAccount"
+          ? "IRSA (runner ServiceAccount)"
+          : form.awsAuth === "static"
+            ? `Static Secret (${secretLabel})`
+            : `IRSA + Static Secret (${secretLabel})`;
+      review.push({ label: "Credentials", value: authSummary });
+      if (form.awsAssumeRoleArn.trim()) {
+        review.push({
+          label: "Assume role",
+          value: <span className="mono">{form.awsAssumeRoleArn.trim()}</span>,
+        });
+      }
+      return review;
+    }
+
+    if (form.clusterType === "eks") {
+      review.push({ label: "Cluster type", value: "EKS" });
+      review.push({
+        label: "Cluster",
+        value: (
+          <span className="mono">
+            {form.eksName.trim()} ({form.eksRegion.trim()})
+          </span>
+        ),
+      });
+    } else if (form.clusterType === "gke") {
+      review.push({ label: "Cluster type", value: "GKE" });
+      review.push({
+        label: "Cluster",
+        value: (
+          <span className="mono">
+            {form.gkeName.trim()} ({form.gkeProject.trim()} / {form.gkeLocation.trim()})
+          </span>
+        ),
+      });
+    } else {
+      review.push({ label: "Cluster type", value: "Kubernetes" });
+      const kcLabel = form.kubeconfigName.trim()
+        ? `${form.kubeconfigNamespace.trim() || ns}/${form.kubeconfigName.trim()}`
+        : "";
+      review.push({
+        label: "Access",
+        value:
+          form.k8sAccess === "inCluster"
+            ? "In-cluster (runner ServiceAccount)"
+            : `Kubeconfig Secret (${kcLabel})`,
+      });
+    }
+
+    if (form.providerName.trim()) {
+      review.push({
+        label: "CloudProvider",
+        value: (
+          <span className="mono">
+            {form.providerNamespace.trim() || ns}/{form.providerName.trim()}
+          </span>
+        ),
+      });
+    }
+    return review;
+  }
+
   return (
+    <>
     <form className="stack" onSubmit={handleSubmit} noValidate>
       {isEdit && ownership ? (
         <div className="row">
@@ -307,7 +431,7 @@ export function ConnectorForm({ mode, initialConnector, defaultNamespace, onSucc
       ) : null}
 
       {apiError ? (
-        <div className="banner banner--error" role="alert" data-conflict-error={apiError.status === 409 ? "true" : undefined}>
+        <div ref={errorBannerRef} className="banner banner--error" role="alert" data-conflict-error={apiError.status === 409 ? "true" : undefined}>
           <strong>{apiError.status === 409 ? "409 Conflict: " : `Error (${apiError.status}): `}</strong>
           <span>
             {apiError.status === 403 && apiError.code !== "reference_forbidden"
@@ -492,5 +616,22 @@ export function ConnectorForm({ mode, initialConnector, defaultNamespace, onSucc
         </AppLink>
       </div>
     </form>
+    {pendingConfirm ? (
+      <ConfirmWriteDialog
+        title={isEdit ? `Confirm ${form.kind} updates` : `Confirm ${form.kind} creation`}
+        description="Review the connector details before applying changes. Secret contents are never displayed."
+        items={buildReviewItems()}
+        confirmLabel={isEdit ? "Save connector" : "Create connector"}
+        busyLabel={isEdit ? "Saving..." : "Creating..."}
+        submitting={submitting}
+        error={dialogError || undefined}
+        onConfirm={() => void confirmWrite()}
+        onCancel={() => {
+          setPendingConfirm(false);
+          setDialogError("");
+        }}
+      />
+    ) : null}
+    </>
   );
 }

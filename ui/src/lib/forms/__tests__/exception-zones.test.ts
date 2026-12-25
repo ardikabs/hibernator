@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { DayOfWeek } from "@/lib/api/types";
 import {
+  dropPlanTimezoneWindows,
   moveWindowToPlanZone,
   PLAN_ZONE,
   reconcileValidity,
@@ -218,6 +219,59 @@ describe("windows loaded from a stored exception", () => {
     const moved = moveWindowToPlanZone(shown[0], plan, july);
     expect(moved).toEqual({ ...stored[0], zone: PLAN_ZONE, pristine: false, original: stored[0] });
     expect(toStoredWindows([moved], plan, july)).toEqual({ ok: true, windows: [stored[0]] });
+  });
+});
+
+describe("dropPlanTimezoneWindows", () => {
+  it("round-trips a viewer-mode window across multi-timezone toggle without double-shifting", () => {
+    // Viewer in Asia/Jakarta selects a Europe/Berlin plan and types 20:00-06:00 Jakarta time.
+    const edited = [draft({ start: "20:00", end: "06:00", zone: "Asia/Jakarta", pristine: false })];
+
+    // Adding a second plan in UTC drops planTimezone from "Europe/Berlin" -> undefined.
+    const inMultiTz = dropPlanTimezoneWindows(edited, "Europe/Berlin", winter);
+    expect(inMultiTz).toEqual([
+      draft({ start: "14:00", end: "00:00", zone: PLAN_ZONE, pristine: false }),
+    ]);
+    // Every window is now in PLAN_ZONE and valid to store without a plan timezone.
+    expect(toStoredWindows(inMultiTz, undefined, winter)).toEqual({
+      ok: true,
+      windows: [{ start: "14:00", end: "00:00", daysOfWeek: weekdays }],
+    });
+
+    // Unchecking the UTC plan restores planTimezone = "Europe/Berlin" and entry zone "Asia/Jakarta".
+    const backToSingle = reconcileWindows(inMultiTz, "Asia/Jakarta", "Europe/Berlin", winter);
+    expect(backToSingle).toEqual([
+      draft({ start: "20:00", end: "06:00", zone: "Asia/Jakarta", pristine: false }),
+    ]);
+  });
+
+  it("clears viewer-TZ windows cleanly when all plans are deselected in viewer mode", () => {
+    const drafts = [
+      draft({ start: "00:00", end: "23:59", zone: "Asia/Jakarta", pristine: true }),
+      draft({ start: "20:00", end: "06:00", zone: "Asia/Jakarta", pristine: false }),
+    ];
+
+    const cleared = dropPlanTimezoneWindows(drafts, "Europe/Berlin", winter);
+    expect(cleared).toEqual([
+      // Pristine default is relabelled to PLAN_ZONE without shifting.
+      draft({ start: "00:00", end: "23:59", zone: PLAN_ZONE, pristine: true }),
+      // Edited window converts using the previous plan timezone instead of staying orphaned in viewer TZ.
+      draft({ start: "14:00", end: "00:00", zone: PLAN_ZONE, pristine: false }),
+    ]);
+    expect(cleared.every((w) => w.zone === PLAN_ZONE)).toBe(true);
+    expect(toStoredWindows(cleared, undefined, winter).ok).toBe(true);
+  });
+
+  it("safely resets to PLAN_ZONE when no previous plan timezone existed", () => {
+    const drafts = [draft({ start: "20:00", end: "06:00", zone: "Asia/Jakarta", pristine: false })];
+    expect(dropPlanTimezoneWindows(drafts, undefined, winter)).toEqual([
+      draft({ start: "20:00", end: "06:00", zone: PLAN_ZONE, pristine: false }),
+    ]);
+  });
+
+  it("returns the same array when all drafts are already in PLAN_ZONE", () => {
+    const drafts = [draft({ zone: PLAN_ZONE })];
+    expect(dropPlanTimezoneWindows(drafts, "Europe/Berlin", winter)).toBe(drafts);
   });
 });
 

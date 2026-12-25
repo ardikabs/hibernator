@@ -219,3 +219,32 @@ export function moveWindowToPlanZone(
   }
   return { ...converted.window, zone: PLAN_ZONE, pristine: false };
 }
+
+/**
+ * Transitions windows to `PLAN_ZONE` when no single shared plan timezone is active
+ * (for example, entering multi-timezone bulk selection, clearing all selected plans,
+ * or targeting a plan whose timezone is unknown).
+ *
+ * Pristine defaults are relabelled without shifting; edited windows in a viewer timezone
+ * are converted via `prevPlanTz` first (when known) so toggling back to that single plan
+ * round-trips cleanly without double-shifting, and no window can remain stranded in a
+ * viewer timezone when `planTz` is undefined.
+ */
+export function dropPlanTimezoneWindows(
+  drafts: WindowDraft[],
+  prevPlanTz: string | undefined,
+  refMs: number,
+): WindowDraft[] {
+  let changed = false;
+  const next = drafts.map((draft) => {
+    if (draft.zone === PLAN_ZONE) {
+      return draft;
+    }
+    changed = true;
+    if (draft.pristine) {
+      return { ...draft, zone: PLAN_ZONE };
+    }
+    return moveWindowToPlanZone(draft, prevPlanTz, refMs);
+  });
+  return changed ? next : drafts;
+}

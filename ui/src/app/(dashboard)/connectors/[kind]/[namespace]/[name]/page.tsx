@@ -21,10 +21,15 @@ import {
   readyConditionReason,
 } from "@/lib/views/connectors";
 import { downloadYamlFile, exportConnectorYaml } from "@/lib/yaml/export";
+import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog";
 import { useFleetEvents } from "@/components/fleet-events-context";
 import { formatGitOpsTool, OwnershipBadge } from "@/components/ownership-badge";
 import { StatusBadge } from "@/components/status-badge";
 import { TimezoneTimestamp } from "@/components/timezone-timestamp";
+import {
+  describeConnectorDeletion,
+  shouldSurfaceDeleteErrorOnPage,
+} from "@/lib/views/delete-confirmation";
 
 function decodeParam(value: string | string[] | undefined): string {
   const raw = Array.isArray(value) ? value[0] ?? "" : value ?? "";
@@ -201,7 +206,6 @@ export default function ConnectorDetailPage() {
   const [error, setError] = useState<ParsedApiError | null>(null);
   const [actionError, setActionError] = useState<ParsedApiError | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [deleting, setDeleting] = useState(false);
   const [copyFeedback, setCopyFeedback] = useState("");
   const loadedRef = useRef(false);
 
@@ -260,6 +264,13 @@ export default function ConnectorDetailPage() {
   }, [revision]);
 
   const yaml = useMemo(() => (connector ? exportConnectorYaml(connector) : ""), [connector]);
+  const blocked = connector ? deleteBlockedReason(connector) : undefined;
+
+  useEffect(() => {
+    if (blocked) {
+      setConfirmDelete(false);
+    }
+  }, [blocked]);
 
   async function handleCopyYaml() {
     try {
@@ -271,12 +282,11 @@ export default function ConnectorDetailPage() {
     }
   }
 
-  async function handleDelete() {
+  async function deleteConnector(): Promise<ParsedApiError | null> {
     if (!connector || !kind) {
-      return;
+      return null;
     }
     setActionError(null);
-    setDeleting(true);
     try {
       const { error: apiErr, response } = await createBrowserApiClient().DELETE(
         "/api/v1/connectors/{kind}/{namespace}/{name}",
@@ -284,21 +294,30 @@ export default function ConnectorDetailPage() {
       );
       if (apiErr || !response.ok) {
         const parsed = parseApiError(apiErr, response.status);
-        setActionError(parsed);
         // Someone started using it since the page loaded: show who.
         if (parsed.code === "connector_in_use" && parsed.usage) {
           const usage = parsed.usage;
           setConnector((prev) => (prev ? { ...prev, usage } : prev));
         }
-        return;
+        return parsed;
       }
-      router.push("/connectors");
+      return null;
     } catch {
-      setActionError({ status: 500, code: "network_error", message: "Failed to delete the connector due to a network error." });
-    } finally {
-      setDeleting(false);
-      setConfirmDelete(false);
+      return {
+        status: 500,
+        code: "network_error",
+        message: "Failed to delete the connector due to a network error.",
+      };
     }
+  }
+
+  function handleDeleteError(err: ParsedApiError): boolean {
+    if (shouldSurfaceDeleteErrorOnPage(err)) {
+      setConfirmDelete(false);
+      setActionError(err);
+      return true;
+    }
+    return false;
   }
 
   const breadcrumb = (
@@ -349,7 +368,6 @@ export default function ConnectorDetailPage() {
 
   const editable = connector.ownership.editable;
   const badge = connectorReadyBadge({ ...connector.status, readyReason: readyConditionReason(connector.status) });
-  const blocked = deleteBlockedReason(connector);
   const usageCount = connectorUsageCount(connector);
   const editHref = `${connectorHref(connector.kind, connector.metadata.namespace, connector.metadata.name)}/edit`;
   const access = connector.status.executorAccess ?? [];
@@ -399,27 +417,16 @@ export default function ConnectorDetailPage() {
             >
               Download YAML
             </button>
-            {confirmDelete && !blocked ? (
-              <>
-                <button type="button" className="btn btn--danger btn--sm" disabled={deleting} onClick={handleDelete}>
-                  {deleting ? "Deleting..." : "Confirm delete"}
-                </button>
-                <button type="button" className="btn btn--sm" disabled={deleting} onClick={() => setConfirmDelete(false)}>
-                  Cancel
-                </button>
-              </>
-            ) : (
-              <button
-                type="button"
-                className="btn btn--danger btn--sm"
-                disabled={Boolean(blocked) || deleting}
-                title={blocked ?? "Delete this connector"}
-                aria-describedby={blocked ? "connector-delete-blocked" : undefined}
-                onClick={() => setConfirmDelete(true)}
-              >
-                Delete
-              </button>
-            )}
+            <button
+              type="button"
+              className="btn btn--danger btn--sm"
+              disabled={Boolean(blocked)}
+              title={blocked ?? "Delete this connector"}
+              aria-describedby={blocked ? "connector-delete-blocked" : undefined}
+              onClick={() => setConfirmDelete(true)}
+            >
+              Delete
+            </button>
           </div>
         </div>
         {copyFeedback ? (
@@ -565,6 +572,22 @@ export default function ConnectorDetailPage() {
           <code>{yaml}</code>
         </pre>
       </section>
+
+      {confirmDelete && !blocked ? (
+        <ConfirmDeleteDialog
+          noun={connector.kind}
+          namespace={connector.metadata.namespace}
+          name={connector.metadata.name}
+          consequences={describeConnectorDeletion(connector)}
+          onConfirm={deleteConnector}
+          onError={handleDeleteError}
+          onCancel={() => setConfirmDelete(false)}
+          onDeleted={() => {
+            setConfirmDelete(false);
+            router.push("/connectors");
+          }}
+        />
+      ) : null}
     </div>
   );
 }
