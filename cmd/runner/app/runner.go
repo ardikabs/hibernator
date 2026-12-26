@@ -215,7 +215,12 @@ func (r *runner) run(ctx context.Context) (*executor.Result, error) {
 	// postWakeupCleanup's MarkAllTargetsRestored check to succeed and unlock restore data,
 	// but semantically it claims a target was restored when it was never hibernated.
 	if cfg.Operation == "wakeup" {
-		if err := r.restoreMgr.MarkTargetRestored(ctx, r.cfg.Namespace, r.cfg.Plan, r.cfg.Target); err != nil {
+		if cfg.PartialWakeup {
+			r.log.Info("Skipping MarkTargetRestored for partial wakeup override to preserve baseline restore data and cycle lock",
+				"plan", r.cfg.Plan,
+				"target", r.cfg.Target,
+			)
+		} else if err := r.restoreMgr.MarkTargetRestored(ctx, r.cfg.Namespace, r.cfg.Plan, r.cfg.Target); err != nil {
 			// Non-fatal: continue even if marking fails
 			r.log.Error(err, "failed to mark target as restored (non-fatal)")
 		} else {

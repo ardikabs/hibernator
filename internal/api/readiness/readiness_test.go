@@ -357,4 +357,128 @@ func TestSummarize(t *testing.T) {
 		suspendedHibernated.Annotations[wellknown.AnnotationSuspendedAtPhase] = string(hibernatorv1alpha1.PhaseHibernated)
 		assert.Equal(t, StatusDegraded, Summarize(suspendedHibernated, cm).Status)
 	})
+
+	t.Run("hibernated plan with live data ignores stale restored annotation", func(t *testing.T) {
+		plan := &hibernatorv1alpha1.HibernatePlan{
+			Spec: hibernatorv1alpha1.HibernatePlanSpec{
+				Targets: []hibernatorv1alpha1.Target{
+					{Name: "db", Type: "rds"},
+					{Name: "eks", Type: "eks"},
+				},
+			},
+			Status: hibernatorv1alpha1.HibernatePlanStatus{
+				Phase: hibernatorv1alpha1.PhaseHibernated,
+			},
+		}
+		cm := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{
+				Annotations: map[string]string{
+					wellknown.AnnotationRestoredPrefix + "db": "true",
+				},
+			},
+			Data: map[string]string{
+				"db.json": mustMarshalRestoreData(t, restore.Data{
+					Target:   "db",
+					Executor: "rds",
+					IsLive:   true,
+					CycleID:  "cyc-1",
+					State:    map[string]any{"instance:db-1": map[string]any{"wasRunning": true}},
+				}),
+				"eks.json": mustMarshalRestoreData(t, restore.Data{
+					Target:   "eks",
+					Executor: "eks",
+					IsLive:   true,
+					CycleID:  "cyc-1",
+					State:    map[string]any{"ng-1": map[string]any{"desired": 3}},
+				}),
+			},
+		}
+
+		got := Summarize(plan, cm)
+		assert.Equal(t, StatusReady, got.Status)
+		assert.Equal(t, "all 2 target(s) have live restore data", got.Summary)
+		require.Len(t, got.Targets, 2)
+		assert.Equal(t, StatusReady, got.Targets[0].Status)
+		assert.Equal(t, "1 resource(s) ready to restore", got.Targets[0].Message)
+		assert.Equal(t, StatusReady, got.Targets[1].Status)
+	})
+
+	t.Run("hibernated plan with non-live data and stale restored annotation is degraded", func(t *testing.T) {
+		plan := &hibernatorv1alpha1.HibernatePlan{
+			Spec: hibernatorv1alpha1.HibernatePlanSpec{
+				Targets: []hibernatorv1alpha1.Target{
+					{Name: "db", Type: "rds"},
+				},
+			},
+			Status: hibernatorv1alpha1.HibernatePlanStatus{
+				Phase: hibernatorv1alpha1.PhaseHibernated,
+			},
+		}
+		cm := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{
+				Annotations: map[string]string{
+					wellknown.AnnotationRestoredPrefix + "db": "true",
+				},
+			},
+			Data: map[string]string{
+				"db.json": mustMarshalRestoreData(t, restore.Data{
+					Target:   "db",
+					Executor: "rds",
+					IsLive:   false,
+					CycleID:  "cyc-1",
+					State:    map[string]any{"instance:db-1": map[string]any{"wasRunning": true}},
+				}),
+			},
+		}
+
+		got := Summarize(plan, cm)
+		assert.Equal(t, StatusDegraded, got.Status)
+		require.Len(t, got.Targets, 1)
+		assert.Equal(t, StatusDegraded, got.Targets[0].Status)
+		assert.Equal(t, "restore data is not live", got.Targets[0].Message)
+	})
+
+	t.Run("active plan after partial wakeup uses previous-wakeup message", func(t *testing.T) {
+		plan := &hibernatorv1alpha1.HibernatePlan{
+			Spec: hibernatorv1alpha1.HibernatePlanSpec{
+				Targets: []hibernatorv1alpha1.Target{
+					{Name: "db", Type: "rds"},
+					{Name: "eks", Type: "eks"},
+				},
+			},
+			Status: hibernatorv1alpha1.HibernatePlanStatus{
+				Phase: hibernatorv1alpha1.PhaseActive,
+			},
+		}
+		cm := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{
+				Annotations: map[string]string{
+					wellknown.AnnotationRestoredPrefix + "db": "true",
+				},
+			},
+			Data: map[string]string{
+				"db.json": mustMarshalRestoreData(t, restore.Data{
+					Target:   "db",
+					Executor: "rds",
+					IsLive:   false,
+					CycleID:  "cyc-1",
+					State:    map[string]any{"instance:db-1": map[string]any{"wasRunning": true}},
+				}),
+				"eks.json": mustMarshalRestoreData(t, restore.Data{
+					Target:   "eks",
+					Executor: "eks",
+					IsLive:   true,
+					CycleID:  "cyc-1",
+					State:    map[string]any{"ng-1": map[string]any{"desired": 3}},
+				}),
+			},
+		}
+
+		got := Summarize(plan, cm)
+		assert.Equal(t, StatusReady, got.Status)
+		require.Len(t, got.Targets, 2)
+		assert.Equal(t, StatusRestored, got.Targets[0].Status)
+		assert.Equal(t, "restore data consumed by previous wakeup; fresh state will be captured on next hibernation", got.Targets[0].Message)
+		assert.Equal(t, StatusReady, got.Targets[1].Status)
+	})
 }

@@ -6,13 +6,16 @@ Licensed under the Apache License, Version 2.0.
 package state
 
 import (
+	"context"
 	"fmt"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	batchv1 "k8s.io/api/batch/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	hibernatorv1alpha1 "github.com/ardikabs/hibernator/api/v1alpha1"
 	"github.com/ardikabs/hibernator/internal/scheduler"
@@ -1170,4 +1173,73 @@ func TestTransitionToHibernating_AllDisabled_CompletesWithoutJobs(t *testing.T) 
 	assert.True(t, status.AllTerminal)
 	assert.False(t, status.HasPending)
 	assert.Equal(t, 3, status.SkippedCount)
+}
+
+func TestCreateRunnerJob_AwakeParamOverrideSetsPartialWakeupEnv(t *testing.T) {
+	plan := basePlanForState("p", hibernatorv1alpha1.PhaseWakingUp)
+	plan.Status.CurrentCycleID = "cyc-1"
+	plan.Status.CurrentOperation = hibernatorv1alpha1.OperationWakeUp
+	plan.Spec.Targets = []hibernatorv1alpha1.Target{
+		{
+			Name:       "ec2-fleet",
+			Type:       "ec2",
+			Parameters: &hibernatorv1alpha1.Parameters{Raw: []byte(`{"selector":{"tags":{"env":"dev"}}}`)},
+		},
+		{
+			Name:       "db",
+			Type:       "rds",
+			Parameters: &hibernatorv1alpha1.Parameters{Raw: []byte(`{"selector":{"includeAll":true}}`)},
+		},
+	}
+
+	exc := hibernatorv1alpha1.ScheduleException{
+		ObjectMeta: metav1.ObjectMeta{Name: "partial-ec2", Namespace: "default"},
+		Status:     hibernatorv1alpha1.ScheduleExceptionStatus{State: hibernatorv1alpha1.ExceptionStateActive},
+		Spec: hibernatorv1alpha1.ScheduleExceptionSpec{
+			Type:       hibernatorv1alpha1.ExceptionAwake,
+			ValidFrom:  metav1.Time{Time: time.Now().Add(-1 * time.Hour)},
+			ValidUntil: metav1.Time{Time: time.Now().Add(1 * time.Hour)},
+			Windows:    []hibernatorv1alpha1.OffHourWindow{{Start: "00:00", End: "23:59", DaysOfWeek: []string{"THU"}}},
+			TargetOverrides: []hibernatorv1alpha1.TargetOverride{
+				{
+					TargetName: "ec2-fleet",
+					Parameters: &hibernatorv1alpha1.Parameters{Raw: []byte(`{"selector":{"instanceIds":["i-01","i-02"]}}`)},
+				},
+			},
+		},
+	}
+
+	c := newHandlerFakeClient(plan)
+	st := newHandlerState(plan, c)
+	st.PlanCtx.Exceptions = []hibernatorv1alpha1.ScheduleException{exc}
+
+	effective := st.effectivePlan(plan)
+	require.NoError(t, st.createRunnerJob(context.Background(), st.Log, st.Clock, effective, &effective.Spec.Targets[0], hibernatorv1alpha1.OperationWakeUp, ExecutorInfra{}))
+	require.NoError(t, st.createRunnerJob(context.Background(), st.Log, st.Clock, effective, &effective.Spec.Targets[1], hibernatorv1alpha1.OperationWakeUp, ExecutorInfra{}))
+	require.NoError(t, st.createRunnerJob(context.Background(), st.Log, st.Clock, effective, &effective.Spec.Targets[0], hibernatorv1alpha1.OperationHibernate, ExecutorInfra{}))
+
+	var jobs batchv1.JobList
+	require.NoError(t, c.List(context.Background(), &jobs, client.InNamespace("default")))
+	require.Len(t, jobs.Items, 3)
+
+	envVal := func(job batchv1.Job, name string) (string, bool) {
+		for _, e := range job.Spec.Template.Spec.Containers[0].Env {
+			if e.Name == name {
+				return e.Value, true
+			}
+		}
+		return "", false
+	}
+
+	for _, job := range jobs.Items {
+		target := job.Labels["hibernator.ardikabs.com/target"]
+		op := job.Labels["hibernator.ardikabs.com/operation"]
+		val, found := envVal(job, "HIBERNATOR_PARTIAL_WAKEUP")
+		if target == "ec2-fleet" && op == string(hibernatorv1alpha1.OperationWakeUp) {
+			assert.True(t, found, "wakeup job with awake parameter override must set HIBERNATOR_PARTIAL_WAKEUP")
+			assert.Equal(t, "true", val)
+		} else {
+			assert.False(t, found, "target=%s op=%s must not set HIBERNATOR_PARTIAL_WAKEUP", target, op)
+		}
+	}
 }

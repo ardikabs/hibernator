@@ -33,6 +33,7 @@ import (
 
 	"github.com/ardikabs/hibernator/internal/executor"
 	"github.com/ardikabs/hibernator/internal/restore"
+	"github.com/ardikabs/hibernator/internal/wellknown"
 	"github.com/ardikabs/hibernator/pkg/httpclient"
 )
 
@@ -335,4 +336,51 @@ func TestNewStreamingWebhookHTTPClient(t *testing.T) {
 	require.NotNil(t, hc)
 	require.NotNil(t, hc.Transport)
 	assert.NotSame(t, http.DefaultTransport, hc.Transport)
+}
+
+func TestRunner_Wakeup_PartialWakeupPreservesLiveRestorePointAndCycleLock(t *testing.T) {
+	data := restore.Data{
+		Target:   "my-target",
+		Executor: "fake",
+		Version:  1,
+		IsLive:   true,
+		CycleID:  "cyc-base",
+		State: map[string]any{
+			"i-01": map[string]any{"instanceId": "i-01", "wasRunning": true},
+			"i-02": map[string]any{"instanceId": "i-02", "wasRunning": true},
+			"i-03": map[string]any{"instanceId": "i-03", "wasRunning": true},
+		},
+	}
+	dataBytes, err := json.Marshal(data)
+	require.NoError(t, err)
+	cm := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "hibernator-restore-test-plan",
+			Namespace: "default",
+		},
+		Data: map[string]string{"my-target.json": string(dataBytes)},
+	}
+
+	cfg := baseConfig("wakeup", "fake")
+	cfg.PartialWakeup = true
+	fakeExec := &fakeExecutor{typeVal: "fake"}
+	r, fc := newTestRunner(cfg, fakeExec, cm)
+
+	_, runErr := r.run(context.Background())
+	require.NoError(t, runErr)
+	require.True(t, fakeExec.wakeupCalled)
+
+	// Partial wakeup must NOT flip IsLive=false or set restored-<target> so
+	// baseline resources remain live and locked to the current cycle.
+	var updatedCM corev1.ConfigMap
+	require.NoError(t, fc.Get(context.Background(), client.ObjectKey{
+		Namespace: "default",
+		Name:      "hibernator-restore-test-plan",
+	}, &updatedCM))
+	_, hasRestored := updatedCM.Annotations[wellknown.AnnotationRestoredPrefix+"my-target"]
+	assert.False(t, hasRestored, "partial wakeup must not set restored annotation")
+
+	rd := readRestoreData(t, fc)
+	assert.True(t, rd.IsLive, "partial wakeup must preserve IsLive=true")
+	assert.Equal(t, "cyc-base", rd.CycleID, "partial wakeup must preserve CycleID")
 }

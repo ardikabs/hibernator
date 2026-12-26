@@ -758,6 +758,24 @@ func (s *state) createRunnerJob(ctx context.Context, log logr.Logger, clk clock.
 	generateNameBase := fmt.Sprintf("%s-%s", plan.Name, target.Name)
 	generateName := fmt.Sprintf("runner-%s-", k8sutil.ShortenName(generateNameBase, 50))
 
+	envVars := []corev1.EnvVar{
+		{Name: "POD_NAMESPACE", Value: plan.Namespace},
+		{Name: "HIBERNATOR_EXECUTION_ID", Value: executionID},
+		{Name: "HIBERNATOR_CYCLE_ID", Value: plan.Status.CurrentCycleID},
+		{Name: "HIBERNATOR_CONTROL_PLANE_ENDPOINT", Value: infra.ControlPlaneEndpoint},
+		{Name: "HIBERNATOR_USE_TLS", Value: "false"},
+		{Name: "HIBERNATOR_GRPC_ENDPOINT", Value: fmt.Sprintf("%s:9444", infra.ControlPlaneEndpoint)},
+		{Name: "HIBERNATOR_WEBSOCKET_ENDPOINT", Value: fmt.Sprintf("ws://%s:8082", infra.ControlPlaneEndpoint)},
+		{Name: "HIBERNATOR_HTTP_CALLBACK_ENDPOINT", Value: fmt.Sprintf("http://%s:8082", infra.ControlPlaneEndpoint)},
+		{Name: "HIBERNATOR_TARGET_PARAMS", Value: string(paramsJSON)},
+		{Name: "HIBERNATOR_CONNECTOR_KIND", Value: target.ConnectorRef.Kind},
+		{Name: "HIBERNATOR_CONNECTOR_NAME", Value: target.ConnectorRef.Name},
+		{Name: "HIBERNATOR_CONNECTOR_NAMESPACE", Value: connectorNamespace},
+	}
+	if operation == hibernatorv1alpha1.OperationWakeUp && hasAwakeParamOverride(s.findActiveAwakeOverride(), target.Name) {
+		envVars = append(envVars, corev1.EnvVar{Name: "HIBERNATOR_PARTIAL_WAKEUP", Value: "true"})
+	}
+
 	job := &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
 			GenerateName: generateName,
@@ -811,20 +829,7 @@ func (s *state) createRunnerJob(ctx context.Context, log logr.Logger, clk clock.
 								"--plan", plan.Name,
 								"--timeout", runnerTimeout.String(),
 							},
-							Env: []corev1.EnvVar{
-								{Name: "POD_NAMESPACE", Value: plan.Namespace},
-								{Name: "HIBERNATOR_EXECUTION_ID", Value: executionID},
-								{Name: "HIBERNATOR_CYCLE_ID", Value: plan.Status.CurrentCycleID},
-								{Name: "HIBERNATOR_CONTROL_PLANE_ENDPOINT", Value: infra.ControlPlaneEndpoint},
-								{Name: "HIBERNATOR_USE_TLS", Value: "false"},
-								{Name: "HIBERNATOR_GRPC_ENDPOINT", Value: fmt.Sprintf("%s:9444", infra.ControlPlaneEndpoint)},
-								{Name: "HIBERNATOR_WEBSOCKET_ENDPOINT", Value: fmt.Sprintf("ws://%s:8082", infra.ControlPlaneEndpoint)},
-								{Name: "HIBERNATOR_HTTP_CALLBACK_ENDPOINT", Value: fmt.Sprintf("http://%s:8082", infra.ControlPlaneEndpoint)},
-								{Name: "HIBERNATOR_TARGET_PARAMS", Value: string(paramsJSON)},
-								{Name: "HIBERNATOR_CONNECTOR_KIND", Value: target.ConnectorRef.Kind},
-								{Name: "HIBERNATOR_CONNECTOR_NAME", Value: target.ConnectorRef.Name},
-								{Name: "HIBERNATOR_CONNECTOR_NAMESPACE", Value: connectorNamespace},
-							},
+							Env: envVars,
 							VolumeMounts: []corev1.VolumeMount{
 								{
 									Name:      "stream-token",
