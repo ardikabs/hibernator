@@ -122,7 +122,7 @@ func (c *layoutComposer) buildProgress() []slackapi.Block {
 		mdText().WithText(fmt.Sprintf("*State:* %s", target.State)).Build(),
 	}
 	if target.Cost != nil && target.Cost.HourlySavingsUSD > 0 {
-		fields = append(fields, mdText().WithText(fmt.Sprintf("*Est. Target Savings:* ~$%.2f/hr", target.Cost.HourlySavingsUSD)).Build())
+		fields = append(fields, mdText().WithText(fmt.Sprintf("*Est. Target Savings:* ≈$%.2f/hr", target.Cost.HourlySavingsUSD)).Build())
 	}
 
 	detailSection := slackapi.NewSectionBlock(
@@ -296,14 +296,14 @@ func formatCostSummary(cs *sink.CostSummary) string {
 		if cs.CompletedTargets > 0 {
 			targets = cs.CompletedTargets
 		}
-		if cs.ProjectedMonthlyUSD > 0 {
-			return fmt.Sprintf("*Est. Savings Progress:* ~$%.2f/hr (~$%.2f/mo) • %d/%d targets%s",
-				cs.HourlySavingsUSD, cs.ProjectedMonthlyUSD, targets, cs.TotalTargets, suffix)
+		if cs.ProjectedWeeklyUSD > 0 {
+			return fmt.Sprintf("*Est. Savings Progress:* ≈$%.2f/hr (≈$%.2f/wk) • %d/%d targets%s",
+				cs.HourlySavingsUSD, cs.ProjectedWeeklyUSD, targets, cs.TotalTargets, suffix)
 		}
-		return fmt.Sprintf("*Est. Savings Progress:* ~$%.2f/hr • %d/%d targets%s",
+		return fmt.Sprintf("*Est. Savings Progress:* ≈$%.2f/hr • %d/%d targets%s",
 			cs.HourlySavingsUSD, targets, cs.TotalTargets, suffix)
 	case "realization":
-		return fmt.Sprintf("*Est. Savings Realized:* ~$%.2f over %.1fh (~$%.2f/hr)%s",
+		return fmt.Sprintf("*Est. Savings Realized:* ≈$%.2f over %.1fh (≈$%.2f/hr)%s",
 			cs.RealizedSavingsUSD, cs.HibernatedHours, cs.HourlySavingsUSD, suffix)
 	default:
 		return ""
@@ -524,10 +524,10 @@ func formatTargetCostTag(tc *sink.TargetCost) string {
 		return ""
 	}
 	if tc.RealizedSavingsUSD > 0 {
-		return fmt.Sprintf("(~$%.2f)", tc.RealizedSavingsUSD)
+		return fmt.Sprintf("(≈$%.2f)", tc.RealizedSavingsUSD)
 	}
 	if tc.HourlySavingsUSD > 0 {
-		return fmt.Sprintf("(~$%.2f/hr)", tc.HourlySavingsUSD)
+		return fmt.Sprintf("(≈$%.2f/hr)", tc.HourlySavingsUSD)
 	}
 	return ""
 }

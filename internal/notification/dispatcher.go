@@ -421,26 +421,14 @@ func (d *Dispatcher) dispatch(ctx context.Context, req Request) {
 	}
 
 	// Build the sink payload from the notification request.
-	sinkPayload := Payload{
-		Plan:            req.Payload.Plan,
-		Event:           req.Payload.Event,
-		Timestamp:       req.Payload.Timestamp,
-		Phase:           req.Payload.Phase,
-		PreviousPhase:   req.Payload.PreviousPhase,
-		Operation:       req.Payload.Operation,
-		CycleID:         req.Payload.CycleID,
-		ErrorMessage:    req.Payload.ErrorMessage,
-		RetryCount:      req.Payload.RetryCount,
-		SinkName:        req.SinkName,
-		SinkType:        req.SinkType,
-		Targets:         req.Payload.Targets,
-		TargetExecution: req.Payload.TargetExecution,
-	}
+	// Copy by value so newly added Payload fields (e.g. CostSummary, Trigger)
+	// are always forwarded intact to sinks.
+	sinkPayload := req.Payload
+	sinkPayload.SinkName = req.SinkName
+	sinkPayload.SinkType = req.SinkType
 	if len(req.Payload.Targets) > 0 {
 		sinkPayload.Targets = make([]TargetInfo, len(req.Payload.Targets))
-		for i, t := range req.Payload.Targets {
-			sinkPayload.Targets[i] = TargetInfo(t)
-		}
+		copy(sinkPayload.Targets, req.Payload.Targets)
 	}
 
 	// Resolve optional custom template from ConfigMap.
