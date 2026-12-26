@@ -112,9 +112,13 @@ The configuration must be in a JSON object stored under `config` key in secret r
 {{ end -}}
 {{ if .CostSummary -}}
 {{ if eq .CostSummary.Kind "projection" -}}
-*Est. Savings Progress:* ~${{ printf "%.2f" .CostSummary.HourlySavingsUSD }}/hr{{ if gt .CostSummary.ProjectedMonthlyUSD 0.0 }} (~${{ printf "%.2f" .CostSummary.ProjectedMonthlyUSD }}/mo){{ end }} • {{ if gt .CostSummary.CompletedTargets 0 }}{{ .CostSummary.CompletedTargets }}{{ else }}{{ .CostSummary.EstimatedTargets }}{{ end }}/{{ .CostSummary.TotalTargets }} targets{{ if .CostSummary.Partial }} (partial){{ end }}
+{{ if eq .Event "Success" -}}
+*Est. Savings Projection:* ≈${{ printf "%.2f" .CostSummary.HourlySavingsUSD }}/hr{{ if gt .CostSummary.ProjectedWeeklyUSD 0.0 }} (≈${{ printf "%.2f" .CostSummary.ProjectedWeeklyUSD }}/wk){{ end }}
+{{ else -}}
+*Est. Savings Progress:* ≈${{ printf "%.2f" .CostSummary.HourlySavingsUSD }}/hr{{ if gt .CostSummary.ProjectedWeeklyUSD 0.0 }} (≈${{ printf "%.2f" .CostSummary.ProjectedWeeklyUSD }}/wk){{ end }} • {{ if gt .CostSummary.CompletedTargets 0 }}{{ .CostSummary.CompletedTargets }}{{ else }}{{ .CostSummary.EstimatedTargets }}{{ end }}/{{ .CostSummary.TotalTargets }} targets
+{{ end -}}
 {{ else if eq .CostSummary.Kind "realization" -}}
-*Est. Savings Realized:* ~${{ printf "%.2f" .CostSummary.RealizedSavingsUSD }} over {{ printf "%.1f" .CostSummary.HibernatedHours }}h (~${{ printf "%.2f" .CostSummary.HourlySavingsUSD }}/hr){{ if .CostSummary.Partial }} (partial){{ end }}
+*Est. Savings Realized:* ≈${{ printf "%.2f" .CostSummary.RealizedSavingsUSD }} over {{ printf "%.1f" .CostSummary.HibernatedHours }}h (≈${{ printf "%.2f" .CostSummary.HourlySavingsUSD }}/hr)
 {{ end -}}
 {{ if .CostSummary.Disclaimer -}}
 _{{ .CostSummary.Disclaimer }}_
@@ -124,7 +128,7 @@ _{{ .CostSummary.Disclaimer }}_
 {{ if .Targets -}}
 *Targets:*
 {{ range .Targets -}}
-• {{ .Name }} ({{ .Executor }}): {{ .State }}{{ if .Cost }}{{ if gt .Cost.RealizedSavingsUSD 0.0 }} (~${{ printf "%.2f" .Cost.RealizedSavingsUSD }}){{ else if gt .Cost.HourlySavingsUSD 0.0 }} (~${{ printf "%.2f" .Cost.HourlySavingsUSD }}/hr){{ end }}{{ end }}{{ if .Connector.AccountID }} | Account: {{ .Connector.AccountID }}{{ end }}{{ if .Connector.ClusterName }} | Cluster: {{ .Connector.ClusterName }}{{ end }}{{ if .Connector.Region }} | Region: {{ .Connector.Region }}{{ end }}
+• {{ .Name }} ({{ .Executor }}): {{ .State }}{{ if .Cost }}{{ if gt .Cost.RealizedSavingsUSD 0.0 }} (≈${{ printf "%.2f" .Cost.RealizedSavingsUSD }}){{ else if gt .Cost.HourlySavingsUSD 0.0 }} (≈${{ printf "%.2f" .Cost.HourlySavingsUSD }}/hr){{ end }}{{ end }}{{ if .Connector.AccountID }} | Account: {{ .Connector.AccountID }}{{ end }}{{ if .Connector.ClusterName }} | Cluster: {{ .Connector.ClusterName }}{{ end }}{{ if .Connector.Region }} | Region: {{ .Connector.Region }}{{ end }}
 {{ end -}}
 {{ end }}
 ```
@@ -217,9 +221,13 @@ The configuration must be in a JSON object stored under `config` key in secret r
 {{ end -}}
 {{ if .CostSummary -}}
 {{ if eq .CostSummary.Kind "projection" -}}
-<b>Est. Savings Progress:</b> ~${{ printf "%.2f" .CostSummary.HourlySavingsUSD }}/hr{{ if gt .CostSummary.ProjectedMonthlyUSD 0.0 }} (~${{ printf "%.2f" .CostSummary.ProjectedMonthlyUSD }}/mo){{ end }} • {{ if gt .CostSummary.CompletedTargets 0 }}{{ .CostSummary.CompletedTargets }}{{ else }}{{ .CostSummary.EstimatedTargets }}{{ end }}/{{ .CostSummary.TotalTargets }} targets{{ if .CostSummary.Partial }} (partial){{ end }}
+{{ if eq .Event "Success" -}}
+<b>Est. Savings Projection:</b> ≈${{ printf "%.2f" .CostSummary.HourlySavingsUSD }}/hr{{ if gt .CostSummary.ProjectedWeeklyUSD 0.0 }} (≈${{ printf "%.2f" .CostSummary.ProjectedWeeklyUSD }}/wk){{ end }}
+{{ else -}}
+<b>Est. Savings Progress:</b> ≈${{ printf "%.2f" .CostSummary.HourlySavingsUSD }}/hr{{ if gt .CostSummary.ProjectedWeeklyUSD 0.0 }} (≈${{ printf "%.2f" .CostSummary.ProjectedWeeklyUSD }}/wk){{ end }} • {{ if gt .CostSummary.CompletedTargets 0 }}{{ .CostSummary.CompletedTargets }}{{ else }}{{ .CostSummary.EstimatedTargets }}{{ end }}/{{ .CostSummary.TotalTargets }} targets
+{{ end -}}
 {{ else if eq .CostSummary.Kind "realization" -}}
-<b>Est. Savings Realized:</b> ~${{ printf "%.2f" .CostSummary.RealizedSavingsUSD }} over {{ printf "%.1f" .CostSummary.HibernatedHours }}h (~${{ printf "%.2f" .CostSummary.HourlySavingsUSD }}/hr){{ if .CostSummary.Partial }} (partial){{ end }}
+<b>Est. Savings Realized:</b> ≈${{ printf "%.2f" .CostSummary.RealizedSavingsUSD }} over {{ printf "%.1f" .CostSummary.HibernatedHours }}h (≈${{ printf "%.2f" .CostSummary.HourlySavingsUSD }}/hr)
 {{ end -}}
 {{ if .CostSummary.Disclaimer -}}
 <i>{{ .CostSummary.Disclaimer | escapeHTML }}</i>
@@ -229,7 +237,7 @@ The configuration must be in a JSON object stored under `config` key in secret r
 {{ if .Targets -}}
 <b>Targets:</b>
 {{ range .Targets -}}
-• {{ .Name | escapeHTML }} ({{ .Executor | escapeHTML }}): {{ .State | escapeHTML }}{{ if .Cost }}{{ if gt .Cost.RealizedSavingsUSD 0.0 }} (~${{ printf "%.2f" .Cost.RealizedSavingsUSD }}){{ else if gt .Cost.HourlySavingsUSD 0.0 }} (~${{ printf "%.2f" .Cost.HourlySavingsUSD }}/hr){{ end }}{{ end }}{{ if .Connector.AccountID }} | Account: {{ .Connector.AccountID | escapeHTML }}{{ end }}{{ if .Connector.ClusterName }} | Cluster: {{ .Connector.ClusterName | escapeHTML }}{{ end }}{{ if .Connector.Region }} | Region: {{ .Connector.Region | escapeHTML }}{{ end }}
+• {{ .Name | escapeHTML }} ({{ .Executor | escapeHTML }}): {{ .State | escapeHTML }}{{ if .Cost }}{{ if gt .Cost.RealizedSavingsUSD 0.0 }} (≈${{ printf "%.2f" .Cost.RealizedSavingsUSD }}){{ else if gt .Cost.HourlySavingsUSD 0.0 }} (≈${{ printf "%.2f" .Cost.HourlySavingsUSD }}/hr){{ end }}{{ end }}{{ if .Connector.AccountID }} | Account: {{ .Connector.AccountID | escapeHTML }}{{ end }}{{ if .Connector.ClusterName }} | Cluster: {{ .Connector.ClusterName | escapeHTML }}{{ end }}{{ if .Connector.Region }} | Region: {{ .Connector.Region | escapeHTML }}{{ end }}
 {{ end -}}
 {{ end }}
 ```
@@ -416,7 +424,7 @@ The configuration must be in a JSON object stored under `config` key in secret r
 | `context.costSummary.hibernatedHours` | `float64` | HibernatedHours is the actual elapsed duration of the completed hibernation cycle in hours (realization only). |
 | `context.costSummary.realizedSavingsUSD` | `float64` | RealizedSavingsUSD is HourlySavingsUSD multiplied by HibernatedHours (realization only). |
 | `context.costSummary.partial` | `bool` | Partial is true when some targets are unsupported, unpriced, or priced with fallback/incomplete region data. |
-| `context.costSummary.disclaimer` | `string` | Disclaimer is a short best-effort note clarifying On-Demand list price assumptions. |
+| `context.costSummary.disclaimer` | `string` | Disclaimer is a short best-effort note clarifying compute pricing assumptions (AWS Price List and Spot Advisor discounts). |
 | `context.sinkName` | `string` | SinkName is the human-readable name of the sink being dispatched to. |
 | `context.sinkType` | `string` | SinkType is the sink provider type (e.g., "slack", "telegram", "webhook"). |
 | `rendered` | `string` | Rendered is the template-rendered message string. Omitted when `enable_renderer` is false or unset. |

@@ -21,8 +21,8 @@ import (
 )
 
 const (
-	costProjectionDisclaimer  = "Best-effort estimate based on AWS On-Demand compute list prices."
-	costRealizationDisclaimer = "Best-effort estimate based on AWS On-Demand compute list prices (excludes storage, snapshots, and discounts)."
+	costProjectionDisclaimer  = "Best-effort compute estimate using AWS Price List (On-Demand) and Spot Advisor discounts where available."
+	costRealizationDisclaimer = "Best-effort compute estimate using AWS Price List (On-Demand) and Spot Advisor discounts (excludes storage, snapshots, and RI/Savings Plans)."
 )
 
 // notifyHook returns a HookFunc that dispatches notifications for the given event.

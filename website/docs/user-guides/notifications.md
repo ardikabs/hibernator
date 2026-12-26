@@ -366,7 +366,7 @@ The following fields are available in templates:
 | `.HibernatedHours` | float64 | Actual elapsed duration of the completed hibernation cycle in hours (`realization` only) |
 | `.RealizedSavingsUSD` | float64 | Estimated savings realized for the cycle: `HourlySavingsUSD × HibernatedHours` (`realization` only) |
 | `.Partial` | bool | `true` when some targets are unsupported, unpriced, or priced with fallback/incomplete region data |
-| `.Disclaimer` | string | Short best-effort note clarifying On-Demand list price assumptions |
+| `.Disclaimer` | string | Short best-effort note clarifying compute pricing assumptions (AWS Price List and Spot Advisor discounts) |
 
 Templates support [Sprig template functions](https://masterminds.github.io/sprig/) — the same function library used by Helm — including `date`, `upper`, `lower`, `default`, `toJson`, and many more.
 

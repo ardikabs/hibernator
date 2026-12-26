@@ -307,24 +307,26 @@ func TestTelegramDefaultTemplateCostSummary(t *testing.T) {
 		assert.NotContains(t, out, "Est. Savings")
 	})
 
-	t.Run("projection full", func(t *testing.T) {
+	t.Run("projection in progress full", func(t *testing.T) {
 		p := testPayload()
+		p.Event = "ExecutionProgress"
 		p.CostSummary = &sink.CostSummary{
-			Kind:                "projection",
-			Currency:            "USD",
-			HourlySavingsUSD:    12.50,
-			ProjectedMonthlyUSD: 2571.43,
-			CompletedTargets:    2,
-			EstimatedTargets:    2,
-			TotalTargets:        2,
+			Kind:               "projection",
+			Currency:           "USD",
+			HourlySavingsUSD:   12.50,
+			ProjectedWeeklyUSD: 600.00,
+			CompletedTargets:   2,
+			EstimatedTargets:   2,
+			TotalTargets:       2,
 		}
 		out := renderDefaultTelegramTemplate(t, p)
-		assert.Contains(t, out, "<b>Est. Savings Progress:</b> ~$12.50/hr (~$2571.43/mo) • 2/2 targets")
+		assert.Contains(t, out, "<b>Est. Savings Progress:</b> ≈$12.50/hr (≈$600.00/wk) • 2/2 targets")
 		assert.NotContains(t, out, "(partial)")
 	})
 
-	t.Run("projection partial without monthly", func(t *testing.T) {
+	t.Run("projection in progress without weekly omits partial suffix", func(t *testing.T) {
 		p := testPayload()
+		p.Event = "ExecutionProgress"
 		p.CostSummary = &sink.CostSummary{
 			Kind:             "projection",
 			Currency:         "USD",
@@ -334,10 +336,32 @@ func TestTelegramDefaultTemplateCostSummary(t *testing.T) {
 			Partial:          true,
 		}
 		out := renderDefaultTelegramTemplate(t, p)
-		assert.Contains(t, out, "<b>Est. Savings Progress:</b> ~$4.25/hr • 1/3 targets (partial)")
+		assert.Contains(t, out, "<b>Est. Savings Progress:</b> ≈$4.25/hr • 1/3 targets")
+		assert.NotContains(t, out, "(partial)")
 	})
 
-	t.Run("realization partial with escaped disclaimer", func(t *testing.T) {
+	t.Run("projection completed omits target count and partial suffix", func(t *testing.T) {
+		p := testPayload()
+		p.Event = "Success"
+		p.Operation = "shutdown"
+		p.CostSummary = &sink.CostSummary{
+			Kind:               "projection",
+			Currency:           "USD",
+			HourlySavingsUSD:   7.79,
+			ProjectedWeeklyUSD: 802.79,
+			CompletedTargets:   5,
+			EstimatedTargets:   3,
+			TotalTargets:       5,
+			Partial:            true,
+		}
+		out := renderDefaultTelegramTemplate(t, p)
+		assert.Contains(t, out, "<b>Est. Savings Projection:</b> ≈$7.79/hr (≈$802.79/wk)")
+		assert.NotContains(t, out, "Est. Savings Progress")
+		assert.NotContains(t, out, "5/5 targets")
+		assert.NotContains(t, out, "(partial)")
+	})
+
+	t.Run("realization with escaped disclaimer omits partial suffix", func(t *testing.T) {
 		p := testPayload()
 		p.Event = "Success"
 		p.Operation = "wakeup"
@@ -351,7 +375,8 @@ func TestTelegramDefaultTemplateCostSummary(t *testing.T) {
 			Disclaimer:         "AWS On-Demand <list> & prices",
 		}
 		out := renderDefaultTelegramTemplate(t, p)
-		assert.Contains(t, out, "<b>Est. Savings Realized:</b> ~$148.62 over 14.5h (~$10.25/hr) (partial)")
+		assert.Contains(t, out, "<b>Est. Savings Realized:</b> ≈$148.62 over 14.5h (≈$10.25/hr)")
+		assert.NotContains(t, out, "(partial)")
 		assert.Contains(t, out, "<i>AWS On-Demand &lt;list&gt; &amp; prices</i>")
 	})
 }
@@ -394,8 +419,8 @@ func TestTelegramDefaultTemplateTargetCost(t *testing.T) {
 	}
 
 	out := renderDefaultTelegramTemplate(t, p)
-	assert.Contains(t, out, "• eks-proj (eks): Completed (~$4.50/hr) | Region: us-east-1")
-	assert.Contains(t, out, "• rds-real (rds): Completed (~$27.00)")
+	assert.Contains(t, out, "• eks-proj (eks): Completed (≈$4.50/hr) | Region: us-east-1")
+	assert.Contains(t, out, "• rds-real (rds): Completed (≈$27.00)")
 	assert.Contains(t, out, "• noop-unsup (noop): Completed\n")
 	assert.Contains(t, out, "• ec2-nil (ec2): Completed\n")
 	assert.NotContains(t, out, "unsupported")

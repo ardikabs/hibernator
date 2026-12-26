@@ -126,7 +126,7 @@ type CostSummary struct {
 	RealizedSavingsUSD float64 `json:"realizedSavingsUSD,omitempty"`
 	// Partial is true when some targets are unsupported, unpriced, or use fallback pricing.
 	Partial bool `json:"partial,omitempty"`
-	// Disclaimer is a short best-effort note (e.g., AWS On-Demand list prices).
+	// Disclaimer is a short best-effort note clarifying compute pricing assumptions (e.g., AWS Price List and Spot Advisor discounts).
 	Disclaimer string `json:"disclaimer,omitempty"`
 }
 

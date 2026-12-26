@@ -41,9 +41,13 @@
 {{ end -}}
 {{ if .CostSummary -}}
 {{ if eq .CostSummary.Kind "projection" -}}
-<b>Est. Savings Progress:</b> ~${{ printf "%.2f" .CostSummary.HourlySavingsUSD }}/hr{{ if gt .CostSummary.ProjectedMonthlyUSD 0.0 }} (~${{ printf "%.2f" .CostSummary.ProjectedMonthlyUSD }}/mo){{ end }} • {{ if gt .CostSummary.CompletedTargets 0 }}{{ .CostSummary.CompletedTargets }}{{ else }}{{ .CostSummary.EstimatedTargets }}{{ end }}/{{ .CostSummary.TotalTargets }} targets{{ if .CostSummary.Partial }} (partial){{ end }}
+{{ if eq .Event "Success" -}}
+<b>Est. Savings Projection:</b> ≈${{ printf "%.2f" .CostSummary.HourlySavingsUSD }}/hr{{ if gt .CostSummary.ProjectedWeeklyUSD 0.0 }} (≈${{ printf "%.2f" .CostSummary.ProjectedWeeklyUSD }}/wk){{ end }}
+{{ else -}}
+<b>Est. Savings Progress:</b> ≈${{ printf "%.2f" .CostSummary.HourlySavingsUSD }}/hr{{ if gt .CostSummary.ProjectedWeeklyUSD 0.0 }} (≈${{ printf "%.2f" .CostSummary.ProjectedWeeklyUSD }}/wk){{ end }} • {{ if gt .CostSummary.CompletedTargets 0 }}{{ .CostSummary.CompletedTargets }}{{ else }}{{ .CostSummary.EstimatedTargets }}{{ end }}/{{ .CostSummary.TotalTargets }} targets
+{{ end -}}
 {{ else if eq .CostSummary.Kind "realization" -}}
-<b>Est. Savings Realized:</b> ~${{ printf "%.2f" .CostSummary.RealizedSavingsUSD }} over {{ printf "%.1f" .CostSummary.HibernatedHours }}h (~${{ printf "%.2f" .CostSummary.HourlySavingsUSD }}/hr){{ if .CostSummary.Partial }} (partial){{ end }}
+<b>Est. Savings Realized:</b> ≈${{ printf "%.2f" .CostSummary.RealizedSavingsUSD }} over {{ printf "%.1f" .CostSummary.HibernatedHours }}h (≈${{ printf "%.2f" .CostSummary.HourlySavingsUSD }}/hr)
 {{ end -}}
 {{ if .CostSummary.Disclaimer -}}
 <i>{{ .CostSummary.Disclaimer | escapeHTML }}</i>
@@ -53,6 +57,6 @@
 {{ if .Targets -}}
 <b>Targets:</b>
 {{ range .Targets -}}
-• {{ .Name | escapeHTML }} ({{ .Executor | escapeHTML }}): {{ .State | escapeHTML }}{{ if .Cost }}{{ if gt .Cost.RealizedSavingsUSD 0.0 }} (~${{ printf "%.2f" .Cost.RealizedSavingsUSD }}){{ else if gt .Cost.HourlySavingsUSD 0.0 }} (~${{ printf "%.2f" .Cost.HourlySavingsUSD }}/hr){{ end }}{{ end }}{{ if .Connector.AccountID }} | Account: {{ .Connector.AccountID | escapeHTML }}{{ end }}{{ if .Connector.ClusterName }} | Cluster: {{ .Connector.ClusterName | escapeHTML }}{{ end }}{{ if .Connector.Region }} | Region: {{ .Connector.Region | escapeHTML }}{{ end }}
+• {{ .Name | escapeHTML }} ({{ .Executor | escapeHTML }}): {{ .State | escapeHTML }}{{ if .Cost }}{{ if gt .Cost.RealizedSavingsUSD 0.0 }} (≈${{ printf "%.2f" .Cost.RealizedSavingsUSD }}){{ else if gt .Cost.HourlySavingsUSD 0.0 }} (≈${{ printf "%.2f" .Cost.HourlySavingsUSD }}/hr){{ end }}{{ end }}{{ if .Connector.AccountID }} | Account: {{ .Connector.AccountID | escapeHTML }}{{ end }}{{ if .Connector.ClusterName }} | Cluster: {{ .Connector.ClusterName | escapeHTML }}{{ end }}{{ if .Connector.Region }} | Region: {{ .Connector.Region | escapeHTML }}{{ end }}
 {{ end -}}
 {{ end }}

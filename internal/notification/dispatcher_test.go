@@ -1320,3 +1320,68 @@ func filterCallsByCycle(calls []stubSendCall, cycleID string) []stubSendCall {
 	}
 	return filtered
 }
+
+func TestDispatcher_ForwardsCostSummaryAndTrigger(t *testing.T) {
+	stub := newStubSink("slack")
+	registry := sinktypes.NewRegistry()
+	registry.Register(stub)
+
+	secret := sinkSecret("default", "slack-secret", []byte(`{"webhook_url":"url"}`))
+	client := fake.NewClientBuilder().
+		WithScheme(newTestScheme()).
+		WithObjects(secret).
+		Build()
+
+	d := NewDispatcher(logr.Discard(), client, registry, DispatcherConfig{
+		ChannelSize: 5,
+	})
+	startDispatcher(t, d)
+
+	payload := testPayload("Success")
+	payload.Operation = "wakeup"
+	payload.Trigger = "Schedule"
+	payload.Targets = []TargetInfo{
+		{
+			Name:     "all-ec2-instances",
+			Executor: "ec2",
+			State:    "Completed",
+			Cost: &TargetCost{
+				Status:             "estimated",
+				HourlySavingsUSD:   0.043,
+				RealizedSavingsUSD: 0.43,
+			},
+		},
+	}
+	payload.CostSummary = &CostSummary{
+		Kind:               "realization",
+		Currency:           "USD",
+		HourlySavingsUSD:   0.043,
+		EstimatedTargets:   1,
+		TotalTargets:       1,
+		HibernatedHours:    10.0,
+		RealizedSavingsUSD: 0.43,
+		Disclaimer:         "Best-effort estimate based on AWS On-Demand compute list prices (excludes storage, snapshots, and discounts).",
+	}
+
+	d.Submit(Request{
+		Payload:         payload,
+		SinkName:        "slack-thread",
+		SinkType:        "slack",
+		SecretRef:       hibernatorv1alpha1.ObjectKeyReference{Name: "slack-secret"},
+		NotificationRef: types.NamespacedName{Name: "notif-1", Namespace: "default"},
+	})
+
+	require.True(t, stub.waitCalls(1, 5*time.Second))
+	calls := stub.getCalls()
+	require.Len(t, calls, 1)
+
+	got := calls[0].Payload
+	assert.Equal(t, "slack-thread", got.SinkName)
+	assert.Equal(t, "slack", got.SinkType)
+	assert.Equal(t, "Schedule", got.Trigger)
+	require.NotNil(t, got.CostSummary)
+	assert.Equal(t, payload.CostSummary, got.CostSummary)
+	require.Len(t, got.Targets, 1)
+	require.NotNil(t, got.Targets[0].Cost)
+	assert.InDelta(t, 0.43, got.Targets[0].Cost.RealizedSavingsUSD, 1e-4)
+}

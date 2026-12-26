@@ -152,7 +152,7 @@ type webhookCostSummary struct {
 	RealizedSavingsUSD float64 `json:"realizedSavingsUSD,omitempty"`
 	// Partial is true when some targets are unsupported, unpriced, or priced with fallback/incomplete region data.
 	Partial bool `json:"partial,omitempty"`
-	// Disclaimer is a short best-effort note clarifying On-Demand list price assumptions.
+	// Disclaimer is a short best-effort note clarifying compute pricing assumptions (AWS Price List and Spot Advisor discounts).
 	Disclaimer string `json:"disclaimer,omitempty"`
 }
 
