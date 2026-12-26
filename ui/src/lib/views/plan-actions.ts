@@ -81,8 +81,8 @@ export function availablePlanActions(
     controls.suspended
       ? {
           action: "suspend",
-          label: "Extend suspension",
-          description: "Move the end of the suspension to a new time.",
+          label: "Adjust suspension",
+          description: "Move the end of the suspension earlier or later.",
         }
       : {
           action: "suspend",
@@ -127,6 +127,23 @@ export function availablePlanActions(
         description: "Wake the targets that did hibernate and skip the ones that failed.",
       },
     );
+  }
+
+  if (phase === "Hibernating" && !pending) {
+    options.push({
+      action: "revert",
+      label: "Revert",
+      description:
+        "Stop remaining hibernation stages, let running targets finish draining, and wake up targets that already hibernated.",
+    });
+  }
+
+  if (phase === "Suspended" && controls.suspendedAtPhase === "Hibernating" && !pending) {
+    options.push({
+      action: "revert",
+      label: "Revert",
+      description: "Clear this suspension and wake up targets that hibernated before the plan was suspended.",
+    });
   }
 
   return options.filter((o) => can(casbinActionFor(o.action)));
@@ -273,6 +290,42 @@ export function buildPlanActionRequest(
   }
 }
 
+export interface RevertPostOutcome {
+  willSuspend: boolean;
+  summary: string;
+  options: string[];
+}
+
+/**
+ * Explains what phase the plan will settle into after revert completes, plus the
+ * two ways to keep the plan active for specific hours when reverting inside a
+ * hibernation window.
+ */
+export function describeRevertPostOutcome(
+  controls: PlanControls | undefined,
+  formatTime: (iso: string) => string,
+): RevertPostOutcome | null {
+  if (controls?.inHibernationWindow === true) {
+    const until = controls.nextWakeUp ? ` until ${formatTime(controls.nextWakeUp)}` : "";
+    return {
+      willSuspend: true,
+      summary: `After revert completes, this plan will enter Suspended${until} (annotation-only; spec.suspend stays unchanged).`,
+      options: [
+        "Adjust suspend-until (via Adjust suspension) to the time hibernation should resume.",
+        "Apply a ScheduleException (type awake) for those hours, then release the Suspended status with Resume now.",
+      ],
+    };
+  }
+  if (controls?.inHibernationWindow === false) {
+    return {
+      willSuspend: false,
+      summary: "After revert completes, this plan will return to Active and resume its normal schedule.",
+      options: [],
+    };
+  }
+  return null;
+}
+
 /**
  * The success line after an action, in plain words. Deadlines go through formatTime so they
  * show in the console's chosen timezone rather than as the server's UTC timestamps.
@@ -298,8 +351,24 @@ export function describePlanActionResult(result: PlanActionResponse, formatTime:
       return `${name} will run its last operation again.`;
     case "retry":
       return `${name} will retry now.`;
-    case "revert":
-      return `${name} will wake the targets it hibernated.`;
+    case "revert": {
+      const base =
+        result.plan.status?.phase === "Hibernating"
+          ? `${name} will drain running targets and wake up the targets it hibernated.`
+          : `${name} will wake the targets it hibernated.`;
+      if (controls?.inHibernationWindow === true) {
+        const until = controls.nextWakeUp ? ` until ${formatTime(controls.nextWakeUp)}` : "";
+        return (
+          `${base} It will settle in Suspended${until} (annotation-only). ` +
+          `To keep it active for particular hours instead, either adjust suspend-until (Adjust suspension) ` +
+          `or apply an awake ScheduleException and release Suspended (Resume now).`
+        );
+      }
+      if (controls?.inHibernationWindow === false) {
+        return `${base} Once complete, it will return to Active.`;
+      }
+      return base;
+    }
     default:
       return result.message;
   }

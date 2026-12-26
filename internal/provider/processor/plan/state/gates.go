@@ -78,10 +78,31 @@ func (s *state) checkAutoSuspendAnnotation() Handler {
 	return nil
 }
 
-// revertGate intercepts plans in PhaseError that have the revert annotation set,
-// routing them to the dedicated revert handler. Revert is not part of the normal
-// error recovery path (retry / manual recovery), so it is evaluated as a gate
-// before phase-based dispatch.
+// isRevertEligible reports whether the plan is in a phase that accepts the revert
+// annotation:
+//   - PhaseError: recovery from a failed cycle.
+//   - PhaseHibernating: halt an in-progress hibernation (draining active Jobs) and
+//     roll back targets that already captured live restore data.
+//   - PhaseSuspended (when suspended-at-phase == Hibernating): roll back a
+//     hibernation that was previously halted via suspension.
+//
+// Mid-WakingUp revert is intentionally not supported (see mid-hibernation revert spec).
+func isRevertEligible(plan *hibernatorv1alpha1.HibernatePlan) bool {
+	switch plan.Status.Phase {
+	case hibernatorv1alpha1.PhaseError, hibernatorv1alpha1.PhaseHibernating:
+		return true
+	case hibernatorv1alpha1.PhaseSuspended:
+		return plan.Annotations != nil &&
+			plan.Annotations[wellknown.AnnotationSuspendedAtPhase] == string(hibernatorv1alpha1.PhaseHibernating)
+	default:
+		return false
+	}
+}
+
+// revertGate intercepts plans in revert-eligible phases (Error, Hibernating, or
+// Suspended-at-Hibernating) that have the revert annotation set, routing them to
+// the dedicated revert handler. Revert is evaluated as a gate before phase-based
+// dispatch (and after deletionGate and suspensionGate).
 //
 // If OperationTrigger == TriggerRevert, the gate is skipped to prevent retry loops
 // when a revert-triggered wakeup fails and returns to PhaseError. The user must
@@ -89,7 +110,7 @@ func (s *state) checkAutoSuspendAnnotation() Handler {
 func revertGate(s *state) Handler {
 	plan := s.plan()
 
-	if plan.Status.Phase != hibernatorv1alpha1.PhaseError {
+	if !isRevertEligible(plan) {
 		return nil
 	}
 

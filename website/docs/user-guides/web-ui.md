@@ -89,13 +89,13 @@ The **Actions** menu on each status board row and in the plan detail header runs
 
 | Action | Offered when | What it does | CLI equivalent |
 |--------|--------------|--------------|----------------|
-| **Suspend** | Not suspended through `spec.suspend` | Holds the plan until a deadline: 1, 4 or 8 hours, until the next scheduled wakeup, or a time you pick. An optional reason is recorded. On an already suspended plan it reads **Extend suspension**. | `suspend --until` |
+| **Suspend** | Not suspended through `spec.suspend` | Holds the plan until a deadline: 1, 4 or 8 hours, until the next scheduled wakeup, or a time you pick. An optional reason is recorded. On an already suspended plan it reads **Adjust suspension** and can move the deadline earlier or later. | `suspend --until` |
 | **Resume now** | Suspended by the UI or the `suspend-until` annotation | Ends the suspension early. | `resume` |
 | **Override schedule** | Active or Hibernated, no override | Forces the plan to hibernate or wake up, until a time you pick or until someone ends it. Optionally starts a fresh cycle. | `override --to` |
 | **End override** | An override is active | Hands control back to the schedule. | `override --disable` |
 | **Restart last operation** | Active or Hibernated, after at least one cycle | Re-runs the last hibernation or wakeup on every target. Optionally starts a fresh cycle. | `restart` |
 | **Retry** | Error | Retries the failed operation now. | `retry` |
-| **Revert** | Error | Wakes the targets that did hibernate and skips the ones that failed. | `revert` |
+| **Revert** | Error, Hibernating, or annotation-only Suspended (at Hibernating) | Stops remaining hibernation stages (draining running targets if Hibernating), clears annotation suspension if Suspended, and wakes targets that hibernated. | `revert` |
 
 Times you type are read in the plan's time zone, or in your browser's when the header switch is set to local time.
 

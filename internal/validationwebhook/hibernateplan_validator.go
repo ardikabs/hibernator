@@ -52,14 +52,22 @@ func (v *HibernatePlanValidator) ValidateCreate(ctx context.Context, plan *hiber
 
 // ValidateUpdate implements admission.Validator.
 func (v *HibernatePlanValidator) ValidateUpdate(ctx context.Context, oldPlan, newPlan *hibernatorv1alpha1.HibernatePlan) (admission.Warnings, error) {
-	// Transition-based validation: revert annotation can only be added when the plan is in Error phase.
+	// Transition-based validation: revert annotation can only be added when the plan is in
+	// Error, Hibernating, or Suspended (when suspended-at-phase == Hibernating).
 	// Preserving or removing the annotation is always allowed so internal controller patches are not blocked.
 	oldHasRevert := oldPlan.Annotations != nil && oldPlan.Annotations[wellknown.AnnotationRevert] == "true"
 	newHasRevert := newPlan.Annotations != nil && newPlan.Annotations[wellknown.AnnotationRevert] == "true"
-	if !oldHasRevert && newHasRevert && newPlan.Status.Phase != hibernatorv1alpha1.PhaseError {
+	if !oldHasRevert && newHasRevert && !isRevertEligiblePhase(newPlan) {
 		return nil, field.Forbidden(
 			field.NewPath("metadata", "annotations", wellknown.AnnotationRevert),
-			fmt.Sprintf("revert annotation can only be added when plan is in %s phase; current phase is %s", hibernatorv1alpha1.PhaseError, newPlan.Status.Phase),
+			fmt.Sprintf(
+				"revert annotation can only be added when plan is in %s, %s, or %s (suspended at %s) phase; current phase is %s",
+				hibernatorv1alpha1.PhaseError,
+				hibernatorv1alpha1.PhaseHibernating,
+				hibernatorv1alpha1.PhaseSuspended,
+				hibernatorv1alpha1.PhaseHibernating,
+				newPlan.Status.Phase,
+			),
 		)
 	}
 
@@ -77,6 +85,20 @@ func (v *HibernatePlanValidator) ValidateUpdate(ctx context.Context, oldPlan, ne
 
 	v.log.V(1).Info("validate update", "name", newPlan.Name)
 	return v.validate(newPlan)
+}
+
+// isRevertEligiblePhase reports whether a plan is in a phase that permits adding the
+// revert annotation: Error, Hibernating, or Suspended halted mid-hibernation.
+func isRevertEligiblePhase(plan *hibernatorv1alpha1.HibernatePlan) bool {
+	switch plan.Status.Phase {
+	case hibernatorv1alpha1.PhaseError, hibernatorv1alpha1.PhaseHibernating:
+		return true
+	case hibernatorv1alpha1.PhaseSuspended:
+		return plan.Annotations != nil &&
+			plan.Annotations[wellknown.AnnotationSuspendedAtPhase] == string(hibernatorv1alpha1.PhaseHibernating)
+	default:
+		return false
+	}
 }
 
 // ValidateDelete implements admission.Validator.

@@ -6,20 +6,20 @@
 # ============================================================================
 
 # Image configuration
-IMG ?= ghcr.io/ardikabs/hibernator:latest
-RUNNER_IMG ?= ghcr.io/ardikabs/hibernator-runner:latest
-UI_IMG ?= ghcr.io/ardikabs/hibernator-ui:latest
-PLATFORMS ?= linux/amd64,linux/arm64
-GOLANGCI_VERSION ?= 2.13.2
+IMG               ?= ghcr.io/ardikabs/hibernator:latest
+RUNNER_IMG        ?= ghcr.io/ardikabs/hibernator-runner:latest
+UI_IMG            ?= ghcr.io/ardikabs/hibernator-ui:latest
+PLATFORMS         ?= linux/amd64,linux/arm64
+GOLANGCI_VERSION  ?= 2.13.2
 
 # CLI multi-platform configuration
 CLI_PLATFORMS := darwin/amd64 darwin/arm64 linux/amd64 linux/arm64
-CLI_DIST_DIR := dist/kubectl-hibernator/$(VERSION)
+CLI_DIST_DIR  := dist/kubectl-hibernator/$(VERSION)
 
 # Version configuration
-VERSION ?= dev
+VERSION     ?= dev
 COMMIT_HASH := $(shell git rev-parse --short HEAD 2>/dev/null || echo "unknown")
-LDFLAGS := -ldflags "-X github.com/ardikabs/hibernator/internal/version.Version=$(VERSION) -X github.com/ardikabs/hibernator/internal/version.CommitHash=$(COMMIT_HASH)"
+LDFLAGS     := -ldflags "-X github.com/ardikabs/hibernator/internal/version.Version=$(VERSION) -X github.com/ardikabs/hibernator/internal/version.CommitHash=$(COMMIT_HASH)"
 
 # Go configuration
 GOBIN ?= $(shell go env GOPATH)/bin
@@ -30,34 +30,34 @@ DOCS_IMAGE ?= squidfunk/mkdocs-material:9.6.14
 DOCS_DIR   := website
 
 # Tool binaries
-CONTROLLER_GEN_VERSION ?= v0.21.0
-CONTROLLER_GEN ?= $(CURDIR)/bin/controller-gen-$(CONTROLLER_GEN_VERSION)
+CONTROLLER_GEN_VERSION  ?= v0.21.0
+CONTROLLER_GEN          ?= $(CURDIR)/bin/controller-gen-$(CONTROLLER_GEN_VERSION)
 # Keep in sync with .github/workflows/helm.yaml
-HELM_DOCS_VERSION ?= v1.14.2
-HELM_DOCS ?= $(CURDIR)/bin/helm-docs-$(HELM_DOCS_VERSION)
-ENVTEST ?= $(GOBIN)/setup-envtest
-GINKGO ?= $(GOBIN)/ginkgo
-MOCKERY ?= $(GOBIN)/mockery
-PROTOC_GEN_GO ?= $(GOBIN)/protoc-gen-go
-PROTOC_GEN_GO_GRPC ?= $(GOBIN)/protoc-gen-go-grpc
-CRD_REF_DOCS ?= $(GOBIN)/crd-ref-docs
-OAPI_CODEGEN ?= $(GOBIN)/oapi-codegen
+HELM_DOCS_VERSION   ?= v1.14.2
+HELM_DOCS           ?= $(CURDIR)/bin/helm-docs-$(HELM_DOCS_VERSION)
+ENVTEST             ?= $(GOBIN)/setup-envtest
+GINKGO              ?= $(GOBIN)/ginkgo
+MOCKERY             ?= $(GOBIN)/mockery
+PROTOC_GEN_GO       ?= $(GOBIN)/protoc-gen-go
+PROTOC_GEN_GO_GRPC  ?= $(GOBIN)/protoc-gen-go-grpc
+CRD_REF_DOCS        ?= $(GOBIN)/crd-ref-docs
+OAPI_CODEGEN        ?= $(GOBIN)/oapi-codegen
 
 # Test configuration
-COVERAGE_DIR ?= .coverage
-COVERAGE_PROFILE ?= $(COVERAGE_DIR)/coverage.out
-COVERAGE_HTML ?= $(COVERAGE_DIR)/coverage.html
-COVERAGE_THRESHOLD ?= 50
+COVERAGE_DIR        ?= .coverage
+COVERAGE_PROFILE    ?= $(COVERAGE_DIR)/coverage.out
+COVERAGE_HTML       ?= $(COVERAGE_DIR)/coverage.html
+COVERAGE_THRESHOLD  ?= 50
 
 # Unit test packages (exclude e2e, cmd, and generated files)
 UNIT_TEST_PKGS ?= $(shell go list ./... | grep -vE '(/cmd/controller|/mocks|/test/e2e|/test/awsenv|/test/kind|/test/k8senv|/hibernator/ui(/|$$))')
 
 # Colors for output
-CYAN := \033[36m
-GREEN := \033[32m
-YELLOW := \033[33m
-RED := \033[31m
-RESET := \033[0m
+CYAN    := \033[36m
+GREEN   := \033[32m
+YELLOW  := \033[33m
+RED     := \033[31m
+RESET   := \033[0m
 
 # ============================================================================
 # Default target

@@ -614,6 +614,14 @@ func TestHibernatePlanValidator_ValidateUpdate_RevertAnnotation_TransitionValida
 		}
 	}
 
+	makeSuspendedPlan := func(suspendedAt string, hasRevert bool) *hibernatorv1alpha1.HibernatePlan {
+		p := makeNewPlan(hibernatorv1alpha1.PhaseSuspended, hasRevert)
+		if suspendedAt != "" {
+			p.Annotations[wellknown.AnnotationSuspendedAtPhase] = suspendedAt
+		}
+		return p
+	}
+
 	tests := []struct {
 		name    string
 		oldPlan *hibernatorv1alpha1.HibernatePlan
@@ -627,10 +635,58 @@ func TestHibernatePlanValidator_ValidateUpdate_RevertAnnotation_TransitionValida
 			wantErr: true,
 		},
 		{
+			name:    "adding revert to Hibernated plan - rejected",
+			oldPlan: makeOldPlan(hibernatorv1alpha1.PhaseHibernated, false),
+			newPlan: makeNewPlan(hibernatorv1alpha1.PhaseHibernated, true),
+			wantErr: true,
+		},
+		{
+			name:    "adding revert to WakingUp plan - rejected",
+			oldPlan: makeOldPlan(hibernatorv1alpha1.PhaseWakingUp, false),
+			newPlan: makeNewPlan(hibernatorv1alpha1.PhaseWakingUp, true),
+			wantErr: true,
+		},
+		{
 			name:    "adding revert to Error plan - allowed",
 			oldPlan: makeOldPlan(hibernatorv1alpha1.PhaseError, false),
 			newPlan: makeNewPlan(hibernatorv1alpha1.PhaseError, true),
 			wantErr: false,
+		},
+		{
+			name:    "adding revert to Hibernating plan - allowed",
+			oldPlan: makeOldPlan(hibernatorv1alpha1.PhaseHibernating, false),
+			newPlan: makeNewPlan(hibernatorv1alpha1.PhaseHibernating, true),
+			wantErr: false,
+		},
+		{
+			name:    "adding revert to Suspended plan halted mid-hibernation - allowed",
+			oldPlan: makeSuspendedPlan(string(hibernatorv1alpha1.PhaseHibernating), false),
+			newPlan: makeSuspendedPlan(string(hibernatorv1alpha1.PhaseHibernating), true),
+			wantErr: false,
+		},
+		{
+			name:    "adding revert to Suspended plan without suspended-at-phase - rejected",
+			oldPlan: makeOldPlan(hibernatorv1alpha1.PhaseSuspended, false),
+			newPlan: makeNewPlan(hibernatorv1alpha1.PhaseSuspended, true),
+			wantErr: true,
+		},
+		{
+			name:    "adding revert to Suspended plan halted at Active - rejected",
+			oldPlan: makeSuspendedPlan(string(hibernatorv1alpha1.PhaseActive), false),
+			newPlan: makeSuspendedPlan(string(hibernatorv1alpha1.PhaseActive), true),
+			wantErr: true,
+		},
+		{
+			name:    "adding revert to Suspended plan halted at WakingUp - rejected",
+			oldPlan: makeSuspendedPlan(string(hibernatorv1alpha1.PhaseWakingUp), false),
+			newPlan: makeSuspendedPlan(string(hibernatorv1alpha1.PhaseWakingUp), true),
+			wantErr: true,
+		},
+		{
+			name:    "adding revert to Suspended plan halted at Hibernated - rejected",
+			oldPlan: makeSuspendedPlan(string(hibernatorv1alpha1.PhaseHibernated), false),
+			newPlan: makeSuspendedPlan(string(hibernatorv1alpha1.PhaseHibernated), true),
+			wantErr: true,
 		},
 		{
 			name:    "preserving revert on Active plan - allowed (transition validation)",
@@ -643,12 +699,6 @@ func TestHibernatePlanValidator_ValidateUpdate_RevertAnnotation_TransitionValida
 			oldPlan: makeOldPlan(hibernatorv1alpha1.PhaseError, true),
 			newPlan: makeNewPlan(hibernatorv1alpha1.PhaseActive, false),
 			wantErr: false,
-		},
-		{
-			name:    "adding revert to Suspended plan - rejected",
-			oldPlan: makeOldPlan(hibernatorv1alpha1.PhaseSuspended, false),
-			newPlan: makeNewPlan(hibernatorv1alpha1.PhaseSuspended, true),
-			wantErr: true,
 		},
 	}
 

@@ -355,7 +355,27 @@ func TestRevertGate_PhaseError_WithoutAnnotation_ReturnsNil(t *testing.T) {
 }
 
 func TestRevertGate_NonErrorPhase_ReturnsNil(t *testing.T) {
-	plan := basePlanForState("p", hibernatorv1alpha1.PhaseActive)
+	for _, phase := range []hibernatorv1alpha1.PlanPhase{
+		hibernatorv1alpha1.PhaseActive,
+		hibernatorv1alpha1.PhaseHibernated,
+		hibernatorv1alpha1.PhaseWakingUp,
+	} {
+		t.Run(string(phase), func(t *testing.T) {
+			plan := basePlanForState("p", phase)
+			plan.Annotations = map[string]string{
+				wellknown.AnnotationRevert: "true",
+			}
+			c := newHandlerFakeClient(plan)
+			s := newHandlerState(plan, c)
+
+			h := revertGate(s)
+			assert.Nil(t, h, "phase %s should pass through revert gate", phase)
+		})
+	}
+}
+
+func TestRevertGate_PhaseHibernating_WithAnnotation_ReturnsRevertState(t *testing.T) {
+	plan := basePlanForState("p", hibernatorv1alpha1.PhaseHibernating)
 	plan.Annotations = map[string]string{
 		wellknown.AnnotationRevert: "true",
 	}
@@ -363,7 +383,64 @@ func TestRevertGate_NonErrorPhase_ReturnsNil(t *testing.T) {
 	s := newHandlerState(plan, c)
 
 	h := revertGate(s)
-	assert.Nil(t, h, "non-PhaseError should pass through revert gate")
+	require.NotNil(t, h)
+	_, ok := h.(*revertState)
+	assert.True(t, ok, "PhaseHibernating with revert annotation should route to revertState")
+}
+
+func TestRevertGate_PhaseSuspended_SuspendedAtHibernating_ReturnsRevertState(t *testing.T) {
+	plan := basePlanForState("p", hibernatorv1alpha1.PhaseSuspended)
+	plan.Annotations = map[string]string{
+		wellknown.AnnotationRevert:           "true",
+		wellknown.AnnotationSuspendedAtPhase: string(hibernatorv1alpha1.PhaseHibernating),
+	}
+	c := newHandlerFakeClient(plan)
+	s := newHandlerState(plan, c)
+
+	h := revertGate(s)
+	require.NotNil(t, h)
+	_, ok := h.(*revertState)
+	assert.True(t, ok, "PhaseSuspended with suspended-at-phase=Hibernating should route to revertState")
+}
+
+func TestRevertGate_PhaseSuspended_OtherSuspendedAtPhase_ReturnsNil(t *testing.T) {
+	for _, suspendedAt := range []string{
+		"",
+		string(hibernatorv1alpha1.PhaseActive),
+		string(hibernatorv1alpha1.PhaseHibernated),
+		string(hibernatorv1alpha1.PhaseWakingUp),
+		string(hibernatorv1alpha1.PhaseError),
+	} {
+		t.Run("suspendedAt="+suspendedAt, func(t *testing.T) {
+			plan := basePlanForState("p", hibernatorv1alpha1.PhaseSuspended)
+			plan.Annotations = map[string]string{
+				wellknown.AnnotationRevert: "true",
+			}
+			if suspendedAt != "" {
+				plan.Annotations[wellknown.AnnotationSuspendedAtPhase] = suspendedAt
+			}
+			c := newHandlerFakeClient(plan)
+			s := newHandlerState(plan, c)
+
+			h := revertGate(s)
+			assert.Nil(t, h, "PhaseSuspended with suspended-at-phase=%q must not route to revertState", suspendedAt)
+		})
+	}
+}
+
+func TestRunPrePhaseGates_SuspensionBeatsMidHibernatingRevert(t *testing.T) {
+	plan := basePlanForState("p", hibernatorv1alpha1.PhaseHibernating)
+	plan.Spec.Suspend = true
+	plan.Annotations = map[string]string{
+		wellknown.AnnotationRevert: "true",
+	}
+	c := newHandlerFakeClient(plan)
+	s := newHandlerState(plan, c)
+
+	h := s.runPrePhaseGates()
+	require.NotNil(t, h)
+	_, ok := h.(*preSuspensionState)
+	require.True(t, ok, "suspension gate should win over revert gate during Hibernating")
 }
 
 func TestRevertGate_AnnotationValueNotTrue_ReturnsNil(t *testing.T) {

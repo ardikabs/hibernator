@@ -17,6 +17,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	hibernatorv1alpha1 "github.com/ardikabs/hibernator/api/v1alpha1"
@@ -101,6 +102,7 @@ func (s *Server) populatePlanSchedule(ctx context.Context, plan *hibernatorv1alp
 		} else {
 			_, schedExcs := summarizeActivePlanExceptions(plan, indexExceptionsByPlan(excList.Items)[plan.Namespace+"/"+plan.Name], now)
 			controls.NextWakeUp = nextScheduledWakeUp(s.clock, plan, schedExcs)
+			controls.InHibernationWindow = ptr.To(isInHibernationWindow(s.clock, plan, schedExcs))
 			out.NextEvent = s.computePlanNextEvent(plan, controls.Suspended, schedExcs)
 		}
 	}

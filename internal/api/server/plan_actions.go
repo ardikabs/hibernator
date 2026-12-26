@@ -234,11 +234,31 @@ func planActionPatch(plan *hibernatorv1alpha1.HibernatePlan, action v1.PlanActio
 		return patch, fmt.Sprintf("Retry triggered for HibernatePlan %s", ref), nil
 
 	case v1.PlanActionRevert:
-		if plan.Status.Phase != hibernatorv1alpha1.PhaseError {
-			return nil, "", notApplicable("HibernatePlan %s %s, not Error; revert only applies to failed plans", ref, phaseText(plan.Status.Phase))
+		if plan.Spec.Suspend {
+			return nil, "", suspendedInSpec(ref, "reverting it would mean changing spec")
 		}
-		patch.set(wellknown.AnnotationRevert, "true")
-		return patch, fmt.Sprintf("Revert triggered for HibernatePlan %s: targets with live restore data are restored, failed targets are skipped", ref), nil
+		switch plan.Status.Phase {
+		case hibernatorv1alpha1.PhaseError:
+			patch.set(wellknown.AnnotationRevert, "true")
+			return patch, fmt.Sprintf("Revert triggered for HibernatePlan %s: targets with live restore data are restored, failed targets are skipped", ref), nil
+		case hibernatorv1alpha1.PhaseHibernating:
+			patch.set(wellknown.AnnotationRevert, "true")
+			return patch, fmt.Sprintf("Revert triggered for HibernatePlan %s: remaining stages will stop, running targets will finish draining, and targets with live restore data will be restored", ref), nil
+		case hibernatorv1alpha1.PhaseSuspended:
+			if plan.Annotations[wellknown.AnnotationSuspendedAtPhase] != string(hibernatorv1alpha1.PhaseHibernating) {
+				return nil, "", notApplicable(
+					"HibernatePlan %s is Suspended (suspended at %q), not suspended mid-hibernation; revert only applies to Error, Hibernating, or Suspended (at Hibernating) plans",
+					ref, plan.Annotations[wellknown.AnnotationSuspendedAtPhase],
+				)
+			}
+			patch.set(wellknown.AnnotationRevert, "true")
+			return patch, fmt.Sprintf("Revert triggered for HibernatePlan %s: suspension will be cleared and targets with live restore data will be restored", ref), nil
+		default:
+			return nil, "", notApplicable(
+				"HibernatePlan %s %s; revert only applies to Error, Hibernating, or Suspended (at Hibernating) plans",
+				ref, phaseText(plan.Status.Phase),
+			)
+		}
 	}
 	return nil, "", badAction("unknown plan action %q", action)
 }
@@ -368,6 +388,12 @@ func toV1PlanControls(plan *hibernatorv1alpha1.HibernatePlan, now time.Time) v1.
 	if reason := ann[wellknown.AnnotationSuspendReason]; reason != "" {
 		c.SuspendReason = ptr.To(reason)
 	}
+	if atPhase := ann[wellknown.AnnotationSuspendedAtPhase]; atPhase != "" {
+		p := v1.PlanPhase(atPhase)
+		if p.Valid() {
+			c.SuspendedAtPhase = &p
+		}
+	}
 	if ann[wellknown.AnnotationOverrideAction] == "true" {
 		o := &v1.PlanOverrideControl{Target: v1.OverridePhaseTarget(ann[wellknown.AnnotationOverridePhaseTarget])}
 		if until, err := time.Parse(time.RFC3339, ann[wellknown.AnnotationOverrideUntil]); err == nil {
@@ -408,4 +434,22 @@ func nextScheduledWakeUp(clk clock.Clock, plan *hibernatorv1alpha1.HibernatePlan
 		}
 	}
 	return nil
+}
+
+// isInHibernationWindow reports whether clk.Now() falls inside an effective hibernation
+// window for plan (ignoring suspension), matching idleState's post-revert auto-suspend
+// decision. Returns false when the plan has no off-hours schedule or evaluation fails.
+func isInHibernationWindow(clk clock.Clock, plan *hibernatorv1alpha1.HibernatePlan, exceptions []*scheduler.Exception) bool {
+	if len(plan.Spec.Schedule.OffHours) == 0 {
+		return false
+	}
+	res, err := scheduler.NewScheduleEvaluator(clk).Evaluate(
+		scheduler.ConvertAPIWindows(plan.Spec.Schedule.OffHours),
+		plan.Spec.Schedule.Timezone,
+		exceptions,
+	)
+	if err != nil || res == nil {
+		return false
+	}
+	return res.ShouldHibernate
 }

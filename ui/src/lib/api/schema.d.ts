@@ -257,7 +257,7 @@ export interface paths {
          *     | `cancel-override` | removes `override-action`, `override-phase-target`, `override-until` | an override is active |
          *     | `restart` | `restart=true`, optional `fresh=true` | phase Active or Hibernated with a recorded `currentOperation` |
          *     | `retry` | `retry-now=true` | phase Error |
-         *     | `revert` | `revert=true` | phase Error |
+         *     | `revert` | `revert=true` | phase Error, Hibernating, or annotation-only Suspended (at Hibernating); a plan suspended through `spec.suspend=true` returns 409 `suspended_in_spec` |
          *
          *     A failed precondition returns 409 `action_not_applicable`. A request the admission
          *     webhook rejects (for example two control annotations at once) returns 400
@@ -652,6 +652,11 @@ export interface components {
             suspendUntil?: string;
             suspendReason?: string;
             /**
+             * @description Phase the plan was in when it entered suspension (`hibernator.ardikabs.com/suspended-at-phase`).
+             *     Present while suspended; used by clients to detect a hibernation halted via suspension.
+             */
+            suspendedAtPhase?: components["schemas"]["PlanPhase"];
+            /**
              * Format: date-time
              * @description The plan's next scheduled wakeup, skipping a hibernation that comes first and
              *     ignoring any suspension. A client can offer it as a suspension deadline. Set
@@ -659,6 +664,12 @@ export interface components {
              *     schedule.
              */
             nextWakeUp?: string;
+            /**
+             * @description Whether the current time falls inside an effective hibernation window (ignoring
+             *     suspension). When true, a completed revert settles in Suspended until nextWakeUp
+             *     (annotation-only) instead of staying Active.
+             */
+            inHibernationWindow?: boolean;
             override?: components["schemas"]["PlanOverrideControl"];
             /**
              * @description A one-shot action requested but not yet picked up by the controller.

@@ -152,6 +152,11 @@ If the plan was suspended while a hibernation or wakeup operation was in progres
 - **Same schedule window** (e.g., still off-hours for a hibernating plan) → the plan resumes the operation from where it left off
 - **Different schedule window** (e.g., now on-hours for a hibernating plan) → the plan routes to the appropriate idle phase (`Active` or `Hibernated`) based on the current schedule
 
+!!! tip "Rolling Back a Halted Hibernation"
+    If you suspended a plan mid-hibernation (`suspended-at-phase: Hibernating`) and want to **wake back up** the targets that had already shut down before the halt, run `kubectl hibernator revert <plan>` (or **Revert** in the Web UI for annotation-only suspensions). See [Override Actions — Revert](override-actions.md#revert).
+
+    For a halted `WakingUp`, mid-wakeup revert is not supported — see [Why Mid-WakingUp Revert Is Not Supported](override-actions.md#revert) for recommended alternatives.
+
 ### Resuming from Error
 
 If the plan was in the `Error` phase when suspended, resuming clears the error state and routes to the correct idle phase based on the failed operation:

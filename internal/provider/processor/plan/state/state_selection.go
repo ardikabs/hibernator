@@ -20,9 +20,9 @@ import (
 //     when either Spec.Suspend=true or a suspend-until annotation carries a future
 //     deadline. Skipped when already in PhaseSuspended.
 //
-//  3. Revert in progress — returns a revertState when the plan is in PhaseError
-//     and the revert annotation is set. This is a separate recovery path from the
-//     normal error recovery flow.
+//  3. Revert in progress — returns a revertState when the revert annotation is
+//     set and the plan is in PhaseError, PhaseHibernating, or PhaseSuspended
+//     (with suspended-at-phase == Hibernating).
 //
 //  4. Phase-based dispatch — maps Status.Phase to its dedicated handler:
 //     - ""               → lifecycleState (initialisation / first-time setup)

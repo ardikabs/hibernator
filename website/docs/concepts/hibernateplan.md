@@ -214,7 +214,7 @@ Base:   Schedule        (default when no user intent is active)
 |------|---------|-------------|
 | **Deletion** | `kubectl delete` or `deletionTimestamp` | Immediate cleanup; no other intent can override |
 | **Suspension** | `spec.suspend=true`, or a future `suspend-until` annotation | Pauses all operations; auto-clears conflicting annotations. The annotation alone suspends without touching spec ([annotation-only suspension](../user-guides/plan-suspension.md#annotation-only-suspension-gitops-friendly)) |
-| **Revert** | `hibernator/revert=true` | Recovers from partial failure; only valid in `PhaseError` |
+| **Revert** | `hibernator/revert=true` | Rolls back interrupted or failed hibernation; valid in `PhaseError`, `PhaseHibernating`, and `PhaseSuspended` (at `Hibernating`) |
 | **Override** | `override-action=true` + `override-phase-target` | Manual phase control; suppresses schedule |
 | **Restart** | `restart=true` | One-shot re-execution of last operation |
 | **Schedule** | Time-based evaluation | Default behavior when no user intent is active |

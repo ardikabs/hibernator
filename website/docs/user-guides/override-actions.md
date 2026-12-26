@@ -184,16 +184,57 @@ For the conceptual background on why intent is locked and how `ScheduleException
 
 ---
 
+## Revert
+
+Revert selectively wakes up targets that captured live Restore Data during an interrupted or failed hibernation, skipping targets that never hibernated.
+
+### Eligible Phases
+
+| Phase | Behavior |
+|-------|----------|
+| **`Error`** | Wakes targets with live Restore Data and skips failed targets. Stays in `Error` if no target has live Restore Data. |
+| **`Hibernating`** | Immediately stops dispatching remaining stages/targets, lets already-running shutdown Jobs drain gracefully (up to 30m), then wakes targets with live Restore Data (or transitions cleanly to `Active`/auto-suspend if none captured live data). |
+| **`Suspended`** *(halted at `Hibernating`)* | Clears the suspension markers (`suspend-until`, `suspend-reason`, `suspended-at-phase`, and `spec.suspend` if set via CLI) and runs the same selective wakeup. *(Via Web UI / REST API, plans with `spec.suspend: true` are left to their spec.)* |
+
+```bash
+# Preview which targets would be reverted (or are currently draining)
+kubectl hibernator revert dev-offhours --dry-run
+
+# Trigger revert and wait for completion
+kubectl hibernator revert dev-offhours --wait
+```
+
+After revert completes:
+- **During on-hours**: the plan transitions to `Active` and resumes normal schedule control.
+- **During off-hours**: the plan sets `suspend-until` to the end of the hibernation window (`suspend-reason: revert`) so reverted resources stay awake until the next scheduled wakeup.
+
+!!! warning "Why Mid-`WakingUp` Revert Is Not Supported"
+    `revert` is intentionally **not** eligible during `PhaseWakingUp` (or `PhaseSuspended` halted at `WakingUp`). Re-hibernating half-woken targets introduces restore-data integrity risks (`IsLive` / `restored-*` / partial-wakeup lock semantics) and frequently fails against cloud APIs while resources are still in transitional starting states (e.g., RDS `starting`, EKS nodes joining).
+
+    **What to do if you need to halt a `WakingUp` in progress:**
+
+    1. **Safest (recommended):** Let `WakingUp` finish into `Active` so restore data unlocks cleanly and cloud resources stabilize, then force hibernation:
+       ```bash
+       kubectl hibernator override dev-offhours --to hibernate --until "<deadline>"
+       ```
+    2. **Halt remaining stages immediately:** Suspend the plan so pending wakeup stages stop starting (running wakeup Jobs drain gracefully):
+       ```bash
+       kubectl hibernator suspend dev-offhours --until "<deadline>" --reason "halt wakeup"
+       ```
+       Targets whose wakeup Jobs already completed remain awake while suspended. Once settled, resume during on-hours (to finish waking) followed by `override --to hibernate`, or resume during off-hours (which routes to `Hibernated`) and re-run hibernation via `restart` / `override --to hibernate`.
+
+---
+
 ## Quick Comparison
 
-| Feature | Override Action | Restart | Retry |
-|---------|-----------------|---------|-------|
-| **Behaviour** | Persistent | One-shot | One-shot |
-| **When to use** | Bypass schedule entirely | Re-run last operation | Recover from Error phase |
-| **Required phase** | Active or Hibernated | Active or Hibernated | Error |
-| **Respects schedule?** | No (bypasses) | No (replays last) | **No (replays original failure)** |
-| **Annotation consumed?** | No (user removes) | Yes (atomic) | Yes |
-| **CLI command** | `kubectl hibernator override` | `kubectl hibernator restart` | `kubectl hibernator retry` |
+| Feature | Override Action | Restart | Retry | Revert |
+|---------|-----------------|---------|-------|--------|
+| **Behaviour** | Persistent | One-shot | One-shot | One-shot |
+| **When to use** | Bypass schedule entirely | Re-run last operation | Recover from Error phase | Halt & roll back interrupted/failed hibernation |
+| **Required phase** | Active or Hibernated | Active or Hibernated | Error | Error, Hibernating, or Suspended (at Hibernating) |
+| **Respects schedule?** | No (bypasses) | No (replays last) | **No (replays original failure)** | Post-revert: auto-suspends if off-hours |
+| **Annotation consumed?** | No (user removes) | Yes (atomic) | Yes | Yes (after completion) |
+| **CLI command** | `kubectl hibernator override` | `kubectl hibernator restart` | `kubectl hibernator retry` | `kubectl hibernator revert` |
 
 !!! note "Retry vs Restart"
     **Retry** is for plans stuck in the `Error` phase — it clears error state and re-attempts the failed operation. **Restart** is for plans already at a stable phase (Active or Hibernated) — it voluntarily re-triggers the last operation. Use the right tool for the situation.
