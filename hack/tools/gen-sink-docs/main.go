@@ -652,6 +652,8 @@ func payloadFieldPlaceholder(f structField) string {
 		return "false"
 	case "int", "int32", "int64":
 		return "0"
+	case "float32", "float64":
+		return "0.0"
 	default:
 		if strings.HasPrefix(f.GoType, "map[") {
 			return "{}"

@@ -21,27 +21,9 @@ import (
 	"github.com/ardikabs/hibernator/internal/api/auth"
 	v1 "github.com/ardikabs/hibernator/internal/api/v1"
 	"github.com/ardikabs/hibernator/internal/cost"
-	"github.com/ardikabs/hibernator/internal/executor"
-	"github.com/ardikabs/hibernator/internal/executor/ec2"
-	"github.com/ardikabs/hibernator/internal/executor/eks"
-	"github.com/ardikabs/hibernator/internal/executor/karpenter"
-	"github.com/ardikabs/hibernator/internal/executor/noop"
-	"github.com/ardikabs/hibernator/internal/executor/rds"
-	"github.com/ardikabs/hibernator/internal/executor/workloadscaler"
 	"github.com/ardikabs/hibernator/internal/restore"
 	"github.com/ardikabs/hibernator/internal/wellknown"
 )
-
-func defaultCostExecutorRegistry() *executor.Registry {
-	reg := executor.NewRegistry()
-	reg.Register(ec2.New())
-	reg.Register(rds.New())
-	reg.Register(eks.New())
-	reg.Register(karpenter.New())
-	reg.Register(workloadscaler.New())
-	reg.Register(noop.New())
-	return reg
-}
 
 // GetPlanCostProjection computes a best-effort AWS On-Demand cost savings projection
 // for a single HibernatePlan from its RestoreData, connectors, and schedule.

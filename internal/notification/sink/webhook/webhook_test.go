@@ -362,3 +362,220 @@ func TestWebhook_New_PanicsWithoutClient(t *testing.T) {
 		"webhook sink: an HTTP client is required (use WithHTTPClient)",
 		func() { New(nil) })
 }
+
+func TestSendWithCostSummaryProjection(t *testing.T) {
+	var rawBody []byte
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var err error
+		rawBody, err = io.ReadAll(r.Body)
+		require.NoError(t, err)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	cfg, _ := json.Marshal(config{URL: server.URL})
+	s := New(nil, WithHTTPClient(&http.Client{Timeout: 5 * time.Second}))
+
+	p := testPayload()
+	p.CostSummary = &sink.CostSummary{
+		Kind:                "projection",
+		Currency:            "USD",
+		HourlySavingsUSD:    12.50,
+		ProjectedWeeklyUSD:  600.00,
+		ProjectedMonthlyUSD: 2571.43,
+		CompletedTargets:    2,
+		EstimatedTargets:    2,
+		TotalTargets:        3,
+		Partial:             true,
+		Disclaimer:          "AWS On-Demand list prices",
+	}
+
+	_, err := s.Send(context.Background(), p, sink.SendOptions{Config: cfg})
+	require.NoError(t, err)
+
+	var receivedBody webhookBody
+	require.NoError(t, json.Unmarshal(rawBody, &receivedBody))
+	require.NotNil(t, receivedBody.Context.CostSummary)
+	cs := receivedBody.Context.CostSummary
+	assert.Equal(t, "projection", cs.Kind)
+	assert.Equal(t, "USD", cs.Currency)
+	assert.InDelta(t, 12.50, cs.HourlySavingsUSD, 0.001)
+	assert.InDelta(t, 600.00, cs.ProjectedWeeklyUSD, 0.001)
+	assert.InDelta(t, 2571.43, cs.ProjectedMonthlyUSD, 0.001)
+	assert.Equal(t, 2, cs.CompletedTargets)
+	assert.Equal(t, 2, cs.EstimatedTargets)
+	assert.Equal(t, 3, cs.TotalTargets)
+	assert.True(t, cs.Partial)
+	assert.Equal(t, "AWS On-Demand list prices", cs.Disclaimer)
+}
+
+func TestSendWithCostSummaryRealization(t *testing.T) {
+	var receivedBody webhookBody
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		require.NoError(t, json.Unmarshal(body, &receivedBody))
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	cfg, _ := json.Marshal(config{URL: server.URL})
+	s := New(nil, WithHTTPClient(&http.Client{Timeout: 5 * time.Second}))
+
+	p := testPayload()
+	p.Operation = string(hibernatorv1alpha1.OperationWakeUp)
+	p.CostSummary = &sink.CostSummary{
+		Kind:               "realization",
+		Currency:           "USD",
+		HourlySavingsUSD:   10.25,
+		EstimatedTargets:   3,
+		TotalTargets:       3,
+		HibernatedHours:    14.5,
+		RealizedSavingsUSD: 148.625,
+		Partial:            false,
+		Disclaimer:         "Best-effort AWS On-Demand list prices",
+	}
+
+	_, err := s.Send(context.Background(), p, sink.SendOptions{Config: cfg})
+	require.NoError(t, err)
+
+	require.NotNil(t, receivedBody.Context.CostSummary)
+	cs := receivedBody.Context.CostSummary
+	assert.Equal(t, "realization", cs.Kind)
+	assert.Equal(t, "USD", cs.Currency)
+	assert.InDelta(t, 10.25, cs.HourlySavingsUSD, 0.001)
+	assert.InDelta(t, 14.5, cs.HibernatedHours, 0.001)
+	assert.InDelta(t, 148.625, cs.RealizedSavingsUSD, 0.001)
+	assert.Equal(t, 3, cs.EstimatedTargets)
+	assert.Equal(t, 3, cs.TotalTargets)
+	assert.False(t, cs.Partial)
+	assert.Equal(t, "Best-effort AWS On-Demand list prices", cs.Disclaimer)
+}
+
+func TestSendWithoutCostSummary_OmitsField(t *testing.T) {
+	var rawBody []byte
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var err error
+		rawBody, err = io.ReadAll(r.Body)
+		require.NoError(t, err)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	cfg, _ := json.Marshal(config{URL: server.URL})
+	s := New(nil, WithHTTPClient(&http.Client{Timeout: 5 * time.Second}))
+
+	p := testPayload()
+	p.CostSummary = nil
+
+	_, err := s.Send(context.Background(), p, sink.SendOptions{Config: cfg})
+	require.NoError(t, err)
+	assert.NotContains(t, string(rawBody), "costSummary")
+}
+
+func TestSendWithTargetCost(t *testing.T) {
+	var rawBody []byte
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var err error
+		rawBody, err = io.ReadAll(r.Body)
+		require.NoError(t, err)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	cfg, _ := json.Marshal(config{URL: server.URL})
+	s := New(nil, WithHTTPClient(&http.Client{Timeout: 5 * time.Second}))
+
+	p := testPayload()
+	p.Targets = []sink.TargetInfo{
+		{
+			Name:     "eks-prod",
+			Executor: "eks",
+			State:    "Completed",
+			Cost: &sink.TargetCost{
+				Status:              "estimated",
+				HourlySavingsUSD:    4.50,
+				ProjectedMonthlyUSD: 900.00,
+			},
+		},
+		{
+			Name:     "rds-main",
+			Executor: "rds",
+			State:    "Completed",
+			Cost: &sink.TargetCost{
+				Status:             "partial",
+				HourlySavingsUSD:   2.25,
+				RealizedSavingsUSD: 27.00,
+			},
+		},
+		{
+			Name:     "custom-job",
+			Executor: "noop",
+			State:    "Completed",
+			Cost: &sink.TargetCost{
+				Status: "unsupported",
+			},
+		},
+		{
+			Name:     "ec2-no-cost",
+			Executor: "ec2",
+			State:    "Completed",
+			Cost:     nil,
+		},
+	}
+	p.TargetExecution = &sink.TargetInfo{
+		Name:     "eks-prod",
+		Executor: "eks",
+		State:    "Completed",
+		Cost: &sink.TargetCost{
+			Status:              "estimated",
+			HourlySavingsUSD:    4.50,
+			ProjectedMonthlyUSD: 900.00,
+		},
+	}
+
+	_, err := s.Send(context.Background(), p, sink.SendOptions{Config: cfg})
+	require.NoError(t, err)
+
+	var receivedBody webhookBody
+	require.NoError(t, json.Unmarshal(rawBody, &receivedBody))
+
+	require.Len(t, receivedBody.Context.Targets, 4)
+
+	require.NotNil(t, receivedBody.Context.Targets[0].Cost)
+	assert.Equal(t, "estimated", receivedBody.Context.Targets[0].Cost.Status)
+	assert.InDelta(t, 4.50, receivedBody.Context.Targets[0].Cost.HourlySavingsUSD, 0.001)
+	assert.InDelta(t, 900.00, receivedBody.Context.Targets[0].Cost.ProjectedMonthlyUSD, 0.001)
+	assert.Zero(t, receivedBody.Context.Targets[0].Cost.RealizedSavingsUSD)
+
+	require.NotNil(t, receivedBody.Context.Targets[1].Cost)
+	assert.Equal(t, "partial", receivedBody.Context.Targets[1].Cost.Status)
+	assert.InDelta(t, 2.25, receivedBody.Context.Targets[1].Cost.HourlySavingsUSD, 0.001)
+	assert.InDelta(t, 27.00, receivedBody.Context.Targets[1].Cost.RealizedSavingsUSD, 0.001)
+
+	require.NotNil(t, receivedBody.Context.Targets[2].Cost)
+	assert.Equal(t, "unsupported", receivedBody.Context.Targets[2].Cost.Status)
+	assert.Zero(t, receivedBody.Context.Targets[2].Cost.HourlySavingsUSD)
+
+	assert.Nil(t, receivedBody.Context.Targets[3].Cost)
+
+	require.NotNil(t, receivedBody.Context.TargetExecution)
+	require.NotNil(t, receivedBody.Context.TargetExecution.Cost)
+	assert.Equal(t, "estimated", receivedBody.Context.TargetExecution.Cost.Status)
+	assert.InDelta(t, 4.50, receivedBody.Context.TargetExecution.Cost.HourlySavingsUSD, 0.001)
+
+	var rawMap map[string]any
+	require.NoError(t, json.Unmarshal(rawBody, &rawMap))
+	ctxMap := rawMap["context"].(map[string]any)
+	rawTargets := ctxMap["targets"].([]any)
+	_, hasCost := rawTargets[3].(map[string]any)["cost"]
+	assert.False(t, hasCost, "nil cost field must be omitted from JSON")
+	unsupportedCost := rawTargets[2].(map[string]any)["cost"].(map[string]any)
+	assert.Equal(t, "unsupported", unsupportedCost["status"])
+	_, hasHourly := unsupportedCost["hourlySavingsUSD"]
+	assert.False(t, hasHourly, "zero hourlySavingsUSD must be omitted from JSON")
+}

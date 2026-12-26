@@ -145,7 +145,7 @@ func New(cfg Config) (*Server, error) {
 	}
 	costProjector := cfg.CostProjector
 	if costProjector == nil {
-		costProjector = cost.NewProjector(resolveCostPricer(cfg), defaultCostExecutorRegistry())
+		costProjector = cost.NewProjector(resolveCostPricer(cfg), cost.DefaultExecutorRegistry())
 	}
 	controllerVersion := version.FormatDisplayVersion(cfg.ControllerVersion)
 	if cfg.ControllerVersion == "" {

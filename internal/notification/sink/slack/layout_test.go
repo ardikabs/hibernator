@@ -6,13 +6,17 @@ Licensed under the Apache License, Version 2.0.
 package slack
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"text/template"
 	"time"
+
+	"github.com/Masterminds/sprig/v3"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -445,4 +449,331 @@ func TestSendTextIgnoresInvalidBlockLayout(t *testing.T) {
 	assert.Equal(t, "rendered:slack", payload["text"])
 	_, hasBlocks := payload["blocks"]
 	assert.False(t, hasBlocks)
+}
+
+func renderDefaultSlackTemplate(t *testing.T, p sink.Payload) string {
+	t.Helper()
+	fm := sprig.TxtFuncMap()
+	tmpl, err := template.New("default.gotmpl").Funcs(fm).ParseFS(sink.TemplateFS, "slack/default.gotmpl")
+	require.NoError(t, err)
+	var buf bytes.Buffer
+	require.NoError(t, tmpl.Execute(&buf, p))
+	return buf.String()
+}
+
+func TestFormatCostSummary(t *testing.T) {
+	t.Run("nil", func(t *testing.T) {
+		assert.Empty(t, formatCostSummary(nil))
+	})
+
+	t.Run("projection full with monthly", func(t *testing.T) {
+		got := formatCostSummary(&sink.CostSummary{
+			Kind:                "projection",
+			Currency:            "USD",
+			HourlySavingsUSD:    12.50,
+			ProjectedMonthlyUSD: 2571.43,
+			CompletedTargets:    2,
+			EstimatedTargets:    2,
+			TotalTargets:        2,
+		})
+		assert.Equal(t, "*Est. Savings Progress:* ~$12.50/hr (~$2571.43/mo) • 2/2 targets", got)
+	})
+
+	t.Run("projection partial without monthly uses estimatedTargets when completedTargets is zero", func(t *testing.T) {
+		got := formatCostSummary(&sink.CostSummary{
+			Kind:             "projection",
+			Currency:         "USD",
+			HourlySavingsUSD: 4.25,
+			EstimatedTargets: 1,
+			TotalTargets:     3,
+			Partial:          true,
+		})
+		assert.Equal(t, "*Est. Savings Progress:* ~$4.25/hr • 1/3 targets (partial)", got)
+	})
+
+	t.Run("realization full", func(t *testing.T) {
+		got := formatCostSummary(&sink.CostSummary{
+			Kind:               "realization",
+			Currency:           "USD",
+			HourlySavingsUSD:   10.25,
+			HibernatedHours:    14.5,
+			RealizedSavingsUSD: 148.625,
+		})
+		assert.Equal(t, "*Est. Savings Realized:* ~$148.62 over 14.5h (~$10.25/hr)", got)
+	})
+
+	t.Run("realization partial", func(t *testing.T) {
+		got := formatCostSummary(&sink.CostSummary{
+			Kind:               "realization",
+			Currency:           "USD",
+			HourlySavingsUSD:   10.00,
+			HibernatedHours:    2.0,
+			RealizedSavingsUSD: 20.00,
+			Partial:            true,
+		})
+		assert.Equal(t, "*Est. Savings Realized:* ~$20.00 over 2.0h (~$10.00/hr) (partial)", got)
+	})
+
+	t.Run("unknown kind", func(t *testing.T) {
+		assert.Empty(t, formatCostSummary(&sink.CostSummary{Kind: "other"}))
+	})
+}
+
+func TestLayoutComposerCostSummary(t *testing.T) {
+	cfg := config{BlockLayout: blockLayoutDefault, TimeDisplay: timeDisplayUTC, TimeLayout: defaultTimeLayout}
+
+	t.Run("nil cost summary emits no cost text", func(t *testing.T) {
+		p := testPayload()
+		p.CostSummary = nil
+		c := newLayoutComposer(p, cfg)
+
+		defaultJSON, err := json.Marshal(c.buildDefault())
+		require.NoError(t, err)
+		assert.NotContains(t, string(defaultJSON), "Est. Savings")
+
+		rootJSON, err := json.Marshal(c.buildThreadRoot())
+		require.NoError(t, err)
+		assert.NotContains(t, string(rootJSON), "Est. Savings")
+
+		p.Event = "ExecutionProgress"
+		p.TargetExecution = &sink.TargetInfo{Name: "rds-1", Executor: "rds", State: "Completed"}
+		progressJSON, err := json.Marshal(newLayoutComposer(p, cfg).buildProgress())
+		require.NoError(t, err)
+		assert.NotContains(t, string(progressJSON), "Est. Savings")
+	})
+
+	t.Run("projection appears in default, thread root, and progress reply", func(t *testing.T) {
+		p := testPayload()
+		p.Event = "ExecutionProgress"
+		p.TargetExecution = &sink.TargetInfo{Name: "rds-1", Executor: "rds", State: "Completed"}
+		p.CostSummary = &sink.CostSummary{
+			Kind:                "projection",
+			Currency:            "USD",
+			HourlySavingsUSD:    5.50,
+			ProjectedMonthlyUSD: 1100.00,
+			CompletedTargets:    1,
+			EstimatedTargets:    1,
+			TotalTargets:        2,
+			Partial:             true,
+		}
+		c := newLayoutComposer(p, cfg)
+
+		for _, blocks := range [][]any{
+			{c.buildDefault()},
+			{c.buildThreadRoot()},
+			{c.buildProgress()},
+		} {
+			raw, err := json.Marshal(blocks)
+			require.NoError(t, err)
+			assert.Contains(t, string(raw), "*Est. Savings Progress:* ~$5.50/hr (~$1100.00/mo) • 1/2 targets (partial)")
+		}
+	})
+
+	t.Run("realization with disclaimer appears in default and thread root", func(t *testing.T) {
+		p := testPayload()
+		p.Event = "Success"
+		p.Operation = "wakeup"
+		p.CostSummary = &sink.CostSummary{
+			Kind:               "realization",
+			Currency:           "USD",
+			HourlySavingsUSD:   8.00,
+			HibernatedHours:    10.0,
+			RealizedSavingsUSD: 80.00,
+			Disclaimer:         "AWS On-Demand list prices",
+		}
+		c := newLayoutComposer(p, cfg)
+
+		for _, blocks := range [][]any{
+			{c.buildDefault()},
+			{c.buildThreadRoot()},
+		} {
+			raw, err := json.Marshal(blocks)
+			require.NoError(t, err)
+			assert.Contains(t, string(raw), "*Est. Savings Realized:* ~$80.00 over 10.0h (~$8.00/hr)")
+			assert.Contains(t, string(raw), "_AWS On-Demand list prices_")
+		}
+
+		compactRaw, err := json.Marshal(c.buildCompact())
+		require.NoError(t, err)
+		assert.NotContains(t, string(compactRaw), "AWS On-Demand list prices")
+	})
+}
+
+func TestSlackDefaultTemplateCostSummary(t *testing.T) {
+	t.Run("nil omits cost text", func(t *testing.T) {
+		p := testPayload()
+		p.CostSummary = nil
+		out := renderDefaultSlackTemplate(t, p)
+		assert.NotContains(t, out, "Est. Savings")
+	})
+
+	t.Run("projection partial", func(t *testing.T) {
+		p := testPayload()
+		p.CostSummary = &sink.CostSummary{
+			Kind:                "projection",
+			Currency:            "USD",
+			HourlySavingsUSD:    3.75,
+			ProjectedMonthlyUSD: 750.00,
+			CompletedTargets:    1,
+			EstimatedTargets:    1,
+			TotalTargets:        2,
+			Partial:             true,
+		}
+		out := renderDefaultSlackTemplate(t, p)
+		assert.Contains(t, out, "*Est. Savings Progress:* ~$3.75/hr (~$750.00/mo) • 1/2 targets (partial)")
+	})
+
+	t.Run("realization with disclaimer", func(t *testing.T) {
+		p := testPayload()
+		p.Event = "Success"
+		p.Operation = "wakeup"
+		p.CostSummary = &sink.CostSummary{
+			Kind:               "realization",
+			Currency:           "USD",
+			HourlySavingsUSD:   6.00,
+			HibernatedHours:    12.5,
+			RealizedSavingsUSD: 75.00,
+			Disclaimer:         "Estimated using AWS On-Demand list prices",
+		}
+		out := renderDefaultSlackTemplate(t, p)
+		assert.Contains(t, out, "*Est. Savings Realized:* ~$75.00 over 12.5h (~$6.00/hr)")
+		assert.Contains(t, out, "_Estimated using AWS On-Demand list prices_")
+	})
+}
+
+func TestFormatTargetCostTag(t *testing.T) {
+	assert.Empty(t, formatTargetCostTag(nil))
+	assert.Empty(t, formatTargetCostTag(&sink.TargetCost{Status: "unsupported"}))
+	assert.Empty(t, formatTargetCostTag(&sink.TargetCost{Status: "no_data", HourlySavingsUSD: 0, RealizedSavingsUSD: 0}))
+	assert.Equal(t, "(~$4.50/hr)", formatTargetCostTag(&sink.TargetCost{Status: "estimated", HourlySavingsUSD: 4.50}))
+	assert.Equal(t, "(~$27.00)", formatTargetCostTag(&sink.TargetCost{Status: "estimated", HourlySavingsUSD: 2.25, RealizedSavingsUSD: 27.00}))
+}
+
+func TestTargetLinesWithCost(t *testing.T) {
+	targets := []sink.TargetInfo{
+		{
+			Name:     "eks-proj",
+			Executor: "eks",
+			State:    "Completed",
+			Message:  "scaled to zero",
+			Cost: &sink.TargetCost{
+				Status:           "estimated",
+				HourlySavingsUSD: 4.50,
+			},
+		},
+		{
+			Name:     "rds-real",
+			Executor: "rds",
+			State:    "Completed",
+			Cost: &sink.TargetCost{
+				Status:             "partial",
+				HourlySavingsUSD:   2.25,
+				RealizedSavingsUSD: 27.00,
+			},
+		},
+		{
+			Name:     "noop-unsup",
+			Executor: "noop",
+			State:    "Completed",
+			Message:  "done",
+			Cost: &sink.TargetCost{
+				Status: "unsupported",
+			},
+		},
+		{
+			Name:     "ec2-nil",
+			Executor: "ec2",
+			State:    "Completed",
+			Cost:     nil,
+		},
+	}
+
+	got := targetLines(targets, 10)
+	assert.Contains(t, got, "- eks-proj (eks) -> `Completed` (~$4.50/hr) — scaled to zero")
+	assert.Contains(t, got, "- rds-real (rds) -> `Completed` (~$27.00)")
+	assert.Contains(t, got, "- noop-unsup (noop) -> `Completed` — done")
+	assert.Contains(t, got, "- ec2-nil (ec2) -> `Completed`")
+	assert.NotContains(t, got, "unsupported")
+}
+
+func TestLayoutComposerProgressTargetCost(t *testing.T) {
+	cfg := config{BlockLayout: blockLayoutAuto, TimeDisplay: timeDisplayUTC, TimeLayout: defaultTimeLayout}
+
+	t.Run("hourly savings shown in progress detail fields", func(t *testing.T) {
+		p := testPayload()
+		p.Event = "ExecutionProgress"
+		p.TargetExecution = &sink.TargetInfo{
+			Name:     "eks-prod",
+			Executor: "eks",
+			State:    "Completed",
+			Cost: &sink.TargetCost{
+				Status:           "estimated",
+				HourlySavingsUSD: 3.25,
+			},
+		}
+		raw, err := json.Marshal(newLayoutComposer(p, cfg).buildProgress())
+		require.NoError(t, err)
+		assert.Contains(t, string(raw), "*Est. Target Savings:* ~$3.25/hr")
+	})
+
+	t.Run("nil or unsupported/zero omitted from progress detail fields", func(t *testing.T) {
+		for _, tc := range []*sink.TargetCost{nil, {Status: "unsupported"}, {Status: "no_data"}} {
+			p := testPayload()
+			p.Event = "ExecutionProgress"
+			p.TargetExecution = &sink.TargetInfo{
+				Name:     "eks-prod",
+				Executor: "eks",
+				State:    "Completed",
+				Cost:     tc,
+			}
+			raw, err := json.Marshal(newLayoutComposer(p, cfg).buildProgress())
+			require.NoError(t, err)
+			assert.NotContains(t, string(raw), "Est. Target Savings")
+		}
+	})
+}
+
+func TestSlackDefaultTemplateTargetCost(t *testing.T) {
+	p := testPayload()
+	p.Targets = []sink.TargetInfo{
+		{
+			Name:     "eks-proj",
+			Executor: "eks",
+			State:    "Completed",
+			Cost: &sink.TargetCost{
+				Status:           "estimated",
+				HourlySavingsUSD: 4.50,
+			},
+			Connector: sink.ConnectorInfo{Region: "us-east-1"},
+		},
+		{
+			Name:     "rds-real",
+			Executor: "rds",
+			State:    "Completed",
+			Cost: &sink.TargetCost{
+				Status:             "partial",
+				HourlySavingsUSD:   2.25,
+				RealizedSavingsUSD: 27.00,
+			},
+		},
+		{
+			Name:     "noop-unsup",
+			Executor: "noop",
+			State:    "Completed",
+			Cost:     &sink.TargetCost{Status: "unsupported"},
+		},
+		{
+			Name:     "ec2-nil",
+			Executor: "ec2",
+			State:    "Completed",
+			Cost:     nil,
+		},
+	}
+
+	out := renderDefaultSlackTemplate(t, p)
+	assert.Contains(t, out, "• eks-proj (eks): Completed (~$4.50/hr) | Region: us-east-1")
+	assert.Contains(t, out, "• rds-real (rds): Completed (~$27.00)")
+	assert.Contains(t, out, "• noop-unsup (noop): Completed\n")
+	assert.Contains(t, out, "• ec2-nil (ec2): Completed\n")
+	assert.NotContains(t, out, "unsupported")
 }

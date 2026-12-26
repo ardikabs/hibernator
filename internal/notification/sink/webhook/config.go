@@ -58,6 +58,8 @@ type webhookContext struct {
 	ErrorMessage string `json:"errorMessage,omitempty"`
 	// RetryCount is the current retry attempt number (Recovery/Failure only).
 	RetryCount int32 `json:"retryCount,omitempty"`
+	// CostSummary carries best-effort cost projection or cycle realization figures.
+	CostSummary *webhookCostSummary `json:"costSummary,omitempty"`
 	// SinkName is the human-readable name of the sink being dispatched to.
 	SinkName string `json:"sinkName"`
 	// SinkType is the sink provider type (e.g., "slack", "telegram", "webhook").
@@ -89,6 +91,21 @@ type webhookTargetInfo struct {
 	Message string `json:"message,omitempty"`
 	// Connector carries resolved connector metadata.
 	Connector webhookConnectorInfo `json:"connector,omitempty"`
+	// Cost carries compact best-effort cost figures for this target.
+	Cost *webhookTargetCost `json:"cost,omitempty"`
+}
+
+// webhookTargetCost is the DTO representation of compact best-effort cost figures
+// for a single target in webhook JSON payloads.
+type webhookTargetCost struct {
+	// Status is the target's cost-estimation coverage: "estimated", "partial", "no_data", or "unsupported".
+	Status string `json:"status"`
+	// HourlySavingsUSD is the target's estimated hourly compute savings.
+	HourlySavingsUSD float64 `json:"hourlySavingsUSD,omitempty"`
+	// ProjectedMonthlyUSD is the target's projected monthly savings (projection only).
+	ProjectedMonthlyUSD float64 `json:"projectedMonthlyUSD,omitempty"`
+	// RealizedSavingsUSD is the target's estimated realized savings for the completed cycle (realization only).
+	RealizedSavingsUSD float64 `json:"realizedSavingsUSD,omitempty"`
 }
 
 // webhookConnectorInfo is the DTO representation of connector metadata
@@ -110,6 +127,35 @@ type webhookConnectorInfo struct {
 	ClusterName string `json:"clusterName,omitempty"`
 }
 
+// webhookCostSummary is the DTO representation of best-effort cost projection
+// or cycle realization figures for webhook JSON payloads.
+type webhookCostSummary struct {
+	// Kind is "projection" (during/after shutdown) or "realization" (after wakeup).
+	Kind string `json:"kind"`
+	// Currency is the rate card currency code (e.g., "USD").
+	Currency string `json:"currency"`
+	// HourlySavingsUSD is the estimated hourly compute savings across completed estimable targets (projection) or all estimable targets (realization).
+	HourlySavingsUSD float64 `json:"hourlySavingsUSD"`
+	// ProjectedWeeklyUSD is HourlySavingsUSD multiplied by scheduled off-hours per week (projection only).
+	ProjectedWeeklyUSD float64 `json:"projectedWeeklyUSD,omitempty"`
+	// ProjectedMonthlyUSD is ProjectedWeeklyUSD scaled to a 30-day month (projection only).
+	ProjectedMonthlyUSD float64 `json:"projectedMonthlyUSD,omitempty"`
+	// CompletedTargets is the number of targets in Completed state (projection only).
+	CompletedTargets int `json:"completedTargets,omitempty"`
+	// EstimatedTargets is the number of targets with priced compute units included in HourlySavingsUSD.
+	EstimatedTargets int `json:"estimatedTargets"`
+	// TotalTargets is the total number of targets in the plan.
+	TotalTargets int `json:"totalTargets"`
+	// HibernatedHours is the actual elapsed duration of the completed hibernation cycle in hours (realization only).
+	HibernatedHours float64 `json:"hibernatedHours,omitempty"`
+	// RealizedSavingsUSD is HourlySavingsUSD multiplied by HibernatedHours (realization only).
+	RealizedSavingsUSD float64 `json:"realizedSavingsUSD,omitempty"`
+	// Partial is true when some targets are unsupported, unpriced, or priced with fallback/incomplete region data.
+	Partial bool `json:"partial,omitempty"`
+	// Disclaimer is a short best-effort note clarifying On-Demand list price assumptions.
+	Disclaimer string `json:"disclaimer,omitempty"`
+}
+
 // toWebhookContext converts a sink.Payload to the webhook-specific DTO.
 func toWebhookContext(p sink.Payload) webhookContext {
 	targets := make([]webhookTargetInfo, len(p.Targets))
@@ -120,6 +166,24 @@ func toWebhookContext(p sink.Payload) webhookContext {
 	if p.TargetExecution != nil {
 		te := toWebhookTargetInfo(*p.TargetExecution)
 		targetExec = &te
+	}
+	var costSummary *webhookCostSummary
+	if p.CostSummary != nil {
+		cs := webhookCostSummary{
+			Kind:                p.CostSummary.Kind,
+			Currency:            p.CostSummary.Currency,
+			HourlySavingsUSD:    p.CostSummary.HourlySavingsUSD,
+			ProjectedWeeklyUSD:  p.CostSummary.ProjectedWeeklyUSD,
+			ProjectedMonthlyUSD: p.CostSummary.ProjectedMonthlyUSD,
+			CompletedTargets:    p.CostSummary.CompletedTargets,
+			EstimatedTargets:    p.CostSummary.EstimatedTargets,
+			TotalTargets:        p.CostSummary.TotalTargets,
+			HibernatedHours:     p.CostSummary.HibernatedHours,
+			RealizedSavingsUSD:  p.CostSummary.RealizedSavingsUSD,
+			Partial:             p.CostSummary.Partial,
+			Disclaimer:          p.CostSummary.Disclaimer,
+		}
+		costSummary = &cs
 	}
 	return webhookContext{
 		Plan: webhookPlanInfo{
@@ -138,6 +202,7 @@ func toWebhookContext(p sink.Payload) webhookContext {
 		TargetExecution: targetExec,
 		ErrorMessage:    p.ErrorMessage,
 		RetryCount:      p.RetryCount,
+		CostSummary:     costSummary,
 		SinkName:        p.SinkName,
 		SinkType:        p.SinkType,
 	}
@@ -145,6 +210,15 @@ func toWebhookContext(p sink.Payload) webhookContext {
 
 // toWebhookTargetInfo converts a sink.TargetInfo to the webhook-specific DTO.
 func toWebhookTargetInfo(t sink.TargetInfo) webhookTargetInfo {
+	var cost *webhookTargetCost
+	if t.Cost != nil {
+		cost = &webhookTargetCost{
+			Status:              t.Cost.Status,
+			HourlySavingsUSD:    t.Cost.HourlySavingsUSD,
+			ProjectedMonthlyUSD: t.Cost.ProjectedMonthlyUSD,
+			RealizedSavingsUSD:  t.Cost.RealizedSavingsUSD,
+		}
+	}
 	return webhookTargetInfo{
 		Name:     t.Name,
 		Executor: t.Executor,
@@ -159,5 +233,6 @@ func toWebhookTargetInfo(t sink.TargetInfo) webhookTargetInfo {
 			Region:      t.Connector.Region,
 			ClusterName: t.Connector.ClusterName,
 		},
+		Cost: cost,
 	}
 }

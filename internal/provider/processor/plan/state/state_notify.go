@@ -10,10 +10,19 @@ import (
 	"slices"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+
 	hibernatorv1alpha1 "github.com/ardikabs/hibernator/api/v1alpha1"
+	"github.com/ardikabs/hibernator/internal/cost"
 	"github.com/ardikabs/hibernator/internal/notification"
+	"github.com/ardikabs/hibernator/internal/restore"
 	"github.com/samber/lo"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+)
+
+const (
+	costProjectionDisclaimer  = "Best-effort estimate based on AWS On-Demand compute list prices."
+	costRealizationDisclaimer = "Best-effort estimate based on AWS On-Demand compute list prices (excludes storage, snapshots, and discounts)."
 )
 
 // notifyHook returns a HookFunc that dispatches notifications for the given event.
@@ -38,7 +47,8 @@ func (s *state) notifyHook(event hibernatorv1alpha1.NotificationEvent, payloadFn
 
 	return func(ctx context.Context, plan *hibernatorv1alpha1.HibernatePlan) error {
 		payload := payloadFn(plan)
-		enrichConnectorInfo(ctx, s.APIReader, plan.Namespace, payload.Targets)
+		connectors := enrichConnectorInfo(ctx, s.APIReader, plan.Namespace, payload.Targets)
+		s.enrichCostSummary(ctx, plan, &payload, connectors)
 		for i := range notifications {
 			submitForNotification(ctx, s.Notifier, &notifications[i], event, payload)
 		}
@@ -177,9 +187,16 @@ func buildPayload(plan *hibernatorv1alpha1.HibernatePlan, event hibernatorv1alph
 
 // enrichConnectorInfo populates cloud-specific fields on each target's
 // ConnectorInfo by reading the referenced CloudProvider or K8SCluster
-// resources. Errors are silently ignored — connector metadata is best-effort
-// for notification rendering.
-func enrichConnectorInfo(ctx context.Context, reader client.Reader, namespace string, targets []notification.TargetInfo) {
+// resources, and returns a cost.ConnectorLookup built from those same reads
+// so cost projection needs no duplicate Kubernetes API calls. Errors are
+// silently ignored — connector metadata is best-effort for notification
+// rendering.
+func enrichConnectorInfo(ctx context.Context, reader client.Reader, namespace string, targets []notification.TargetInfo) cost.ConnectorLookup {
+	var lookup cost.ConnectorLookup
+	if reader == nil {
+		return lookup
+	}
+
 	for i := range targets {
 		ci := &targets[i].Connector
 		if ci.Kind == "" || ci.Name == "" {
@@ -187,6 +204,7 @@ func enrichConnectorInfo(ctx context.Context, reader client.Reader, namespace st
 		}
 
 		ns := namespace
+		key := ns + "/" + ci.Name
 		switch ci.Kind {
 		case "CloudProvider":
 			var cp hibernatorv1alpha1.CloudProvider
@@ -197,6 +215,12 @@ func enrichConnectorInfo(ctx context.Context, reader client.Reader, namespace st
 			if cp.Spec.AWS != nil {
 				ci.AccountID = cp.Spec.AWS.AccountId
 				ci.Region = cp.Spec.AWS.Region
+				if cp.Spec.AWS.Region != "" {
+					if lookup.CloudProviderRegions == nil {
+						lookup.CloudProviderRegions = make(map[string]string)
+					}
+					lookup.CloudProviderRegions[key] = cp.Spec.AWS.Region
+				}
 			}
 
 		case "K8SCluster":
@@ -204,6 +228,11 @@ func enrichConnectorInfo(ctx context.Context, reader client.Reader, namespace st
 			if err := reader.Get(ctx, client.ObjectKey{Namespace: ns, Name: ci.Name}, &kc); err != nil {
 				continue
 			}
+			if lookup.K8SClusters == nil {
+				lookup.K8SClusters = make(map[string]cost.K8SClusterRegionRef)
+			}
+			lookup.K8SClusters[key] = cost.K8SClusterRegionFromCRD(&kc)
+
 			if kc.Spec.EKS != nil {
 				ci.ClusterName = kc.Spec.EKS.Name
 				ci.Region = kc.Spec.EKS.Region
@@ -227,12 +256,104 @@ func enrichConnectorInfo(ctx context.Context, reader client.Reader, namespace st
 					if cp.Spec.AWS != nil {
 						ci.AccountID = cp.Spec.AWS.AccountId
 						ci.Region = lo.Ternary(ci.Region == "", cp.Spec.AWS.Region, ci.Region)
+						if cp.Spec.AWS.Region != "" {
+							if lookup.CloudProviderRegions == nil {
+								lookup.CloudProviderRegions = make(map[string]string)
+							}
+							lookup.CloudProviderRegions[provNS+"/"+kc.Spec.ProviderRef.Name] = cp.Spec.AWS.Region
+						}
 					}
 
 					// TODO: handle GCP provider fields if needed
 				}
 			}
 		}
+	}
+
+	return lookup
+}
+
+// enrichCostSummary attaches a best-effort CostSummary to payload for shutdown
+// progress/success projections and wakeup success cycle realizations. It is a
+// no-op when the projector or API reader is nil, for all other event/operation
+// pairs, or if the restore ConfigMap cannot be read.
+func (s *state) enrichCostSummary(ctx context.Context, plan *hibernatorv1alpha1.HibernatePlan, payload *notification.Payload, connectors cost.ConnectorLookup) {
+	if s.CostProjector == nil || s.APIReader == nil || plan == nil || payload == nil {
+		return
+	}
+
+	event := hibernatorv1alpha1.NotificationEvent(payload.Event)
+	op := hibernatorv1alpha1.PlanOperation(payload.Operation)
+
+	switch {
+	case op == hibernatorv1alpha1.OperationHibernate && (event == hibernatorv1alpha1.EventExecutionProgress || event == hibernatorv1alpha1.EventSuccess):
+		completed := make(map[string]struct{})
+		for _, exec := range plan.Status.Executions {
+			if exec.State == hibernatorv1alpha1.StateCompleted {
+				completed[exec.Target] = struct{}{}
+			}
+		}
+		if len(completed) == 0 {
+			return
+		}
+
+		var cm corev1.ConfigMap
+		if err := s.APIReader.Get(ctx, client.ObjectKey{Namespace: plan.Namespace, Name: restore.GetRestoreConfigMap(plan.Name)}, &cm); err != nil {
+			s.Log.V(1).Info("unable to read restore ConfigMap for cost projection", "plan", client.ObjectKeyFromObject(plan), "error", err)
+			return
+		}
+
+		summary := s.CostProjector.ProjectProgress(plan, &cm, connectors, completed, s.Clock.Now())
+		applyOperationCostSummary(payload, summary, costProjectionDisclaimer)
+
+	case op == hibernatorv1alpha1.OperationWakeUp && event == hibernatorv1alpha1.EventSuccess:
+		var cm corev1.ConfigMap
+		if err := s.APIReader.Get(ctx, client.ObjectKey{Namespace: plan.Namespace, Name: restore.GetRestoreConfigMap(plan.Name)}, &cm); err != nil {
+			s.Log.V(1).Info("unable to read restore ConfigMap for cycle realization", "plan", client.ObjectKeyFromObject(plan), "error", err)
+			return
+		}
+
+		summary := s.CostProjector.ProjectCycleRealization(plan, &cm, connectors, plan.Status.CurrentCycleID, s.Clock.Now())
+		applyOperationCostSummary(payload, summary, costRealizationDisclaimer)
+	}
+}
+
+func applyOperationCostSummary(payload *notification.Payload, summary *cost.OperationCostSummary, disclaimer string) {
+	if summary == nil {
+		return
+	}
+	payload.CostSummary = toNotificationCostSummary(summary, disclaimer)
+	for i := range payload.Targets {
+		tc, ok := summary.Targets[payload.Targets[i].Name]
+		if !ok {
+			continue
+		}
+		payload.Targets[i].Cost = &notification.TargetCost{
+			Status:              string(tc.Status),
+			HourlySavingsUSD:    tc.HourlySavingsUSD,
+			ProjectedMonthlyUSD: tc.ProjectedMonthlyUSD,
+			RealizedSavingsUSD:  tc.RealizedSavingsUSD,
+		}
+	}
+}
+
+func toNotificationCostSummary(summary *cost.OperationCostSummary, disclaimer string) *notification.CostSummary {
+	if summary == nil {
+		return nil
+	}
+	return &notification.CostSummary{
+		Kind:                string(summary.Kind),
+		Currency:            summary.Currency,
+		HourlySavingsUSD:    summary.HourlySavingsUSD,
+		ProjectedWeeklyUSD:  summary.ProjectedWeeklyUSD,
+		ProjectedMonthlyUSD: summary.ProjectedMonthlyUSD,
+		CompletedTargets:    summary.CompletedTargets,
+		EstimatedTargets:    summary.EstimatedTargets,
+		TotalTargets:        summary.TotalTargets,
+		HibernatedHours:     summary.HibernatedHours,
+		RealizedSavingsUSD:  summary.RealizedSavingsUSD,
+		Partial:             summary.Partial,
+		Disclaimer:          disclaimer,
 	}
 }
 
@@ -258,14 +379,24 @@ func (s *state) executionProgressPostHook(
 
 	return func(ctx context.Context, plan *hibernatorv1alpha1.HibernatePlan) error {
 		payload := buildPayload(plan, hibernatorv1alpha1.EventExecutionProgress, s.Clock.Now)
-		enrichConnectorInfo(ctx, s.APIReader, plan.Namespace, payload.Targets)
 
-		for _, target := range payload.Targets {
+		changed := make([]int, 0, len(payload.Targets))
+		for i, target := range payload.Targets {
 			prev, ok := prevSnapshot[target.Name]
 			if ok && prev.State == hibernatorv1alpha1.ExecutionState(target.State) {
 				continue
 			}
+			changed = append(changed, i)
+		}
+		if len(changed) == 0 {
+			return nil
+		}
 
+		connectors := enrichConnectorInfo(ctx, s.APIReader, plan.Namespace, payload.Targets)
+		s.enrichCostSummary(ctx, plan, &payload, connectors)
+
+		for _, idx := range changed {
+			target := payload.Targets[idx]
 			payload.TargetExecution = &target
 			for i := range notifications {
 				submitForNotification(ctx, s.Notifier, &notifications[i], hibernatorv1alpha1.EventExecutionProgress, payload)

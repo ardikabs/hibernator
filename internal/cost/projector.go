@@ -163,6 +163,40 @@ type PlanSummary struct {
 	PricingPartial bool `json:"pricingPartial,omitempty"`
 }
 
+// OperationCostKind distinguishes forward-looking projections from completed-cycle realizations.
+type OperationCostKind string
+
+const (
+	OperationCostKindProjection  OperationCostKind = "projection"
+	OperationCostKindRealization OperationCostKind = "realization"
+)
+
+// TargetCostSummary carries compact per-target cost figures without SKU-level
+// unit details, suitable for notification payloads.
+type TargetCostSummary struct {
+	Target              string
+	Status              TargetStatus
+	HourlySavingsUSD    float64
+	ProjectedMonthlyUSD float64
+	RealizedSavingsUSD  float64
+}
+
+// OperationCostSummary carries cost figures attached to lifecycle notifications.
+type OperationCostSummary struct {
+	Kind                OperationCostKind            `json:"kind"`
+	Currency            string                       `json:"currency"`
+	HourlySavingsUSD    float64                      `json:"hourlySavingsUSD"`
+	ProjectedWeeklyUSD  float64                      `json:"projectedWeeklyUSD,omitempty"`
+	ProjectedMonthlyUSD float64                      `json:"projectedMonthlyUSD,omitempty"`
+	CompletedTargets    int                          `json:"completedTargets,omitempty"`
+	EstimatedTargets    int                          `json:"estimatedTargets"`
+	TotalTargets        int                          `json:"totalTargets"`
+	HibernatedHours     float64                      `json:"hibernatedHours,omitempty"`
+	RealizedSavingsUSD  float64                      `json:"realizedSavingsUSD,omitempty"`
+	Partial             bool                         `json:"partial,omitempty"`
+	Targets             map[string]TargetCostSummary `json:"targets,omitempty"`
+}
+
 // K8SClusterRegionRef holds only the minimal region/provider fields needed from
 // a K8SCluster to resolve target pricing regions without caching full K8s objects.
 type K8SClusterRegionRef struct {
@@ -401,6 +435,191 @@ func SummarizePlan(proj PlanProjection) *PlanSummary {
 		DataFreshness:       proj.DataFreshness,
 		PricingPartial:      proj.PricingData.Status != PricingStatusReady,
 	}
+}
+
+// ProjectProgress computes a forward-looking cost savings projection scoped to
+// completedTargets (or all plan targets when completedTargets is nil).
+// Returns nil when no completed target yields a positive hourly savings estimate.
+func (p *Projector) ProjectProgress(
+	plan *hibernatorv1alpha1.HibernatePlan,
+	cm *corev1.ConfigMap,
+	connectors ConnectorLookup,
+	completedTargets map[string]struct{},
+	now time.Time,
+) *OperationCostSummary {
+	if plan == nil || len(plan.Spec.Targets) == 0 {
+		return nil
+	}
+
+	agg := p.projectTargets(plan, cm, connectors, "")
+
+	var (
+		completedCount   int
+		estimatedTargets int
+		totalHourly      float64
+		partial          bool
+	)
+	for _, tp := range agg.targets {
+		if completedTargets != nil {
+			if _, ok := completedTargets[tp.Target]; !ok {
+				continue
+			}
+		}
+		completedCount++
+		if (tp.Status == TargetStatusEstimated || tp.Status == TargetStatusPartial) && tp.HourlySavingsUSD > 0 {
+			estimatedTargets++
+			totalHourly += tp.HourlySavingsUSD
+			if tp.Status == TargetStatusPartial {
+				partial = true
+			}
+		} else {
+			partial = true
+		}
+	}
+	if completedCount == 0 || estimatedTargets == 0 || totalHourly <= 0 {
+		return nil
+	}
+	if agg.pricingData.Status != PricingStatusReady {
+		partial = true
+	}
+
+	weeklyOffHours := computeScheduledOffHoursPerWeek(plan.Spec.Schedule, now)
+	monthlyFactor := daysPerMonth / 7.0
+	targetSummaries := make(map[string]TargetCostSummary, completedCount)
+	for _, tp := range agg.targets {
+		if completedTargets != nil {
+			if _, ok := completedTargets[tp.Target]; !ok {
+				continue
+			}
+		}
+		hourly := RoundFloat(tp.HourlySavingsUSD, 4)
+		monthly := 0.0
+		if tp.HourlySavingsUSD > 0 {
+			monthly = RoundFloat(tp.HourlySavingsUSD*weeklyOffHours*monthlyFactor, 2)
+		}
+		targetSummaries[tp.Target] = TargetCostSummary{
+			Target:              tp.Target,
+			Status:              tp.Status,
+			HourlySavingsUSD:    hourly,
+			ProjectedMonthlyUSD: monthly,
+		}
+	}
+
+	return &OperationCostSummary{
+		Kind:                OperationCostKindProjection,
+		Currency:            p.pricer.Currency(),
+		HourlySavingsUSD:    RoundFloat(totalHourly, 4),
+		ProjectedWeeklyUSD:  RoundFloat(totalHourly*weeklyOffHours, 2),
+		ProjectedMonthlyUSD: RoundFloat(totalHourly*weeklyOffHours*monthlyFactor, 2),
+		CompletedTargets:    completedCount,
+		EstimatedTargets:    estimatedTargets,
+		TotalTargets:        len(plan.Spec.Targets),
+		Partial:             partial,
+		Targets:             targetSummaries,
+	}
+}
+
+// ProjectCycleRealization computes realized cost savings for a hibernation cycle
+// from plan.Status.ExecutionHistory. If cycleID is empty and history is non-empty,
+// the most recent cycle is used. Returns nil when no target is estimable or when
+// the cycle has no shutdown timestamp.
+func (p *Projector) ProjectCycleRealization(
+	plan *hibernatorv1alpha1.HibernatePlan,
+	cm *corev1.ConfigMap,
+	connectors ConnectorLookup,
+	cycleID string,
+	now time.Time,
+) *OperationCostSummary {
+	if plan == nil || len(plan.Spec.Targets) == 0 {
+		return nil
+	}
+
+	agg := p.projectTargets(plan, cm, connectors, "")
+	if agg.estimatedTargets == 0 || agg.totalHourly <= 0 {
+		return nil
+	}
+
+	cycle := findExecutionCycle(plan.Status.ExecutionHistory, cycleID)
+	if cycle == nil || cycle.ShutdownExecution == nil {
+		return nil
+	}
+
+	var start time.Time
+	switch {
+	case cycle.ShutdownExecution.EndTime != nil && !cycle.ShutdownExecution.EndTime.IsZero():
+		start = cycle.ShutdownExecution.EndTime.Time
+	case !cycle.ShutdownExecution.StartTime.IsZero():
+		start = cycle.ShutdownExecution.StartTime.Time
+	default:
+		return nil
+	}
+
+	end := now
+	if cycle.WakeupExecution != nil {
+		switch {
+		case !cycle.WakeupExecution.StartTime.IsZero():
+			end = cycle.WakeupExecution.StartTime.Time
+		case cycle.WakeupExecution.EndTime != nil && !cycle.WakeupExecution.EndTime.IsZero():
+			end = cycle.WakeupExecution.EndTime.Time
+		}
+	}
+
+	hours := end.Sub(start).Hours()
+	if hours < 0 {
+		hours = 0
+	}
+
+	partial := agg.estimatedTargets < len(plan.Spec.Targets) || agg.pricingData.Status != PricingStatusReady
+	if !partial {
+		for _, tp := range agg.targets {
+			if tp.Status == TargetStatusPartial {
+				partial = true
+				break
+			}
+		}
+	}
+
+	targetSummaries := make(map[string]TargetCostSummary, len(agg.targets))
+	for _, tp := range agg.targets {
+		hourly := RoundFloat(tp.HourlySavingsUSD, 4)
+		realized := 0.0
+		if tp.HourlySavingsUSD > 0 {
+			realized = RoundFloat(tp.HourlySavingsUSD*hours, 2)
+		}
+		targetSummaries[tp.Target] = TargetCostSummary{
+			Target:             tp.Target,
+			Status:             tp.Status,
+			HourlySavingsUSD:   hourly,
+			RealizedSavingsUSD: realized,
+		}
+	}
+
+	return &OperationCostSummary{
+		Kind:               OperationCostKindRealization,
+		Currency:           p.pricer.Currency(),
+		HourlySavingsUSD:   RoundFloat(agg.totalHourly, 4),
+		EstimatedTargets:   agg.estimatedTargets,
+		TotalTargets:       len(plan.Spec.Targets),
+		HibernatedHours:    RoundFloat(hours, 2),
+		RealizedSavingsUSD: RoundFloat(agg.totalHourly*hours, 2),
+		Partial:            partial,
+		Targets:            targetSummaries,
+	}
+}
+
+func findExecutionCycle(history []hibernatorv1alpha1.ExecutionCycle, cycleID string) *hibernatorv1alpha1.ExecutionCycle {
+	if len(history) == 0 {
+		return nil
+	}
+	if cycleID == "" {
+		return &history[len(history)-1]
+	}
+	for i := range history {
+		if history[i].CycleID == cycleID {
+			return &history[i]
+		}
+	}
+	return nil
 }
 
 // aggregatePricingData folds the per-target region data states into one plan

@@ -110,11 +110,21 @@ The configuration must be in a JSON object stored under `config` key in secret r
 {{ if .ErrorMessage -}}
 *Error:* {{ .ErrorMessage }}
 {{ end -}}
+{{ if .CostSummary -}}
+{{ if eq .CostSummary.Kind "projection" -}}
+*Est. Savings Progress:* ~${{ printf "%.2f" .CostSummary.HourlySavingsUSD }}/hr{{ if gt .CostSummary.ProjectedMonthlyUSD 0.0 }} (~${{ printf "%.2f" .CostSummary.ProjectedMonthlyUSD }}/mo){{ end }} • {{ if gt .CostSummary.CompletedTargets 0 }}{{ .CostSummary.CompletedTargets }}{{ else }}{{ .CostSummary.EstimatedTargets }}{{ end }}/{{ .CostSummary.TotalTargets }} targets{{ if .CostSummary.Partial }} (partial){{ end }}
+{{ else if eq .CostSummary.Kind "realization" -}}
+*Est. Savings Realized:* ~${{ printf "%.2f" .CostSummary.RealizedSavingsUSD }} over {{ printf "%.1f" .CostSummary.HibernatedHours }}h (~${{ printf "%.2f" .CostSummary.HourlySavingsUSD }}/hr){{ if .CostSummary.Partial }} (partial){{ end }}
+{{ end -}}
+{{ if .CostSummary.Disclaimer -}}
+_{{ .CostSummary.Disclaimer }}_
+{{ end -}}
+{{ end -}}
 *Timestamp:* {{ .Timestamp | date "2006-01-02 15:04:05 MST" }}
 {{ if .Targets -}}
 *Targets:*
 {{ range .Targets -}}
-• {{ .Name }} ({{ .Executor }}): {{ .State }}{{ if .Connector.AccountID }} | Account: {{ .Connector.AccountID }}{{ end }}{{ if .Connector.ClusterName }} | Cluster: {{ .Connector.ClusterName }}{{ end }}{{ if .Connector.Region }} | Region: {{ .Connector.Region }}{{ end }}
+• {{ .Name }} ({{ .Executor }}): {{ .State }}{{ if .Cost }}{{ if gt .Cost.RealizedSavingsUSD 0.0 }} (~${{ printf "%.2f" .Cost.RealizedSavingsUSD }}){{ else if gt .Cost.HourlySavingsUSD 0.0 }} (~${{ printf "%.2f" .Cost.HourlySavingsUSD }}/hr){{ end }}{{ end }}{{ if .Connector.AccountID }} | Account: {{ .Connector.AccountID }}{{ end }}{{ if .Connector.ClusterName }} | Cluster: {{ .Connector.ClusterName }}{{ end }}{{ if .Connector.Region }} | Region: {{ .Connector.Region }}{{ end }}
 {{ end -}}
 {{ end }}
 ```
@@ -205,11 +215,21 @@ The configuration must be in a JSON object stored under `config` key in secret r
 {{ if .ErrorMessage -}}
 <b>Error:</b> {{ .ErrorMessage | escapeHTML }}
 {{ end -}}
+{{ if .CostSummary -}}
+{{ if eq .CostSummary.Kind "projection" -}}
+<b>Est. Savings Progress:</b> ~${{ printf "%.2f" .CostSummary.HourlySavingsUSD }}/hr{{ if gt .CostSummary.ProjectedMonthlyUSD 0.0 }} (~${{ printf "%.2f" .CostSummary.ProjectedMonthlyUSD }}/mo){{ end }} • {{ if gt .CostSummary.CompletedTargets 0 }}{{ .CostSummary.CompletedTargets }}{{ else }}{{ .CostSummary.EstimatedTargets }}{{ end }}/{{ .CostSummary.TotalTargets }} targets{{ if .CostSummary.Partial }} (partial){{ end }}
+{{ else if eq .CostSummary.Kind "realization" -}}
+<b>Est. Savings Realized:</b> ~${{ printf "%.2f" .CostSummary.RealizedSavingsUSD }} over {{ printf "%.1f" .CostSummary.HibernatedHours }}h (~${{ printf "%.2f" .CostSummary.HourlySavingsUSD }}/hr){{ if .CostSummary.Partial }} (partial){{ end }}
+{{ end -}}
+{{ if .CostSummary.Disclaimer -}}
+<i>{{ .CostSummary.Disclaimer | escapeHTML }}</i>
+{{ end -}}
+{{ end -}}
 <b>Timestamp:</b> {{ .Timestamp | date "2006-01-02 15:04:05 MST" | escapeHTML }}
 {{ if .Targets -}}
 <b>Targets:</b>
 {{ range .Targets -}}
-• {{ .Name | escapeHTML }} ({{ .Executor | escapeHTML }}): {{ .State | escapeHTML }}{{ if .Connector.AccountID }} | Account: {{ .Connector.AccountID | escapeHTML }}{{ end }}{{ if .Connector.ClusterName }} | Cluster: {{ .Connector.ClusterName | escapeHTML }}{{ end }}{{ if .Connector.Region }} | Region: {{ .Connector.Region | escapeHTML }}{{ end }}
+• {{ .Name | escapeHTML }} ({{ .Executor | escapeHTML }}): {{ .State | escapeHTML }}{{ if .Cost }}{{ if gt .Cost.RealizedSavingsUSD 0.0 }} (~${{ printf "%.2f" .Cost.RealizedSavingsUSD }}){{ else if gt .Cost.HourlySavingsUSD 0.0 }} (~${{ printf "%.2f" .Cost.HourlySavingsUSD }}/hr){{ end }}{{ end }}{{ if .Connector.AccountID }} | Account: {{ .Connector.AccountID | escapeHTML }}{{ end }}{{ if .Connector.ClusterName }} | Cluster: {{ .Connector.ClusterName | escapeHTML }}{{ end }}{{ if .Connector.Region }} | Region: {{ .Connector.Region | escapeHTML }}{{ end }}
 {{ end -}}
 {{ end }}
 ```
@@ -279,6 +299,12 @@ The configuration must be in a JSON object stored under `config` key in secret r
           "projectId": "<projectId>",
           "region": "<region>",
           "clusterName": "<clusterName>"
+        },
+        "cost": {
+          "status": "<status>",
+          "hourlySavingsUSD": 0.0,
+          "projectedMonthlyUSD": 0.0,
+          "realizedSavingsUSD": 0.0
         }
       }
     ],
@@ -295,10 +321,30 @@ The configuration must be in a JSON object stored under `config` key in secret r
         "projectId": "<projectId>",
         "region": "<region>",
         "clusterName": "<clusterName>"
+      },
+      "cost": {
+        "status": "<status>",
+        "hourlySavingsUSD": 0.0,
+        "projectedMonthlyUSD": 0.0,
+        "realizedSavingsUSD": 0.0
       }
     },
     "errorMessage": "<errorMessage>",
     "retryCount": 0,
+    "costSummary": {
+      "kind": "<kind>",
+      "currency": "<currency>",
+      "hourlySavingsUSD": 0.0,
+      "projectedWeeklyUSD": 0.0,
+      "projectedMonthlyUSD": 0.0,
+      "completedTargets": 0,
+      "estimatedTargets": 0,
+      "totalTargets": 0,
+      "hibernatedHours": 0.0,
+      "realizedSavingsUSD": 0.0,
+      "partial": false,
+      "disclaimer": "<disclaimer>"
+    },
     "sinkName": "<sinkName>",
     "sinkType": "<sinkType>"
   },
@@ -333,6 +379,11 @@ The configuration must be in a JSON object stored under `config` key in secret r
 | `context.targets[].connector.projectId` | `string` | ProjectID is the cloud project identifier, it is relevant for GCP cloud provider. |
 | `context.targets[].connector.region` | `string` | Region is the cloud region. |
 | `context.targets[].connector.clusterName` | `string` | ClusterName is the Kubernetes cluster name. |
+| `context.targets[].cost` | `object` | Cost carries compact best-effort cost figures for this target. |
+| `context.targets[].cost.status` | `string` | Status is the target's cost-estimation coverage: "estimated", "partial", "no_data", or "unsupported". |
+| `context.targets[].cost.hourlySavingsUSD` | `float64` | HourlySavingsUSD is the target's estimated hourly compute savings. |
+| `context.targets[].cost.projectedMonthlyUSD` | `float64` | ProjectedMonthlyUSD is the target's projected monthly savings (projection only). |
+| `context.targets[].cost.realizedSavingsUSD` | `float64` | RealizedSavingsUSD is the target's estimated realized savings for the completed cycle (realization only). |
 | `context.targetExecution` | `object` | TargetExecution holds the individual target whose execution state just changed. Populated only for ExecutionProgress events. |
 | `context.targetExecution.name` | `string` | Name is the target name. |
 | `context.targetExecution.executor` | `string` | Executor is the executor type (e.g., "rds", "eks"). |
@@ -346,8 +397,26 @@ The configuration must be in a JSON object stored under `config` key in secret r
 | `context.targetExecution.connector.projectId` | `string` | ProjectID is the cloud project identifier, it is relevant for GCP cloud provider. |
 | `context.targetExecution.connector.region` | `string` | Region is the cloud region. |
 | `context.targetExecution.connector.clusterName` | `string` | ClusterName is the Kubernetes cluster name. |
+| `context.targetExecution.cost` | `object` | Cost carries compact best-effort cost figures for this target. |
+| `context.targetExecution.cost.status` | `string` | Status is the target's cost-estimation coverage: "estimated", "partial", "no_data", or "unsupported". |
+| `context.targetExecution.cost.hourlySavingsUSD` | `float64` | HourlySavingsUSD is the target's estimated hourly compute savings. |
+| `context.targetExecution.cost.projectedMonthlyUSD` | `float64` | ProjectedMonthlyUSD is the target's projected monthly savings (projection only). |
+| `context.targetExecution.cost.realizedSavingsUSD` | `float64` | RealizedSavingsUSD is the target's estimated realized savings for the completed cycle (realization only). |
 | `context.errorMessage` | `string` | ErrorMessage provides error details (Failure/Recovery only). |
 | `context.retryCount` | `int32` | RetryCount is the current retry attempt number (Recovery/Failure only). |
+| `context.costSummary` | `object` | CostSummary carries best-effort cost projection or cycle realization figures. |
+| `context.costSummary.kind` | `string` | Kind is "projection" (during/after shutdown) or "realization" (after wakeup). |
+| `context.costSummary.currency` | `string` | Currency is the rate card currency code (e.g., "USD"). |
+| `context.costSummary.hourlySavingsUSD` | `float64` | HourlySavingsUSD is the estimated hourly compute savings across completed estimable targets (projection) or all estimable targets (realization). |
+| `context.costSummary.projectedWeeklyUSD` | `float64` | ProjectedWeeklyUSD is HourlySavingsUSD multiplied by scheduled off-hours per week (projection only). |
+| `context.costSummary.projectedMonthlyUSD` | `float64` | ProjectedMonthlyUSD is ProjectedWeeklyUSD scaled to a 30-day month (projection only). |
+| `context.costSummary.completedTargets` | `int` | CompletedTargets is the number of targets in Completed state (projection only). |
+| `context.costSummary.estimatedTargets` | `int` | EstimatedTargets is the number of targets with priced compute units included in HourlySavingsUSD. |
+| `context.costSummary.totalTargets` | `int` | TotalTargets is the total number of targets in the plan. |
+| `context.costSummary.hibernatedHours` | `float64` | HibernatedHours is the actual elapsed duration of the completed hibernation cycle in hours (realization only). |
+| `context.costSummary.realizedSavingsUSD` | `float64` | RealizedSavingsUSD is HourlySavingsUSD multiplied by HibernatedHours (realization only). |
+| `context.costSummary.partial` | `bool` | Partial is true when some targets are unsupported, unpriced, or priced with fallback/incomplete region data. |
+| `context.costSummary.disclaimer` | `string` | Disclaimer is a short best-effort note clarifying On-Demand list price assumptions. |
 | `context.sinkName` | `string` | SinkName is the human-readable name of the sink being dispatched to. |
 | `context.sinkType` | `string` | SinkType is the sink provider type (e.g., "slack", "telegram", "webhook"). |
 | `rendered` | `string` | Rendered is the template-rendered message string. Omitted when `enable_renderer` is false or unset. |

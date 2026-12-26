@@ -52,6 +52,24 @@ type TargetInfo struct {
 	// K8SCluster reference. Template authors access fields like
 	// {{ .Connector.AccountID }} or {{ .Connector.ClusterName }}.
 	Connector ConnectorInfo
+
+	// Cost carries compact best-effort cost figures for this target when available.
+	Cost *TargetCost `json:"cost,omitempty"`
+}
+
+// TargetCost carries compact best-effort cost figures for a single target.
+type TargetCost struct {
+	// Status is the target's cost-estimation coverage: "estimated", "partial", "no_data", or "unsupported".
+	Status string `json:"status"`
+
+	// HourlySavingsUSD is the target's estimated hourly compute savings.
+	HourlySavingsUSD float64 `json:"hourlySavingsUSD,omitempty"`
+
+	// ProjectedMonthlyUSD is the target's projected monthly savings (projection only).
+	ProjectedMonthlyUSD float64 `json:"projectedMonthlyUSD,omitempty"`
+
+	// RealizedSavingsUSD is the target's estimated realized savings for the completed cycle (realization only).
+	RealizedSavingsUSD float64 `json:"realizedSavingsUSD,omitempty"`
 }
 
 // ConnectorInfo carries resolved connector metadata for template rendering.
@@ -80,6 +98,36 @@ type ConnectorInfo struct {
 	// ClusterName is the Kubernetes cluster name (populated for K8SCluster
 	// connectors that reference EKS/GKE).
 	ClusterName string
+}
+
+// CostSummary carries best-effort cost projection or cycle realization figures
+// attached to notification events when available.
+type CostSummary struct {
+	// Kind is "projection" (during/after shutdown) or "realization" (after wakeup).
+	Kind string `json:"kind"`
+	// Currency is the rate card currency code (e.g., "USD").
+	Currency string `json:"currency"`
+	// HourlySavingsUSD is the accumulated hourly savings of completed estimable
+	// targets (projection) or all estimable targets (realization).
+	HourlySavingsUSD float64 `json:"hourlySavingsUSD"`
+	// ProjectedWeeklyUSD is HourlySavingsUSD × scheduled off-hours per week.
+	ProjectedWeeklyUSD float64 `json:"projectedWeeklyUSD,omitempty"`
+	// ProjectedMonthlyUSD is ProjectedWeeklyUSD × (30 / 7).
+	ProjectedMonthlyUSD float64 `json:"projectedMonthlyUSD,omitempty"`
+	// CompletedTargets is the number of targets completed so far (projection).
+	CompletedTargets int `json:"completedTargets,omitempty"`
+	// EstimatedTargets is the number of targets included in HourlySavingsUSD.
+	EstimatedTargets int `json:"estimatedTargets"`
+	// TotalTargets is the total number of targets in the plan.
+	TotalTargets int `json:"totalTargets"`
+	// HibernatedHours is the elapsed duration of the completed cycle (realization).
+	HibernatedHours float64 `json:"hibernatedHours,omitempty"`
+	// RealizedSavingsUSD is HourlySavingsUSD × HibernatedHours (realization).
+	RealizedSavingsUSD float64 `json:"realizedSavingsUSD,omitempty"`
+	// Partial is true when some targets are unsupported, unpriced, or use fallback pricing.
+	Partial bool `json:"partial,omitempty"`
+	// Disclaimer is a short best-effort note (e.g., AWS On-Demand list prices).
+	Disclaimer string `json:"disclaimer,omitempty"`
 }
 
 // Payload carries structured notification event data to a Sink.
@@ -129,6 +177,10 @@ type Payload struct {
 	// Trigger is the operation trigger that initiated the current operation
 	// (Schedule, Revert, Retry, Override, Restart). Empty when no operation is active.
 	Trigger string `json:"trigger,omitempty"`
+
+	// CostSummary carries best-effort cost projection or cycle realization figures
+	// attached to notification events when available.
+	CostSummary *CostSummary `json:"costSummary,omitempty"`
 
 	// SinkName is the human-readable name of the sink being dispatched to.
 	SinkName string `json:"sinkName"`

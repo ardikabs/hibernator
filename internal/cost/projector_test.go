@@ -341,3 +341,247 @@ func TestProjectPlan_PricingDataReadyWithoutTargets(t *testing.T) {
 	nilPlan := p.ProjectPlan(nil, nil, ConnectorLookup{}, nil, time.Now(), "")
 	assert.Equal(t, PricingStatusReady, nilPlan.PricingData.Status)
 }
+
+func TestProjectProgress(t *testing.T) {
+	base := NewStaticPricer(RateCard{}, "us-east-1")
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	ready10 := PriceResult{HourlyUSD: 0.10, Matched: true, Source: PriceSourceExactRegion}
+	ready20 := PriceResult{HourlyUSD: 0.20, Matched: true, Source: PriceSourceExactRegion}
+	loading := PriceResult{
+		HourlyUSD: 0.10, Matched: true, Source: PriceSourceDefaultFallback,
+		ResolvedRegion: "us-east-1", FallbackRegion: "us-east-1", RegionDataStatus: PricingStatusLoading,
+	}
+
+	plan, cm, lookup := pricingDataPlan(t, map[string]string{
+		"a": "us-east-1",
+		"b": "eu-west-1",
+	})
+	p := NewProjector(regionStatusPricer{
+		Pricer: base,
+		byRegion: map[string]PriceResult{
+			"us-east-1": ready10,
+			"eu-west-1": ready20,
+		},
+	}, newTestRegistry())
+
+	// 0 completed -> nil
+	assert.Nil(t, p.ProjectProgress(plan, cm, lookup, map[string]struct{}{}, now))
+
+	// nil plan / empty targets -> nil
+	assert.Nil(t, p.ProjectProgress(nil, cm, lookup, nil, now))
+	assert.Nil(t, p.ProjectProgress(&hibernatorv1alpha1.HibernatePlan{}, cm, lookup, nil, now))
+
+	// 1 of 2 completed -> progressive accumulation
+	one := p.ProjectProgress(plan, cm, lookup, map[string]struct{}{"a": {}}, now)
+	require.NotNil(t, one)
+	assert.Equal(t, OperationCostKindProjection, one.Kind)
+	assert.Equal(t, "USD", one.Currency)
+	assert.Equal(t, 0.10, one.HourlySavingsUSD)
+	assert.Equal(t, 1, one.CompletedTargets)
+	assert.Equal(t, 1, one.EstimatedTargets)
+	assert.Equal(t, 2, one.TotalTargets)
+	assert.False(t, one.Partial)
+	weeklyOffHours := computeScheduledOffHoursPerWeek(plan.Spec.Schedule, now)
+	assert.Greater(t, weeklyOffHours, 0.0)
+	assert.Equal(t, RoundFloat(0.10*weeklyOffHours, 2), one.ProjectedWeeklyUSD)
+	assert.Equal(t, RoundFloat(0.10*weeklyOffHours*(daysPerMonth/7.0), 2), one.ProjectedMonthlyUSD)
+	assert.Len(t, one.Targets, 1)
+	assert.Equal(t, TargetCostSummary{
+		Target:              "a",
+		Status:              TargetStatusEstimated,
+		HourlySavingsUSD:    0.10,
+		ProjectedMonthlyUSD: RoundFloat(0.10*weeklyOffHours*(daysPerMonth/7.0), 2),
+	}, one.Targets["a"])
+	assert.NotContains(t, one.Targets, "b")
+
+	// all completed
+	both := p.ProjectProgress(plan, cm, lookup, map[string]struct{}{"a": {}, "b": {}}, now)
+	require.NotNil(t, both)
+	assert.Equal(t, 0.30, both.HourlySavingsUSD)
+	assert.Equal(t, 2, both.CompletedTargets)
+	assert.Equal(t, 2, both.EstimatedTargets)
+	assert.Equal(t, 2, both.TotalTargets)
+	assert.False(t, both.Partial)
+	assert.Len(t, both.Targets, 2)
+	assert.Equal(t, TargetCostSummary{
+		Target:              "a",
+		Status:              TargetStatusEstimated,
+		HourlySavingsUSD:    0.10,
+		ProjectedMonthlyUSD: RoundFloat(0.10*weeklyOffHours*(daysPerMonth/7.0), 2),
+	}, both.Targets["a"])
+	assert.Equal(t, TargetCostSummary{
+		Target:              "b",
+		Status:              TargetStatusEstimated,
+		HourlySavingsUSD:    0.20,
+		ProjectedMonthlyUSD: RoundFloat(0.20*weeklyOffHours*(daysPerMonth/7.0), 2),
+	}, both.Targets["b"])
+
+	// nil completedTargets includes all targets
+	allNil := p.ProjectProgress(plan, cm, lookup, nil, now)
+	require.NotNil(t, allNil)
+	assert.Equal(t, both, allNil)
+
+	// missing restore ConfigMap -> nil
+	assert.Nil(t, p.ProjectProgress(plan, nil, lookup, nil, now))
+
+	// unsupported target mix -> Partial: true
+	planMix := plan.DeepCopy()
+	planMix.Spec.Targets = append(planMix.Spec.Targets, hibernatorv1alpha1.Target{
+		Name:         "c",
+		Type:         "noop",
+		ConnectorRef: hibernatorv1alpha1.ConnectorRef{Kind: "CloudProvider", Name: "cp-a"},
+	})
+	mix := p.ProjectProgress(planMix, cm, lookup, map[string]struct{}{"a": {}, "c": {}}, now)
+	require.NotNil(t, mix)
+	assert.Equal(t, 0.10, mix.HourlySavingsUSD)
+	assert.Equal(t, 2, mix.CompletedTargets)
+	assert.Equal(t, 1, mix.EstimatedTargets)
+	assert.Equal(t, 3, mix.TotalTargets)
+	assert.True(t, mix.Partial)
+	assert.Len(t, mix.Targets, 2)
+	assert.Equal(t, TargetCostSummary{
+		Target:              "a",
+		Status:              TargetStatusEstimated,
+		HourlySavingsUSD:    0.10,
+		ProjectedMonthlyUSD: RoundFloat(0.10*weeklyOffHours*(daysPerMonth/7.0), 2),
+	}, mix.Targets["a"])
+	assert.Equal(t, TargetCostSummary{
+		Target:              "c",
+		Status:              TargetStatusUnsupported,
+		HourlySavingsUSD:    0,
+		ProjectedMonthlyUSD: 0,
+	}, mix.Targets["c"])
+	assert.NotContains(t, mix.Targets, "b")
+
+	// loading pricing data -> Partial: true
+	pLoading := NewProjector(regionStatusPricer{
+		Pricer: base,
+		byRegion: map[string]PriceResult{
+			"us-east-1": loading,
+			"eu-west-1": ready20,
+		},
+	}, newTestRegistry())
+	loadSum := pLoading.ProjectProgress(plan, cm, lookup, map[string]struct{}{"a": {}}, now)
+	require.NotNil(t, loadSum)
+	assert.True(t, loadSum.Partial)
+}
+
+func TestProjectCycleRealization(t *testing.T) {
+	base := NewStaticPricer(RateCard{}, "us-east-1")
+	now := time.Date(2026, 12, 14, 18, 0, 0, 0, time.UTC)
+	ready := PriceResult{HourlyUSD: 0.50, Matched: true, Source: PriceSourceExactRegion}
+
+	plan, cm, lookup := pricingDataPlan(t, map[string]string{
+		"a": "us-east-1",
+	})
+	p := NewProjector(regionStatusPricer{
+		Pricer:   base,
+		byRegion: map[string]PriceResult{"us-east-1": ready},
+	}, newTestRegistry())
+
+	shutStart := metav1.NewTime(time.Date(2026, 12, 14, 6, 0, 0, 0, time.UTC))
+	shutEnd := metav1.NewTime(time.Date(2026, 12, 14, 6, 30, 0, 0, time.UTC))
+	wakeStart := metav1.NewTime(time.Date(2026, 12, 14, 16, 30, 0, 0, time.UTC))
+	wakeEnd := metav1.NewTime(time.Date(2026, 12, 14, 17, 0, 0, 0, time.UTC))
+
+	// missing history / ShutdownExecution -> nil
+	assert.Nil(t, p.ProjectCycleRealization(plan, cm, lookup, "c1", now))
+	planNoShut := plan.DeepCopy()
+	planNoShut.Status.ExecutionHistory = []hibernatorv1alpha1.ExecutionCycle{{CycleID: "c1"}}
+	assert.Nil(t, p.ProjectCycleRealization(planNoShut, cm, lookup, "c1", now))
+
+	// nil plan / no restore data -> nil
+	assert.Nil(t, p.ProjectCycleRealization(nil, cm, lookup, "c1", now))
+	assert.Nil(t, p.ProjectCycleRealization(plan, nil, lookup, "c1", now))
+
+	// normal ShutdownEnd -> WakeupStart (10.0 hours)
+	planNormal := plan.DeepCopy()
+	planNormal.Status.ExecutionHistory = []hibernatorv1alpha1.ExecutionCycle{
+		{
+			CycleID: "c1",
+			ShutdownExecution: &hibernatorv1alpha1.ExecutionOperationSummary{
+				Operation: hibernatorv1alpha1.OperationHibernate,
+				StartTime: shutStart,
+				EndTime:   &shutEnd,
+			},
+			WakeupExecution: &hibernatorv1alpha1.ExecutionOperationSummary{
+				Operation: hibernatorv1alpha1.OperationWakeUp,
+				StartTime: wakeStart,
+				EndTime:   &wakeEnd,
+			},
+		},
+	}
+	res := p.ProjectCycleRealization(planNormal, cm, lookup, "c1", now)
+	require.NotNil(t, res)
+	assert.Equal(t, OperationCostKindRealization, res.Kind)
+	assert.Equal(t, "USD", res.Currency)
+	assert.Equal(t, 0.50, res.HourlySavingsUSD)
+	assert.Equal(t, 1, res.EstimatedTargets)
+	assert.Equal(t, 1, res.TotalTargets)
+	assert.Equal(t, 10.0, res.HibernatedHours)
+	assert.Equal(t, 5.0, res.RealizedSavingsUSD)
+	assert.False(t, res.Partial)
+	assert.Len(t, res.Targets, 1)
+	assert.Equal(t, TargetCostSummary{
+		Target:             "a",
+		Status:             TargetStatusEstimated,
+		HourlySavingsUSD:   0.50,
+		RealizedSavingsUSD: 5.0,
+	}, res.Targets["a"])
+
+	// empty cycleID selects latest entry
+	resLatest := p.ProjectCycleRealization(planNormal, cm, lookup, "", now)
+	assert.Equal(t, res, resLatest)
+
+	// unknown cycleID -> nil
+	assert.Nil(t, p.ProjectCycleRealization(planNormal, cm, lookup, "missing", now))
+
+	// fallback to ShutdownStart and now (18:00 - 06:00 = 12.0 hours)
+	planFallback := plan.DeepCopy()
+	planFallback.Status.ExecutionHistory = []hibernatorv1alpha1.ExecutionCycle{
+		{
+			CycleID: "c2",
+			ShutdownExecution: &hibernatorv1alpha1.ExecutionOperationSummary{
+				Operation: hibernatorv1alpha1.OperationHibernate,
+				StartTime: shutStart,
+			},
+		},
+	}
+	resFB := p.ProjectCycleRealization(planFallback, cm, lookup, "c2", now)
+	require.NotNil(t, resFB)
+	assert.Equal(t, 12.0, resFB.HibernatedHours)
+	assert.Equal(t, 6.0, resFB.RealizedSavingsUSD)
+
+	// negative duration clamped to 0
+	earlyNow := time.Date(2026, 12, 14, 5, 0, 0, 0, time.UTC)
+	resClamp := p.ProjectCycleRealization(planFallback, cm, lookup, "c2", earlyNow)
+	require.NotNil(t, resClamp)
+	assert.Equal(t, 0.0, resClamp.HibernatedHours)
+	assert.Equal(t, 0.0, resClamp.RealizedSavingsUSD)
+
+	// partial flag when unsupported target is present
+	planPartial := planNormal.DeepCopy()
+	planPartial.Spec.Targets = append(planPartial.Spec.Targets, hibernatorv1alpha1.Target{
+		Name:         "u",
+		Type:         "noop",
+		ConnectorRef: hibernatorv1alpha1.ConnectorRef{Kind: "CloudProvider", Name: "cp-a"},
+	})
+	resPartial := p.ProjectCycleRealization(planPartial, cm, lookup, "c1", now)
+	require.NotNil(t, resPartial)
+	assert.True(t, resPartial.Partial)
+	assert.Equal(t, 1, resPartial.EstimatedTargets)
+	assert.Equal(t, 2, resPartial.TotalTargets)
+	assert.Len(t, resPartial.Targets, 2)
+	assert.Equal(t, TargetCostSummary{
+		Target:             "a",
+		Status:             TargetStatusEstimated,
+		HourlySavingsUSD:   0.50,
+		RealizedSavingsUSD: 5.0,
+	}, resPartial.Targets["a"])
+	assert.Equal(t, TargetCostSummary{
+		Target:             "u",
+		Status:             TargetStatusUnsupported,
+		HourlySavingsUSD:   0,
+		RealizedSavingsUSD: 0,
+	}, resPartial.Targets["u"])
+}

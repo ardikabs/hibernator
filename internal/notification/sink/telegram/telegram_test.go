@@ -6,13 +6,18 @@ Licensed under the Apache License, Version 2.0.
 package telegram
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"text/template"
 	"time"
+
+	"github.com/Masterminds/sprig/v3"
 
 	"github.com/go-logr/logr"
 	"github.com/go-telegram/bot/models"
@@ -281,4 +286,117 @@ func TestTelegram_New_PanicsWithoutClient(t *testing.T) {
 	assert.PanicsWithValue(t,
 		"telegram sink: an HTTP client is required (use WithHTTPClient)",
 		func() { New(&stubRenderer{}) })
+}
+
+func renderDefaultTelegramTemplate(t *testing.T, p sink.Payload) string {
+	t.Helper()
+	fm := sprig.TxtFuncMap()
+	fm["escapeHTML"] = html.EscapeString
+	tmpl, err := template.New("default.gotmpl").Funcs(fm).ParseFS(sink.TemplateFS, "telegram/default.gotmpl")
+	require.NoError(t, err)
+	var buf bytes.Buffer
+	require.NoError(t, tmpl.Execute(&buf, p))
+	return buf.String()
+}
+
+func TestTelegramDefaultTemplateCostSummary(t *testing.T) {
+	t.Run("nil omits cost text", func(t *testing.T) {
+		p := testPayload()
+		p.CostSummary = nil
+		out := renderDefaultTelegramTemplate(t, p)
+		assert.NotContains(t, out, "Est. Savings")
+	})
+
+	t.Run("projection full", func(t *testing.T) {
+		p := testPayload()
+		p.CostSummary = &sink.CostSummary{
+			Kind:                "projection",
+			Currency:            "USD",
+			HourlySavingsUSD:    12.50,
+			ProjectedMonthlyUSD: 2571.43,
+			CompletedTargets:    2,
+			EstimatedTargets:    2,
+			TotalTargets:        2,
+		}
+		out := renderDefaultTelegramTemplate(t, p)
+		assert.Contains(t, out, "<b>Est. Savings Progress:</b> ~$12.50/hr (~$2571.43/mo) • 2/2 targets")
+		assert.NotContains(t, out, "(partial)")
+	})
+
+	t.Run("projection partial without monthly", func(t *testing.T) {
+		p := testPayload()
+		p.CostSummary = &sink.CostSummary{
+			Kind:             "projection",
+			Currency:         "USD",
+			HourlySavingsUSD: 4.25,
+			EstimatedTargets: 1,
+			TotalTargets:     3,
+			Partial:          true,
+		}
+		out := renderDefaultTelegramTemplate(t, p)
+		assert.Contains(t, out, "<b>Est. Savings Progress:</b> ~$4.25/hr • 1/3 targets (partial)")
+	})
+
+	t.Run("realization partial with escaped disclaimer", func(t *testing.T) {
+		p := testPayload()
+		p.Event = "Success"
+		p.Operation = "wakeup"
+		p.CostSummary = &sink.CostSummary{
+			Kind:               "realization",
+			Currency:           "USD",
+			HourlySavingsUSD:   10.25,
+			HibernatedHours:    14.5,
+			RealizedSavingsUSD: 148.625,
+			Partial:            true,
+			Disclaimer:         "AWS On-Demand <list> & prices",
+		}
+		out := renderDefaultTelegramTemplate(t, p)
+		assert.Contains(t, out, "<b>Est. Savings Realized:</b> ~$148.62 over 14.5h (~$10.25/hr) (partial)")
+		assert.Contains(t, out, "<i>AWS On-Demand &lt;list&gt; &amp; prices</i>")
+	})
+}
+
+func TestTelegramDefaultTemplateTargetCost(t *testing.T) {
+	p := testPayload()
+	p.Targets = []sink.TargetInfo{
+		{
+			Name:     "eks-proj",
+			Executor: "eks",
+			State:    "Completed",
+			Cost: &sink.TargetCost{
+				Status:           "estimated",
+				HourlySavingsUSD: 4.50,
+			},
+			Connector: sink.ConnectorInfo{Region: "us-east-1"},
+		},
+		{
+			Name:     "rds-real",
+			Executor: "rds",
+			State:    "Completed",
+			Cost: &sink.TargetCost{
+				Status:             "partial",
+				HourlySavingsUSD:   2.25,
+				RealizedSavingsUSD: 27.00,
+			},
+		},
+		{
+			Name:     "noop-unsup",
+			Executor: "noop",
+			State:    "Completed",
+			Cost:     &sink.TargetCost{Status: "unsupported"},
+		},
+		{
+			Name:     "ec2-nil",
+			Executor: "ec2",
+			State:    "Completed",
+			Cost:     nil,
+		},
+	}
+
+	out := renderDefaultTelegramTemplate(t, p)
+	assert.Contains(t, out, "• eks-proj (eks): Completed (~$4.50/hr) | Region: us-east-1")
+	assert.Contains(t, out, "• rds-real (rds): Completed (~$27.00)")
+	assert.Contains(t, out, "• noop-unsup (noop): Completed\n")
+	assert.Contains(t, out, "• ec2-nil (ec2): Completed\n")
+	assert.NotContains(t, out, "unsupported")
 }
