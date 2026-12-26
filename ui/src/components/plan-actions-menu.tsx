@@ -24,6 +24,7 @@ import {
   availablePlanActions,
   buildPlanActionRequest,
   describePlanActionResult,
+  describeRevertPostOutcome,
   MAX_SUSPEND_REASON,
   planActionPermissions,
   suspendPresets,
@@ -244,9 +245,14 @@ function PlanActionDialog({ namespace, name, planTimezone, context, option, onCl
   const dialogRef = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   const { mode, viewerTimezone } = useTimezonePreference();
+  const displayZone = mode === "viewer" || !planTimezone ? viewerTimezone : planTimezone;
   const entryZone = resolveEntryZones(mode, viewerTimezone, planTimezone).validity;
   const [nowMs] = useState(() => Date.now());
   const presets = action === "suspend" ? suspendPresets(context.nextWakeUp, nowMs, context.controls.suspendUntil) : [];
+  const revertOutcome =
+    action === "revert"
+      ? describeRevertPostOutcome(context.controls, (iso) => formatInTimezone(iso, displayZone))
+      : null;
 
   const isSuspend = action === "suspend";
   const takesDeadline = isSuspend || action === "override";
@@ -453,6 +459,26 @@ function PlanActionDialog({ namespace, name, planTimezone, context, option, onCl
           </label>
         ) : null}
 
+        {revertOutcome?.willSuspend ? (
+          <div className="banner banner--warning" role="note" style={{ fontSize: "var(--text-sm)" }}>
+            <div className="stack" style={{ gap: "0.4rem" }}>
+              <p style={{ margin: 0 }}>{revertOutcome.summary}</p>
+              <p style={{ margin: 0 }}>
+                <strong>Want to keep the plan active for particular hours instead?</strong>
+              </p>
+              <ul style={{ margin: 0, paddingLeft: "1.15rem" }}>
+                {revertOutcome.options.map((opt) => (
+                  <li key={opt}>{opt}</li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        ) : revertOutcome ? (
+          <p className="field__hint" style={{ margin: 0 }}>
+            {revertOutcome.summary}
+          </p>
+        ) : null}
+
         {draftError ? (
           <p className="field__hint field__hint--error" role="alert" style={{ margin: 0 }}>
             {draftError}
@@ -470,7 +496,7 @@ function PlanActionDialog({ namespace, name, planTimezone, context, option, onCl
             Cancel
           </button>
           <button type="submit" className="btn btn--primary btn--sm" disabled={submitting}>
-            {submitting ? "Sending..." : CONFIRM_LABEL[action]}
+            {submitting ? "Sending..." : isSuspend && context.controls.suspended ? "Update suspension" : CONFIRM_LABEL[action]}
           </button>
         </div>
       </form>

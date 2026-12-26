@@ -1535,6 +1535,11 @@ type PlanActionResponse struct {
 // PlanControls The plan's manual-control state, read from its control annotations and
 // `spec.suspend`, so a client can tell which actions apply.
 type PlanControls struct {
+	// InHibernationWindow Whether the current time falls inside an effective hibernation window (ignoring
+	// suspension). When true, a completed revert settles in Suspended until nextWakeUp
+	// (annotation-only) instead of staying Active.
+	InHibernationWindow *bool `json:"inHibernationWindow,omitempty"`
+
 	// NextWakeUp The plan's next scheduled wakeup, skipping a hibernation that comes first and
 	// ignoring any suspension. A client can offer it as a suspension deadline. Set
 	// on single-plan reads and status board items; absent when the plan has no
@@ -1548,7 +1553,8 @@ type PlanControls struct {
 	SuspendUntil  *time.Time                 `json:"suspendUntil,omitempty"`
 
 	// Suspended Effective suspension: `spec.suspend=true`, or a `suspend-until` deadline in the future.
-	Suspended bool `json:"suspended"`
+	Suspended        bool       `json:"suspended"`
+	SuspendedAtPhase *PlanPhase `json:"suspendedAtPhase,omitempty"`
 
 	// SuspendedInSpec `spec.suspend=true`. Resume such a plan by editing its spec (in Git when GitOps-managed).
 	SuspendedInSpec bool `json:"suspendedInSpec"`

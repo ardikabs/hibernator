@@ -387,6 +387,9 @@ func (s *Server) buildStatusBoardItem(
 	activeExcSummaries, schedExcs := summarizeActivePlanExceptions(plan, exceptions, now)
 	controls := toV1PlanControls(plan, now)
 	controls.NextWakeUp = nextScheduledWakeUp(s.clock, plan, schedExcs)
+	if len(plan.Spec.Schedule.OffHours) > 0 {
+		controls.InHibernationWindow = ptr.To(isInHibernationWindow(s.clock, plan, schedExcs))
+	}
 	cause, reason := derivePlanCauseAndReason(plan, controls.Suspended, activeExcSummaries)
 
 	nextEvent := s.computePlanNextEvent(plan, controls.Suspended, schedExcs)

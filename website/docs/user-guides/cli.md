@@ -1087,13 +1087,17 @@ kubectl hibernator retry my-plan --dry-run
 
 ### `revert`
 
-Revert a failed hibernation by waking up successfully hibernated targets
+Revert an interrupted or failed hibernation by waking up hibernated targets
 
-Selectively wake up targets that were successfully hibernated on a plan stuck in Error phase after a failed hibernation. Targets that failed are skipped. See Manual Actions for full details.
+Selectively wake up targets that were hibernated on a plan in Error, Hibernating, or Suspended (halted mid-hibernation) phase. Targets without live restore data are skipped. See Manual Actions for full details.
 
-This command sets the revert annotation, causing the controller to transition
-the plan to WakingUp and attempt to restore targets that were successfully
-hibernated. Targets that failed to hibernate are skipped (treated as no-op).
+Eligible phases:
+
+  - Error: wakes targets that hibernated before the failure; skips failed targets
+  - Hibernating: stops remaining stages, lets running shutdown jobs drain, then wakes targets that already hibernated
+  - Suspended (with suspended-at-phase=Hibernating): clears suspension and wakes targets that hibernated before suspension
+
+Mid-WakingUp revert is intentionally not supported (to protect restore data integrity and avoid cloud transitional-state errors). To halt a wakeup in progress, either let it finish to Active and run 'kubectl hibernator override <plan> --to hibernate', or run 'kubectl hibernator suspend <plan>' to stop remaining stages.
 
 After wakeup completes:
 
@@ -1106,7 +1110,7 @@ Use --dry-run to preview which targets would be reverted without making changes.
 **Examples for `kubectl hibernator revert`:**
 
 ```bash
-# Revert a plan stuck in Error phase
+# Revert a plan stuck in Error phase or mid-hibernation
 kubectl hibernator revert my-plan
 # Preview which targets would be reverted
 kubectl hibernator revert my-plan --dry-run

@@ -88,7 +88,7 @@ The body is optional and carries only the fields the action takes; any other fie
 | `cancel-override` | none | removes `override-action`, `override-phase-target`, `override-until` | an override is active |
 | `restart` | `fresh` (optional) | sets `restart=true`, and `fresh=true` when asked | phase `Active` or `Hibernated` with a recorded `status.currentOperation` |
 | `retry` | none | sets `retry-now=true` | phase `Error` |
-| `revert` | none | sets `revert=true` | phase `Error` |
+| `revert` | none | sets `revert=true` | phase `Error`, `Hibernating`, or annotation-only `Suspended` (with `suspended-at-phase: Hibernating`); `spec.suspend: true` returns `409 suspended_in_spec` |
 
 ```bash
 curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
@@ -102,10 +102,10 @@ A success answers `200` with `{"action", "message", "plan"}`, where `plan` is th
 |--------|------|------|
 | `400` | `bad_request` | A missing or invalid parameter, a field the action does not take, or a deadline not in the future. |
 | `400` | `validation_failed` | The admission webhook denied the annotations, for example `restart` while an override is active. |
-| `409` | `suspended_in_spec` | `suspend` or `resume` on a plan suspended through `spec.suspend: true`. Change the spec instead (in Git when it is GitOps-managed). |
+| `409` | `suspended_in_spec` | `suspend`, `resume`, or `revert` on a plan suspended through `spec.suspend: true`. Change the spec instead (in Git when it is GitOps-managed). |
 | `409` | `action_not_applicable` | The plan's state does not allow the action, for example `retry` outside `Error`. |
 
-Plans returned by the API carry a `controls` object summarizing these annotations: `suspended` (effective: `spec.suspend` or a future `suspend-until`), `suspendedInSpec`, `suspendUntil`, `suspendReason`, `override` (`target`, `until`) and `pendingAction` (`restart`, `retry` or `revert` not yet picked up). Status board items carry it too.
+Plans returned by the API carry a `controls` object summarizing these annotations: `suspended` (effective: `spec.suspend` or a future `suspend-until`), `suspendedInSpec`, `suspendUntil`, `suspendReason`, `suspendedAtPhase`, `override` (`target`, `until`) and `pendingAction` (`restart`, `retry` or `revert` not yet picked up). Status board items carry it too.
 
 #### Restore data
 

@@ -5,6 +5,7 @@ import {
   buildPlanActionRequest,
   casbinActionFor,
   describePlanActionResult,
+  describeRevertPostOutcome,
   planActionContextFromBoardItem,
   planActionContextFromPlan,
   planActionPermissions,
@@ -39,14 +40,14 @@ describe("availablePlanActions", () => {
     expect(actions(ctx({ phase: "Error" }))).toEqual(["suspend", "retry", "revert"]);
   });
 
-  it("offers resume for an annotation suspension and extends instead of suspending", () => {
+  it("offers resume for an annotation suspension and adjusts instead of suspending", () => {
     const c = ctx({
       phase: "Suspended",
       controls: { suspended: true, suspendedInSpec: false, suspendUntil: "2026-12-04T12:00:00Z" },
     });
     const opts = availablePlanActions(c, all);
     expect(opts.map((o) => o.action)).toEqual(["resume", "suspend"]);
-    expect(opts.find((o) => o.action === "suspend")?.label).toBe("Extend suspension");
+    expect(opts.find((o) => o.action === "suspend")?.label).toBe("Adjust suspension");
   });
 
   it("offers nothing that would change spec for a plan suspended in its spec", () => {
@@ -74,9 +75,46 @@ describe("availablePlanActions", () => {
     ).toEqual(["suspend"]);
   });
 
-  it("offers only suspend while executing", () => {
-    expect(actions(ctx({ phase: "Hibernating" }))).toEqual(["suspend"]);
+  it("offers suspend and revert during Hibernating, and only suspend during WakingUp", () => {
+    expect(actions(ctx({ phase: "Hibernating" }))).toEqual(["suspend", "revert"]);
+    expect(
+      actions(ctx({ phase: "Hibernating", controls: { suspended: false, suspendedInSpec: false, pendingAction: "revert" } })),
+    ).toEqual(["suspend"]);
     expect(actions(ctx({ phase: "WakingUp" }))).toEqual(["suspend"]);
+  });
+
+  it("offers revert for an annotation suspension halted mid-hibernation, but not other suspended phases", () => {
+    const haltedHibernating = ctx({
+      phase: "Suspended",
+      controls: {
+        suspended: true,
+        suspendedInSpec: false,
+        suspendUntil: "2026-12-04T12:00:00Z",
+        suspendedAtPhase: "Hibernating",
+      },
+    });
+    expect(actions(haltedHibernating)).toEqual(["resume", "suspend", "revert"]);
+
+    const haltedWakingUp = ctx({
+      phase: "Suspended",
+      controls: {
+        suspended: true,
+        suspendedInSpec: false,
+        suspendUntil: "2026-12-04T12:00:00Z",
+        suspendedAtPhase: "WakingUp",
+      },
+    });
+    expect(actions(haltedWakingUp)).toEqual(["resume", "suspend"]);
+
+    const specSuspended = ctx({
+      phase: "Suspended",
+      controls: {
+        suspended: true,
+        suspendedInSpec: true,
+        suspendedAtPhase: "Hibernating",
+      },
+    });
+    expect(actions(specSuspended)).toEqual([]);
   });
 
   it("drops actions the user may not run", () => {
@@ -280,5 +318,68 @@ describe("describePlanActionResult", () => {
     expect(describePlanActionResult(result("restart", base), fmt)).toBe("payments-sandbox will run its last operation again.");
     expect(describePlanActionResult(result("retry", base), fmt)).toBe("payments-sandbox will retry now.");
     expect(describePlanActionResult(result("revert", base), fmt)).toBe("payments-sandbox will wake the targets it hibernated.");
+  });
+
+  it("includes post-revert Suspended deadline and keep-active options when inside a hibernation window", () => {
+    const res = {
+      action: "revert",
+      message: "server text",
+      plan: {
+        metadata: { name: "payments-sandbox" },
+        status: { phase: "Hibernating" },
+        controls: {
+          suspended: false,
+          suspendedInSpec: false,
+          inHibernationWindow: true,
+          nextWakeUp: "2026-12-05T07:00:00Z",
+        },
+      },
+    } as never;
+    const text = describePlanActionResult(res, fmt);
+    expect(text).toContain("will drain running targets and wake up the targets it hibernated.");
+    expect(text).toContain("Suspended until <2026-12-05T07:00:00Z>");
+    expect(text).toContain("adjust suspend-until");
+    expect(text).toContain("awake ScheduleException");
+    expect(text).toContain("Resume now");
+  });
+
+  it("explains post-revert Active return when outside a hibernation window", () => {
+    const text = describePlanActionResult(
+      result("revert", { suspended: false, suspendedInSpec: false, inHibernationWindow: false }),
+      fmt,
+    );
+    expect(text).toContain("Once complete, it will return to Active.");
+    expect(text).not.toContain("Suspended");
+  });
+});
+
+describe("describeRevertPostOutcome", () => {
+  const fmt = (iso: string) => `<${iso}>`;
+
+  it("warns about Suspended until nextWakeUp and lists both keep-active options during off-hours", () => {
+    const out = describeRevertPostOutcome(
+      {
+        suspended: false,
+        suspendedInSpec: false,
+        inHibernationWindow: true,
+        nextWakeUp: "2026-12-05T07:00:00Z",
+      },
+      fmt,
+    );
+    expect(out).not.toBeNull();
+    expect(out?.willSuspend).toBe(true);
+    expect(out?.summary).toContain("Suspended until <2026-12-05T07:00:00Z>");
+    expect(out?.options).toHaveLength(2);
+    expect(out?.options[0]).toContain("Adjust suspend-until");
+    expect(out?.options[1]).toContain("ScheduleException (type awake)");
+  });
+
+  it("reports Active return during on-hours and null when unknown", () => {
+    expect(describeRevertPostOutcome({ suspended: false, suspendedInSpec: false, inHibernationWindow: false }, fmt)).toEqual({
+      willSuspend: false,
+      summary: "After revert completes, this plan will return to Active and resume its normal schedule.",
+      options: [],
+    });
+    expect(describeRevertPostOutcome({ suspended: false, suspendedInSpec: false }, fmt)).toBeNull();
   });
 });

@@ -370,7 +370,7 @@ func TestPlanActionRetryAndRevert(t *testing.T) {
 			assert.Equal(t, "true", env.live(t).Annotations[tc.annotation])
 			env.assertAnnotationOnlyPatches(t)
 		})
-		t.Run(tc.action+" outside Error", func(t *testing.T) {
+		t.Run(tc.action+" outside eligible phase", func(t *testing.T) {
 			env := newActionEnv(t, interceptor.Funcs{}, gitopsPlan(hibernatorv1alpha1.PhaseActive))
 			rec := env.run(t, tc.action, nil)
 			require.Equal(t, http.StatusConflict, rec.code)
@@ -378,6 +378,70 @@ func TestPlanActionRetryAndRevert(t *testing.T) {
 			assert.Contains(t, string(rec.body), "Error")
 		})
 	}
+
+	t.Run("revert in Hibernating", func(t *testing.T) {
+		p := gitopsPlan(hibernatorv1alpha1.PhaseHibernating)
+		// actionsNow is Monday 10:00 UTC; configure an off-hours window covering 09:00–17:00
+		// so InHibernationWindow is true and NextWakeUp points to 17:00 UTC.
+		p.Spec.Schedule.OffHours = []hibernatorv1alpha1.OffHourWindow{{Start: "09:00", End: "17:00", DaysOfWeek: []string{"MON"}}}
+		env := newActionEnv(t, interceptor.Funcs{}, p)
+		res := env.run(t, "revert", nil).result(t)
+		assert.Equal(t, "true", env.live(t).Annotations[wellknown.AnnotationRevert])
+		assert.Contains(t, res.Message, "draining")
+		require.NotNil(t, res.Plan.Controls)
+		assert.True(t, ptr.Deref(res.Plan.Controls.InHibernationWindow, false))
+		require.NotNil(t, res.Plan.Controls.NextWakeUp)
+		env.assertAnnotationOnlyPatches(t)
+	})
+
+	t.Run("revert in annotation-only Suspended at Hibernating", func(t *testing.T) {
+		p := gitopsPlan(hibernatorv1alpha1.PhaseSuspended)
+		p.Annotations = map[string]string{
+			wellknown.AnnotationSuspendUntil:     "2026-11-30T12:00:00Z",
+			wellknown.AnnotationSuspendedAtPhase: string(hibernatorv1alpha1.PhaseHibernating),
+		}
+		env := newActionEnv(t, interceptor.Funcs{}, p)
+		res := env.run(t, "revert", nil).result(t)
+		assert.Equal(t, "true", env.live(t).Annotations[wellknown.AnnotationRevert])
+		assert.Contains(t, res.Message, "suspension will be cleared")
+		env.assertAnnotationOnlyPatches(t)
+	})
+
+	t.Run("revert in spec-suspended plan is refused", func(t *testing.T) {
+		p := gitopsPlan(hibernatorv1alpha1.PhaseSuspended)
+		p.Spec.Suspend = true
+		p.Annotations = map[string]string{
+			wellknown.AnnotationSuspendedAtPhase: string(hibernatorv1alpha1.PhaseHibernating),
+		}
+		env := newActionEnv(t, interceptor.Funcs{}, p)
+		rec := env.run(t, "revert", nil)
+		require.Equal(t, http.StatusConflict, rec.code)
+		assert.Equal(t, "suspended_in_spec", rec.errCode(t))
+		assert.Empty(t, *env.patches)
+	})
+
+	t.Run("revert in Suspended at non-Hibernating phase is refused", func(t *testing.T) {
+		for _, atPhase := range []string{"", "Active", "Hibernated", "WakingUp", "Error"} {
+			p := gitopsPlan(hibernatorv1alpha1.PhaseSuspended)
+			p.Annotations = map[string]string{
+				wellknown.AnnotationSuspendUntil: "2026-11-30T12:00:00Z",
+			}
+			if atPhase != "" {
+				p.Annotations[wellknown.AnnotationSuspendedAtPhase] = atPhase
+			}
+			env := newActionEnv(t, interceptor.Funcs{}, p)
+			rec := env.run(t, "revert", nil)
+			require.Equal(t, http.StatusConflict, rec.code, "atPhase=%q", atPhase)
+			assert.Equal(t, "action_not_applicable", rec.errCode(t))
+		}
+	})
+
+	t.Run("revert in WakingUp is refused", func(t *testing.T) {
+		env := newActionEnv(t, interceptor.Funcs{}, gitopsPlan(hibernatorv1alpha1.PhaseWakingUp))
+		rec := env.run(t, "revert", nil)
+		require.Equal(t, http.StatusConflict, rec.code)
+		assert.Equal(t, "action_not_applicable", rec.errCode(t))
+	})
 }
 
 func TestPlanActionAuthorization(t *testing.T) {
@@ -427,11 +491,16 @@ func TestPlanControls(t *testing.T) {
 	assert.Equal(t, v1.PlanControlsPendingActionRetry, ptr.Deref(c.PendingAction, ""))
 
 	p.Spec.Suspend = true
-	p.Annotations = map[string]string{wellknown.AnnotationSuspendUntil: "garbage"}
+	p.Annotations = map[string]string{
+		wellknown.AnnotationSuspendUntil:     "garbage",
+		wellknown.AnnotationSuspendedAtPhase: string(hibernatorv1alpha1.PhaseHibernating),
+	}
 	c = toV1PlanControls(p, actionsNow)
 	assert.True(t, c.Suspended)
 	assert.True(t, c.SuspendedInSpec)
 	assert.Nil(t, c.SuspendUntil, "unparseable deadline is not reported")
+	require.NotNil(t, c.SuspendedAtPhase)
+	assert.Equal(t, v1.PlanPhaseHibernating, *c.SuspendedAtPhase)
 }
 
 func TestStatusBoardAndPlanDetailCarryControls(t *testing.T) {
