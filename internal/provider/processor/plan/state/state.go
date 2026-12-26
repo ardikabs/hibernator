@@ -319,6 +319,23 @@ func isDisabled(overrides []hibernatorv1alpha1.TargetOverride, name string) bool
 	return false
 }
 
+// hasAwakeParamOverride reports whether exc overrides parameters (without
+// disabling) for targetName. A wakeup running with overridden parameters may
+// only restore a subset of the target's baseline resources, so its restore
+// entry must stay live and locked to the current cycle until a full baseline
+// wakeup completes.
+func hasAwakeParamOverride(exc *hibernatorv1alpha1.ScheduleException, targetName string) bool {
+	if exc == nil {
+		return false
+	}
+	for _, o := range exc.Spec.TargetOverrides {
+		if o.TargetName == targetName && !o.Disabled && o.Parameters != nil && len(o.Parameters.Raw) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // buildExecutionsWithSeededSkips builds ExecutionStatus entries for a transition.
 // Disabled targets are seeded StateSkipped ("virtually succeeded") so strategy
 // artifacts stay whole and stages can complete without dispatching jobs for them.

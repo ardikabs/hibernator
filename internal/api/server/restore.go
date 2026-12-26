@@ -138,7 +138,9 @@ func toV1RestoreTarget(targetName, raw string, inPlan, restored, activePlan bool
 	}
 	out.Executor = data.Executor
 	out.IsLive = data.IsLive
-	if !out.Restored && inPlan && activePlan && !data.IsLive && data.CycleID == "" {
+	if out.IsLive {
+		out.Restored = false
+	} else if !out.Restored && inPlan && activePlan && data.CycleID == "" {
 		out.Restored = true
 	}
 	out.Version = data.Version

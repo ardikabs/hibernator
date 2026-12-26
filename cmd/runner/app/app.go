@@ -41,6 +41,7 @@ type Config struct {
 	WebSocketEndpoint    string        // WebSocket streaming endpoint
 	HTTPCallbackEndpoint string        // HTTP callback endpoint (fallback)
 	UseTLS               bool          // Enable TLS for gRPC connections
+	PartialWakeup        bool          // Skip MarkTargetRestored when wakeup runs with overridden parameters
 }
 
 // ParseFlags parses command-line flags and environment variables.
@@ -84,6 +85,7 @@ func ParseFlags() *Config {
 	}
 
 	cfg.UseTLS = os.Getenv("HIBERNATOR_USE_TLS") == "true"
+	cfg.PartialWakeup = os.Getenv("HIBERNATOR_PARTIAL_WAKEUP") == "true"
 
 	return cfg
 }

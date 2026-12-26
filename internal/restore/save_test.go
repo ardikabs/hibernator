@@ -1142,3 +1142,159 @@ func TestManager_SaveState_ManagedByCycleIDEdgeCases(t *testing.T) {
 		require.Equal(t, "cycle-005", loaded.CycleID)
 	})
 }
+
+func TestManager_Save_ClearsStaleRestoredAnnotationWhenLive(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = corev1.AddToScheme(scheme)
+
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+	mgr := NewManager(fakeClient, logr.Discard())
+	ctx := context.Background()
+
+	const (
+		namespace = "default"
+		planName  = "partial-wakeup-plan"
+	)
+
+	// Seed two targets under the same hibernation cycle.
+	for _, target := range []string{"t1", "t2"} {
+		require.NoError(t, mgr.Save(ctx, namespace, planName, target, &Data{
+			Target:    target,
+			Executor:  "ec2",
+			Version:   1,
+			IsLive:    true,
+			CycleID:   "cyc-1",
+			CreatedAt: metav1.Now(),
+			State:     map[string]any{"i-1": map[string]any{"wasRunning": true}},
+		}))
+	}
+
+	// Simulate partial wakeup: only t1 wakes and gets marked restored;
+	// UnlockRestoreData does not run because t2 stayed hibernated.
+	require.NoError(t, mgr.MarkTargetRestored(ctx, namespace, planName, "t1"))
+
+	var cm corev1.ConfigMap
+	require.NoError(t, fakeClient.Get(ctx, types.NamespacedName{
+		Namespace: namespace,
+		Name:      GetRestoreConfigMap(planName),
+	}, &cm))
+	require.Equal(t, "true", cm.Annotations[wellknown.AnnotationRestoredPrefix+"t1"])
+
+	// Saving non-live data must NOT clear the annotation.
+	require.NoError(t, mgr.Save(ctx, namespace, planName, "t1", &Data{
+		Target:    "t1",
+		Executor:  "ec2",
+		Version:   2,
+		IsLive:    false,
+		CycleID:   "cyc-1",
+		CreatedAt: metav1.Now(),
+		State:     map[string]any{"i-1": map[string]any{"wasRunning": true}},
+	}))
+	require.NoError(t, fakeClient.Get(ctx, types.NamespacedName{
+		Namespace: namespace,
+		Name:      GetRestoreConfigMap(planName),
+	}, &cm))
+	require.Equal(t, "true", cm.Annotations[wellknown.AnnotationRestoredPrefix+"t1"])
+
+	// Re-hibernation persists live data for t1: its stale restored annotation
+	// must be removed while CycleID and other targets remain intact.
+	require.NoError(t, mgr.Save(ctx, namespace, planName, "t1", &Data{
+		Target:    "t1",
+		Executor:  "ec2",
+		Version:   3,
+		IsLive:    true,
+		CycleID:   "cyc-1",
+		CreatedAt: metav1.Now(),
+		State:     map[string]any{"i-1": map[string]any{"wasRunning": true}},
+	}))
+	require.NoError(t, fakeClient.Get(ctx, types.NamespacedName{
+		Namespace: namespace,
+		Name:      GetRestoreConfigMap(planName),
+	}, &cm))
+	_, stillAnnotated := cm.Annotations[wellknown.AnnotationRestoredPrefix+"t1"]
+	require.False(t, stillAnnotated, "stale restored annotation must be cleared when live restore data is saved")
+
+	loadedT1, err := mgr.Load(ctx, namespace, planName, "t1")
+	require.NoError(t, err)
+	require.True(t, loadedT1.IsLive)
+	require.Equal(t, "cyc-1", loadedT1.CycleID, "CycleID must remain intact until full wakeup unlock")
+
+	loadedT2, err := mgr.Load(ctx, namespace, planName, "t2")
+	require.NoError(t, err)
+	require.True(t, loadedT2.IsLive)
+	require.Equal(t, "cyc-1", loadedT2.CycleID)
+}
+
+func TestSaveState_PartialAwakeRehibernatePreservesBaselineAndClearsRestored(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = corev1.AddToScheme(scheme)
+
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+	mgr := NewManager(fakeClient, logr.Discard())
+	ctx := context.Background()
+
+	const (
+		namespace = "default"
+		planName  = "ec2-partial-plan"
+		target    = "ec2-fleet"
+		cycleID   = "cyc-base"
+	)
+
+	// Step 1: Base hibernation captures 5 running EC2 instances.
+	baseData := &Data{
+		Target:    target,
+		Executor:  "ec2",
+		Version:   1,
+		IsLive:    true,
+		CreatedAt: metav1.Now(),
+		State: map[string]any{
+			"i-01": map[string]any{"instanceId": "i-01", "wasRunning": true},
+			"i-02": map[string]any{"instanceId": "i-02", "wasRunning": true},
+			"i-03": map[string]any{"instanceId": "i-03", "wasRunning": true},
+			"i-04": map[string]any{"instanceId": "i-04", "wasRunning": true},
+			"i-05": map[string]any{"instanceId": "i-05", "wasRunning": true},
+		},
+	}
+	require.NoError(t, mgr.SaveState(ctx, namespace, planName, target, baseData, 3, cycleID))
+
+	// Simulate an older/partial restored mark landing on the target.
+	require.NoError(t, mgr.MarkTargetRestored(ctx, namespace, planName, target))
+
+	// Step 3: Re-hibernation under the same cycle reports i-01..i-02 running and
+	// i-03..i-05 already stopped from Step 1.
+	rehibernateData := &Data{
+		Target:    target,
+		Executor:  "ec2",
+		Version:   1,
+		IsLive:    true,
+		CreatedAt: metav1.Now(),
+		State: map[string]any{
+			"i-01": map[string]any{"instanceId": "i-01", "wasRunning": true},
+			"i-02": map[string]any{"instanceId": "i-02", "wasRunning": true},
+			"i-03": map[string]any{"instanceId": "i-03", "wasRunning": false},
+			"i-04": map[string]any{"instanceId": "i-04", "wasRunning": false},
+			"i-05": map[string]any{"instanceId": "i-05", "wasRunning": false},
+		},
+	}
+	require.NoError(t, mgr.SaveState(ctx, namespace, planName, target, rehibernateData, 3, cycleID))
+
+	// All 5 instances must preserve wasRunning=true with StaleCount=0.
+	loaded, err := mgr.Load(ctx, namespace, planName, target)
+	require.NoError(t, err)
+	require.True(t, loaded.IsLive)
+	require.Equal(t, cycleID, loaded.CycleID)
+	for _, id := range []string{"i-01", "i-02", "i-03", "i-04", "i-05"} {
+		st, ok := loaded.State[id].(map[string]any)
+		require.True(t, ok, "instance %s must exist", id)
+		require.Equal(t, true, st["wasRunning"], "instance %s must preserve wasRunning=true", id)
+		require.Equal(t, 0, loaded.Status[id].StaleCount, "instance %s must not be marked stale", id)
+	}
+
+	var cm corev1.ConfigMap
+	require.NoError(t, fakeClient.Get(ctx, types.NamespacedName{
+		Namespace: namespace,
+		Name:      GetRestoreConfigMap(planName),
+	}, &cm))
+	_, hasRestored := cm.Annotations[wellknown.AnnotationRestoredPrefix+target]
+	require.False(t, hasRestored, "stale restored annotation must be cleared after re-hibernation")
+}

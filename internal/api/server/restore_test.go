@@ -316,3 +316,34 @@ func TestGetPlanRestoreMarksConsumedActiveTargetsRestored(t *testing.T) {
 	assert.False(t, out.Targets[1].InPlan)
 	assert.False(t, out.Targets[1].Restored, "leftover targets not in the plan should not be inferred restored")
 }
+
+func TestGetPlanRestoreIgnoresStaleRestoredAnnotationWhenLive(t *testing.T) {
+	cm := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "team-a",
+			Name:      restore.GetRestoreConfigMap("app"),
+			Annotations: map[string]string{
+				wellknown.AnnotationRestoredPrefix + "db": "true",
+			},
+		},
+		Data: map[string]string{
+			"db.json": restoreEntry(t, restore.Data{
+				Target:   "db",
+				Executor: "rds",
+				IsLive:   true,
+				CycleID:  "cyc-1",
+				State:    map[string]any{"instance:prod-db": map[string]any{"wasRunning": true}},
+			}),
+		},
+	}
+
+	env := newTestEnv(t, restoreTestPlan(), cm)
+	rec := doReq(t, env.handler, http.MethodGet, "/api/v1/plans/team-a/app/restore", mintToken("github:alice"), nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	out := decodeRestore(t, rec.Body.Bytes())
+	require.Len(t, out.Targets, 1)
+	assert.Equal(t, "db", out.Targets[0].Target)
+	assert.True(t, out.Targets[0].IsLive)
+	assert.False(t, out.Targets[0].Restored, "live restore data must not be reported as restored despite a stale annotation")
+}

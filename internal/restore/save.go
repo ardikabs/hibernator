@@ -74,6 +74,14 @@ func (m *Manager) Save(ctx context.Context, namespace, planName, targetName stri
 		}
 		cm.Data[key] = string(dataBytes)
 
+		// Clear any stale per-target restored annotation once fresh live restore
+		// data is persisted (e.g. a target re-hibernating after a partial wakeup
+		// while other disabled targets kept UnlockRestoreData from running).
+		// CycleID is untouched so baseline preservation stays intact.
+		if data.IsLive && cm.Annotations != nil {
+			delete(cm.Annotations, wellknown.AnnotationRestoredPrefix+targetName)
+		}
+
 		if cm.ResourceVersion == "" {
 			return m.client.Create(ctx, cm)
 		}

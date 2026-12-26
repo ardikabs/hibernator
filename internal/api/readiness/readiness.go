@@ -191,7 +191,7 @@ func summarizeTarget(plan *hibernatorv1alpha1.HibernatePlan, target hibernatorv1
 	restoredAnnotated := cm.Annotations[wellknown.AnnotationRestoredPrefix+target.Name] == "true"
 
 	switch {
-	case restoredAnnotated:
+	case !data.IsLive && restoredAnnotated && plan.Status.Phase == hibernatorv1alpha1.PhaseWakingUp:
 		tr.Status = StatusRestored
 		tr.Message = "target restored in current wakeup; fresh restore data will be captured on next hibernation"
 	case !data.IsLive && IsPlanEffectivelyActive(plan):
