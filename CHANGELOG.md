@@ -1,3 +1,22 @@
+<a name="v1.13.0"></a>
+
+## [v1.13.0](https://github.com/ardikabs/hibernator/compare/v1.12.0...v1.13.0) (2026-12-26)
+
+### ✨ Features
+
+* runner reliability and webui exception UX ([#251](https://github.com/ardikabs/hibernator/issues/251))
+* **notification:** include cost savings projection and realization in notifications ([#253](https://github.com/ardikabs/hibernator/issues/253))
+* **revert:** support mid-hibernation and suspended rollback with CLI/UI guidance ([#256](https://github.com/ardikabs/hibernator/issues/256))
+
+### 🐛 Bug Fixes
+
+* forward CostSummary in dispatcher and polish Slack/Telegram cost formatting ([#255](https://github.com/ardikabs/hibernator/issues/255))
+* clear stale restored annotation on re-hibernation and preserve baseline state across partial awake overrides ([#254](https://github.com/ardikabs/hibernator/issues/254))
+
+### 🧹 Miscellaneous
+
+* refresh brand icons, clean up removed extend references, and drop docs/user-journey ([#250](https://github.com/ardikabs/hibernator/issues/250))
+
 <a name="v1.12.0"></a>
 
 ## [v1.12.0](https://github.com/ardikabs/hibernator/compare/v1.11.0...v1.12.0) (2026-12-24)
