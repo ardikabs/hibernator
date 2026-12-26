@@ -18,6 +18,7 @@ import (
 
 	"github.com/telepresenceio/watchable"
 
+	"github.com/ardikabs/hibernator/internal/cost"
 	"github.com/ardikabs/hibernator/internal/message"
 	"github.com/ardikabs/hibernator/internal/metrics"
 	"github.com/ardikabs/hibernator/internal/notification"
@@ -46,6 +47,7 @@ type Coordinator struct {
 	Resources      *message.ControllerResources
 	Statuses       *statusmanager.ControllerStatuses
 	Notifier       notification.Notifier
+	CostProjector  *cost.Projector
 }
 
 // NeedLeaderElection returns true — all plan execution operations require leader election.
@@ -99,6 +101,7 @@ func (e *Coordinator) workerFactory(key types.NamespacedName, slot keyedworker.S
 		Statuses:       e.Statuses,
 		RestoreManager: e.RestoreManager,
 		Notifier:       e.Notifier,
+		CostProjector:  e.CostProjector,
 		slot:           slot,
 	}
 	return w.run

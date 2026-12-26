@@ -326,8 +326,9 @@ The following fields are available in templates:
 | `.TargetExecution` | **Target** or nil | The specific target whose state just changed (`ExecutionProgress` only; nil for other events) |
 | `.ErrorMessage` | string | Error details (Failure/Recovery only) |
 | `.RetryCount` | int | Current retry attempt number |
+| `.CostSummary` | **CostSummary** or nil | Best-effort cost savings projection (shutdown `ExecutionProgress`/`Success`) or cycle realization (wakeup `Success`); nil when unavailable |
 | `.SinkName` | string | Name of the sink being dispatched to |
-| `.SinkType` | string | Sink type (`slack`, `telegram`) |
+| `.SinkType` | string | Sink type (`slack`, `telegram`, `webhook`) |
 
 **Target** details:
 
@@ -344,6 +345,28 @@ The following fields are available in templates:
 | `.Connector.ProjectID` | Cloud project ID (e.g., GCP Project ID) |
 | `.Connector.Region` | Cloud region (e.g., `us-east-1`) |
 | `.Connector.ClusterName` | Kubernetes cluster name (EKS/GKE) |
+| `.Cost` | Optional per-target cost breakdown (nil when unavailable or target not yet completed during shutdown) |
+| `.Cost.Status` | Cost coverage status: `estimated`, `partial`, `no_data`, or `unsupported` |
+| `.Cost.HourlySavingsUSD` | Target's estimated hourly compute savings |
+| `.Cost.ProjectedMonthlyUSD` | Target's projected monthly savings (`projection` only) |
+| `.Cost.RealizedSavingsUSD` | Target's estimated realized savings for the cycle (`realization` only) |
+
+**CostSummary** details (when `.CostSummary` is non-nil):
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `.Kind` | string | `"projection"` (during/after shutdown) or `"realization"` (after wakeup) |
+| `.Currency` | string | Rate card currency code (e.g., `USD`) |
+| `.HourlySavingsUSD` | float64 | Estimated hourly compute savings across completed estimable targets (`projection`) or all estimable targets (`realization`) |
+| `.ProjectedWeeklyUSD` | float64 | `HourlySavingsUSD ×` scheduled off-hours per week (`projection` only) |
+| `.ProjectedMonthlyUSD` | float64 | `ProjectedWeeklyUSD × (30 / 7)` (`projection` only) |
+| `.CompletedTargets` | int | Number of targets in `Completed` state (`projection` only) |
+| `.EstimatedTargets` | int | Number of targets with priced compute units included in `HourlySavingsUSD` |
+| `.TotalTargets` | int | Total number of targets in the plan |
+| `.HibernatedHours` | float64 | Actual elapsed duration of the completed hibernation cycle in hours (`realization` only) |
+| `.RealizedSavingsUSD` | float64 | Estimated savings realized for the cycle: `HourlySavingsUSD × HibernatedHours` (`realization` only) |
+| `.Partial` | bool | `true` when some targets are unsupported, unpriced, or priced with fallback/incomplete region data |
+| `.Disclaimer` | string | Short best-effort note clarifying On-Demand list price assumptions |
 
 Templates support [Sprig template functions](https://masterminds.github.io/sprig/) — the same function library used by Helm — including `date`, `upper`, `lower`, `default`, `toJson`, and many more.
 

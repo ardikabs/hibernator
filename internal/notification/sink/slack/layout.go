@@ -67,7 +67,7 @@ func newLayoutComposer(payload sink.Payload, cfg config) *layoutComposer {
 }
 
 func (c *layoutComposer) buildDefault() []slackapi.Block {
-	return newBlockSetBuilder(8).
+	return newBlockSetBuilder(9).
 		Add(
 			slackapi.NewHeaderBlock(plainText().WithEmoji().WithText(c.headerTitle()).Build()),
 			slackapi.NewDividerBlock(),
@@ -80,6 +80,9 @@ func (c *layoutComposer) buildDefault() []slackapi.Block {
 				slackapi.NewDividerBlock(),
 				slackapi.NewSectionBlock(mdText().WithText(targets).Build(), nil, nil),
 			}
+		}).
+		AddWhenText(c.costDisclaimer(), func(d string) slackapi.Block {
+			return c.costDisclaimerBlock(d)
 		}).
 		Add(c.metaContextBlock()).
 		Build()
@@ -112,14 +115,19 @@ func (c *layoutComposer) buildProgress() []slackapi.Block {
 		detailSectionText = mdText().WithText(msg).Build()
 	}
 
+	fields := []*slackapi.TextBlockObject{
+		mdText().WithText(fmt.Sprintf("*Target:* %s", target.Name)).Build(),
+		mdText().WithText(fmt.Sprintf("*Type:* %s", target.Executor)).Build(),
+		mdText().WithText(fmt.Sprintf("*Operation:* %s", c.payload.Operation)).Build(),
+		mdText().WithText(fmt.Sprintf("*State:* %s", target.State)).Build(),
+	}
+	if target.Cost != nil && target.Cost.HourlySavingsUSD > 0 {
+		fields = append(fields, mdText().WithText(fmt.Sprintf("*Est. Target Savings:* ~$%.2f/hr", target.Cost.HourlySavingsUSD)).Build())
+	}
+
 	detailSection := slackapi.NewSectionBlock(
 		detailSectionText,
-		[]*slackapi.TextBlockObject{
-			mdText().WithText(fmt.Sprintf("*Target:* %s", target.Name)).Build(),
-			mdText().WithText(fmt.Sprintf("*Type:* %s", target.Executor)).Build(),
-			mdText().WithText(fmt.Sprintf("*Operation:* %s", c.payload.Operation)).Build(),
-			mdText().WithText(fmt.Sprintf("*State:* %s", target.State)).Build(),
-		},
+		fields,
 		nil,
 	)
 
@@ -130,17 +138,20 @@ func (c *layoutComposer) buildProgress() []slackapi.Block {
 	scope := c.scopeLine()
 	hasScope := scope != ""
 
-	return newBlockSetBuilder(6).
+	return newBlockSetBuilder(7).
 		Add(slackapi.NewHeaderBlock(plainText().WithEmoji().WithText(title).Build())).
 		AddWhen(hasScope, c.scopeContextBlock(scope)).
 		Add(slackapi.NewDividerBlock(), detailSection).
+		AddWhenText(c.costSummaryLine(), func(line string) slackapi.Block {
+			return slackapi.NewSectionBlock(mdText().WithText(line).Build(), nil, nil)
+		}).
 		AddWhen(c.payload.ErrorMessage != "", slackapi.NewSectionBlock(mdText().WithText(fmt.Sprintf("*Error:* %s", c.payload.ErrorMessage)).Build(), nil, nil)).
 		Add(c.metaContextBlock()).
 		Build()
 }
 
 func (c *layoutComposer) buildThreadRoot() []slackapi.Block {
-	return newBlockSetBuilder(8).
+	return newBlockSetBuilder(9).
 		Add(
 			slackapi.NewHeaderBlock(plainText().WithEmoji().WithText(c.threadRootHeaderTitle()).Build()),
 			slackapi.NewDividerBlock(),
@@ -154,6 +165,9 @@ func (c *layoutComposer) buildThreadRoot() []slackapi.Block {
 				slackapi.NewDividerBlock(),
 				slackapi.NewSectionBlock(mdText().WithText(targets).Build(), nil, nil),
 			}
+		}).
+		AddWhenText(c.costDisclaimer(), func(d string) slackapi.Block {
+			return c.costDisclaimerBlock(d)
 		}).
 		Add(slackapi.NewContextBlock("notification-cycle", mdText().WithText(c.threadRootContextLine()).Build())).
 		Build()
@@ -220,6 +234,9 @@ func (c *layoutComposer) summaryLine() string {
 	if c.payload.RetryCount > 0 {
 		parts = append(parts, fmt.Sprintf("*Retry:* `%d`", c.payload.RetryCount))
 	}
+	if cost := c.costSummaryLine(); cost != "" {
+		parts = append(parts, cost)
+	}
 	return strings.Join(parts, "\n")
 }
 
@@ -243,8 +260,54 @@ func (c *layoutComposer) threadRootSummaryLine() string {
 	if progress := c.threadRootProgressLine(); progress != "" {
 		parts = append(parts, progress)
 	}
+	if cost := c.costSummaryLine(); cost != "" {
+		parts = append(parts, cost)
+	}
 
 	return strings.Join(parts, "\n")
+}
+
+func (c *layoutComposer) costSummaryLine() string {
+	return formatCostSummary(c.payload.CostSummary)
+}
+
+func (c *layoutComposer) costDisclaimer() string {
+	if c.payload.CostSummary == nil {
+		return ""
+	}
+	return strings.TrimSpace(c.payload.CostSummary.Disclaimer)
+}
+
+func (c *layoutComposer) costDisclaimerBlock(disclaimer string) *slackapi.ContextBlock {
+	return slackapi.NewContextBlock("notification-cost-disclaimer", mdText().WithText(fmt.Sprintf("_%s_", disclaimer)).Build())
+}
+
+func formatCostSummary(cs *sink.CostSummary) string {
+	if cs == nil {
+		return ""
+	}
+	suffix := ""
+	if cs.Partial {
+		suffix = " (partial)"
+	}
+	switch cs.Kind {
+	case "projection":
+		targets := cs.EstimatedTargets
+		if cs.CompletedTargets > 0 {
+			targets = cs.CompletedTargets
+		}
+		if cs.ProjectedMonthlyUSD > 0 {
+			return fmt.Sprintf("*Est. Savings Progress:* ~$%.2f/hr (~$%.2f/mo) • %d/%d targets%s",
+				cs.HourlySavingsUSD, cs.ProjectedMonthlyUSD, targets, cs.TotalTargets, suffix)
+		}
+		return fmt.Sprintf("*Est. Savings Progress:* ~$%.2f/hr • %d/%d targets%s",
+			cs.HourlySavingsUSD, targets, cs.TotalTargets, suffix)
+	case "realization":
+		return fmt.Sprintf("*Est. Savings Realized:* ~$%.2f over %.1fh (~$%.2f/hr)%s",
+			cs.RealizedSavingsUSD, cs.HibernatedHours, cs.HourlySavingsUSD, suffix)
+	default:
+		return ""
+	}
 }
 
 func (c *layoutComposer) threadRootProgressLine() string {
@@ -456,6 +519,19 @@ func fallbackText(payload sink.Payload) string {
 	return strings.Join(parts, " | ")
 }
 
+func formatTargetCostTag(tc *sink.TargetCost) string {
+	if tc == nil {
+		return ""
+	}
+	if tc.RealizedSavingsUSD > 0 {
+		return fmt.Sprintf("(~$%.2f)", tc.RealizedSavingsUSD)
+	}
+	if tc.HourlySavingsUSD > 0 {
+		return fmt.Sprintf("(~$%.2f/hr)", tc.HourlySavingsUSD)
+	}
+	return ""
+}
+
 func targetLines(targets []sink.TargetInfo, maxTargets int) string {
 	if len(targets) == 0 {
 		return ""
@@ -488,6 +564,9 @@ func targetLines(targets []sink.TargetInfo, maxTargets int) string {
 	for i := 0; i < count; i++ {
 		t := ordered[i]
 		line := fmt.Sprintf("- %s (%s) -> `%s`", t.Name, t.Executor, t.State)
+		if tag := formatTargetCostTag(t.Cost); tag != "" {
+			line += " " + tag
+		}
 		if t.Message != "" {
 			line += " — " + t.Message
 		}

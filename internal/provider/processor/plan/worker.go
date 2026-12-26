@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	hibernatorv1alpha1 "github.com/ardikabs/hibernator/api/v1alpha1"
+	"github.com/ardikabs/hibernator/internal/cost"
 	"github.com/ardikabs/hibernator/internal/message"
 	"github.com/ardikabs/hibernator/internal/metrics"
 	"github.com/ardikabs/hibernator/internal/notification"
@@ -75,6 +76,7 @@ type Worker struct {
 	Resources      *message.ControllerResources
 	Statuses       *statusmanager.ControllerStatuses
 	Notifier       notification.Notifier
+	CostProjector  *cost.Projector
 
 	// timers encapsulates all timer lifecycle management.
 	timers *TimerSet
@@ -155,6 +157,7 @@ func (s *Worker) buildConfig() *state.Config {
 		Planner:        s.Planner,
 		RestoreManager: s.RestoreManager,
 		Notifier:       s.Notifier,
+		CostProjector:  s.CostProjector,
 		Resources:      s.Resources,
 		Statuses:       s.Statuses,
 	}

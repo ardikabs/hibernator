@@ -20,6 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 
 	hibernatorv1alpha1 "github.com/ardikabs/hibernator/api/v1alpha1"
+	"github.com/ardikabs/hibernator/internal/cost"
 	"github.com/ardikabs/hibernator/internal/jobresources"
 	"github.com/ardikabs/hibernator/internal/message"
 	"github.com/ardikabs/hibernator/internal/notification"
@@ -61,6 +62,10 @@ type Options struct {
 	// NotificationOptions configures the notification subsystem.
 	// E2E tests use this to inject custom sinks via notification.WithSink().
 	NotificationOptions []notification.Option
+
+	// CostProjector computes best-effort cost savings projections and cycle
+	// realizations for notifications. Optional; nil disables cost enrichment.
+	CostProjector *cost.Projector
 
 	// Statuses sends status updates to the status managers.
 	Statuses *statusmanager.ControllerStatuses
@@ -167,6 +172,7 @@ func SetupWithManager(mgr ctrl.Manager, clk clock.Clock, opts Options) error {
 				Statuses:       opts.Statuses,
 				RestoreManager: restoreMgr,
 				Notifier:       notifInstance.Notifier,
+				CostProjector:  opts.CostProjector,
 			},
 		},
 		{

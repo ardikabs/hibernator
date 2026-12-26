@@ -14,6 +14,7 @@ import (
 	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/ardikabs/hibernator/internal/cost"
 	"github.com/ardikabs/hibernator/internal/message"
 	"github.com/ardikabs/hibernator/internal/notification"
 	statusmanager "github.com/ardikabs/hibernator/internal/provider/status"
@@ -68,6 +69,7 @@ type Config struct {
 	Planner        *scheduler.Planner
 	RestoreManager *restore.Manager
 	Notifier       notification.Notifier
+	CostProjector  *cost.Projector
 	Resources      *message.ControllerResources
 	Statuses       *statusmanager.ControllerStatuses
 }

@@ -149,11 +149,17 @@ type Payload = sink.Payload
 // TargetInfo holds execution state for a single target.
 type TargetInfo = sink.TargetInfo
 
+// TargetCost carries compact best-effort cost figures for a single target.
+type TargetCost = sink.TargetCost
+
 // PlanInfo carries plan metadata for the template context.
 type PlanInfo = sink.PlanInfo
 
 // ConnectorInfo carries resolved connector metadata for template rendering.
 type ConnectorInfo = sink.ConnectorInfo
+
+// CostSummary carries best-effort cost projection or cycle realization figures.
+type CostSummary = sink.CostSummary
 
 // Result carries the outcome of a sink Send operation, including any sink-specific metadata.
 type Result = sink.SendResult

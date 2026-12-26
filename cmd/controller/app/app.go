@@ -239,11 +239,16 @@ func Run(opts Options) error {
 	// default client.
 	httpClients := httpclient.NewFactory(ctrl.Log.WithName("http-client"), httpclient.Config{})
 
+	// Load the curated pre-built cost model once so both the controller
+	// (notification cost savings) and the API server (cost-projection endpoint)
+	// share the same catalog without reading disk twice.
+	costDefaultRegion, costCatalog, costProjector := initCostModel(opts, ctrl.Log.WithName("cost-model"))
+
 	// The API server is set up before streaming so the runner publisher can
 	// bridge onto the API's in-process bus when there is no Valkey.
 	var apiBus server.StreamBus
 	if opts.EnableAPIServer {
-		bus, cleanup, err := setupAPIServer(signalCtx, mgr, opts, clk, ctrl.Log.WithName("api-server"))
+		bus, cleanup, err := setupAPIServerWithCost(signalCtx, mgr, opts, clk, costDefaultRegion, costCatalog, ctrl.Log.WithName("api-server"))
 		if err != nil {
 			setupLog.Error(err, "unable to initialize API server")
 			return err
@@ -252,7 +257,7 @@ func Run(opts Options) error {
 		apiBus = bus
 	}
 
-	if err := setupControllerComponents(mgr, opts, clk, httpClients); err != nil {
+	if err := setupControllerComponents(mgr, opts, clk, httpClients, costProjector); err != nil {
 		return err
 	}
 
@@ -328,7 +333,7 @@ func rbacConfigMapRef(opts Options) (namespace, name string) {
 	return namespace, name
 }
 
-func setupControllerComponents(mgr ctrl.Manager, opts Options, clk clock.Clock, httpClients *httpclient.Factory) error {
+func setupControllerComponents(mgr ctrl.Manager, opts Options, clk clock.Clock, httpClients *httpclient.Factory, costProjector *cost.Projector) error {
 	jobResources := loadJobResources(opts.JobResources, setupLog)
 
 	setupLog.Info("setting up providers")
@@ -345,6 +350,7 @@ func setupControllerComponents(mgr ctrl.Manager, opts Options, clk clock.Clock, 
 		NotificationOptions: []notification.Option{
 			notification.WithHTTPClientFactory(httpClients),
 		},
+		CostProjector: costProjector,
 		Probe: provider.ProbeOptions{
 			Resync:        opts.ConnectorResync,
 			MaxConcurrent: opts.ConnectorMaxProbes,
@@ -410,11 +416,25 @@ func buildAPIAuthenticator(mgr ctrl.Manager, opts Options, clk clock.Clock, log 
 	return authenticator, nil
 }
 
+// initCostModel resolves the default pricing region, loads the curated pre-built
+// cost model from local disk once, and constructs the shared Projector. Any region
+// absent from disk reports StatusUnavailable cleanly.
+func initCostModel(opts Options, log logr.Logger) (string, *catalog.Catalog, *cost.Projector) {
+	costDefaultRegion := resolveCostDefaultRegion(opts.CostDefaultRegion, log)
+	costCatalog := catalog.NewCatalog(costDefaultRegion)
+	costCatalog.LoadFromStore(catalog.Store{Dir: opts.CostRatesDir}, log)
+	costProjector := cost.NewProjector(costCatalog, cost.DefaultExecutorRegistry())
+	return costDefaultRegion, costCatalog, costProjector
+}
+
 // setupAPIServer registers hibernator-api with mgr and returns its stream bus
 // so the runner streaming publisher can bridge events onto it.
 func setupAPIServer(ctx context.Context, mgr ctrl.Manager, opts Options, clk clock.Clock, log logr.Logger) (server.StreamBus, func(), error) {
-	costDefaultRegion := resolveCostDefaultRegion(opts.CostDefaultRegion, log)
+	costDefaultRegion, costCatalog, _ := initCostModel(opts, log.WithName("cost-model"))
+	return setupAPIServerWithCost(ctx, mgr, opts, clk, costDefaultRegion, costCatalog, log)
+}
 
+func setupAPIServerWithCost(ctx context.Context, mgr ctrl.Manager, opts Options, clk clock.Clock, costDefaultRegion string, costCatalog *catalog.Catalog, log logr.Logger) (server.StreamBus, func(), error) {
 	authenticator, err := buildAPIAuthenticator(mgr, opts, clk, log)
 	if err != nil {
 		return nil, nil, err
@@ -439,11 +459,6 @@ func setupAPIServer(ctx context.Context, mgr ctrl.Manager, opts Options, clk clo
 		cleanup()
 		return nil, nil, fmt.Errorf("create auth middleware: %w", err)
 	}
-
-	// Load curated pre-built cost model from local disk once at startup. Any
-	// region absent from disk reports StatusUnavailable cleanly.
-	costCatalog := catalog.NewCatalog(costDefaultRegion)
-	costCatalog.LoadFromStore(catalog.Store{Dir: opts.CostRatesDir}, log.WithName("cost-model"))
 
 	apiSrv, err := server.New(server.Config{
 		BindAddr:          opts.APIBindAddress,

@@ -18,6 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	hibernatorv1alpha1 "github.com/ardikabs/hibernator/api/v1alpha1"
+	"github.com/ardikabs/hibernator/internal/cost"
 	"github.com/ardikabs/hibernator/internal/message"
 	"github.com/ardikabs/hibernator/internal/notification"
 	statusmanager "github.com/ardikabs/hibernator/internal/provider/status"
@@ -158,6 +159,7 @@ func newState(key types.NamespacedName, planCtx *message.PlanContext, cfg *Confi
 		Resources:      cfg.Resources,
 		Statuses:       cfg.Statuses,
 		Notifier:       cfg.Notifier,
+		CostProjector:  cfg.CostProjector,
 	}
 }
 
@@ -181,6 +183,7 @@ type state struct {
 	Resources      *message.ControllerResources
 	Statuses       *statusmanager.ControllerStatuses
 	Notifier       notification.Notifier
+	CostProjector  *cost.Projector
 }
 
 // Handle is a no-op so that handler types embedding *state inherit a default

@@ -12,10 +12,12 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	clocktesting "k8s.io/utils/clock/testing"
 
 	hibernatorv1alpha1 "github.com/ardikabs/hibernator/api/v1alpha1"
+	"github.com/ardikabs/hibernator/internal/cost"
 	"github.com/ardikabs/hibernator/internal/notification"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -665,4 +667,438 @@ func TestExecutionProgressPostHook_MultipleTargets_OnlyChangedDispatched(t *test
 	require.Len(t, spy.requests, 1, "only the changed target should dispatch")
 	assert.Equal(t, "t1", spy.requests[0].Payload.TargetExecution.Name)
 	assert.Equal(t, "Completed", spy.requests[0].Payload.TargetExecution.State)
+}
+
+// ---------------------------------------------------------------------------
+// CostSummary enrichment
+// ---------------------------------------------------------------------------
+
+func newTestCostProjector() *cost.Projector {
+	pricer := cost.NewStaticPricer(cost.RateCard{
+		Currency:      "USD",
+		DefaultRegion: "us-east-1",
+		Services: map[string]cost.ServiceRates{
+			"ec2": {
+				VariantDimensions: []string{"os"},
+				VariantDefaults:   map[string]string{"os": "linux"},
+				Variants: map[string]map[string]map[string]float64{
+					"os=linux": {
+						"us-east-1": {
+							"m6i.large": 0.10,
+						},
+						"us-west-2": {
+							"m6i.xlarge": 0.25,
+						},
+					},
+				},
+			},
+		},
+	}, "us-east-1")
+	return cost.NewProjector(pricer, cost.DefaultExecutorRegistry())
+}
+
+func newTestCostFixtures(op hibernatorv1alpha1.PlanOperation, phase hibernatorv1alpha1.PlanPhase, execs []hibernatorv1alpha1.ExecutionStatus, history []hibernatorv1alpha1.ExecutionCycle) (*hibernatorv1alpha1.HibernatePlan, *hibernatorv1alpha1.CloudProvider, *hibernatorv1alpha1.CloudProvider, *corev1.ConfigMap) {
+	plan := &hibernatorv1alpha1.HibernatePlan{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "cost-plan",
+			Namespace: "infra",
+		},
+		Spec: hibernatorv1alpha1.HibernatePlanSpec{
+			Schedule: hibernatorv1alpha1.Schedule{
+				Timezone: "UTC",
+				OffHours: []hibernatorv1alpha1.OffHourWindow{
+					{Start: "20:00", End: "06:00", DaysOfWeek: []string{"MON", "TUE", "WED", "THU", "FRI"}},
+				},
+			},
+			Targets: []hibernatorv1alpha1.Target{
+				{
+					Name: "ec2-east",
+					Type: "ec2",
+					ConnectorRef: hibernatorv1alpha1.ConnectorRef{
+						Kind: "CloudProvider",
+						Name: "aws-east",
+					},
+				},
+				{
+					Name: "ec2-west",
+					Type: "ec2",
+					ConnectorRef: hibernatorv1alpha1.ConnectorRef{
+						Kind: "CloudProvider",
+						Name: "aws-west",
+					},
+				},
+			},
+		},
+		Status: hibernatorv1alpha1.HibernatePlanStatus{
+			Phase:            phase,
+			CurrentOperation: op,
+			CurrentCycleID:   "cycle-cost-1",
+			Executions:       execs,
+			ExecutionHistory: history,
+		},
+	}
+
+	cpEast := &hibernatorv1alpha1.CloudProvider{
+		ObjectMeta: metav1.ObjectMeta{Name: "aws-east", Namespace: "infra"},
+		Spec: hibernatorv1alpha1.CloudProviderSpec{
+			Type: hibernatorv1alpha1.CloudProviderAWS,
+			AWS:  &hibernatorv1alpha1.AWSConfig{AccountId: "111111111111", Region: "us-east-1"},
+		},
+	}
+	cpWest := &hibernatorv1alpha1.CloudProvider{
+		ObjectMeta: metav1.ObjectMeta{Name: "aws-west", Namespace: "infra"},
+		Spec: hibernatorv1alpha1.CloudProviderSpec{
+			Type: hibernatorv1alpha1.CloudProviderAWS,
+			AWS:  &hibernatorv1alpha1.AWSConfig{AccountId: "222222222222", Region: "us-west-2"},
+		},
+	}
+
+	restoreCM := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "hibernator-restore-cost-plan", Namespace: "infra"},
+		Data: map[string]string{
+			"ec2-east.json": `{"executor":"ec2","isLive":true,"state":{"i-1":{"instanceId":"i-1","wasRunning":true,"instanceType":"m6i.large"}}}`,
+			"ec2-west.json": `{"executor":"ec2","isLive":true,"state":{"i-2":{"instanceId":"i-2","wasRunning":true,"instanceType":"m6i.xlarge"}}}`,
+		},
+	}
+
+	return plan, cpEast, cpWest, restoreCM
+}
+
+func TestExecutionProgressPostHook_ShutdownProgressiveCostSummary(t *testing.T) {
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	notif := hibernatorv1alpha1.HibernateNotification{
+		ObjectMeta: metav1.ObjectMeta{Name: "n1", Namespace: "infra"},
+		Spec: hibernatorv1alpha1.HibernateNotificationSpec{
+			OnEvents: []hibernatorv1alpha1.NotificationEvent{hibernatorv1alpha1.EventExecutionProgress},
+			Sinks: []hibernatorv1alpha1.NotificationSink{
+				{Name: "slack", Type: hibernatorv1alpha1.SinkSlack, SecretRef: hibernatorv1alpha1.ObjectKeyReference{Name: "s1"}},
+			},
+		},
+	}
+
+	// Step 1: ec2-east completes while ec2-west is still Running.
+	plan, cpEast, cpWest, restoreCM := newTestCostFixtures(
+		hibernatorv1alpha1.OperationHibernate,
+		hibernatorv1alpha1.PhaseHibernating,
+		[]hibernatorv1alpha1.ExecutionStatus{
+			{Target: "ec2-east", Executor: "ec2", State: hibernatorv1alpha1.StateCompleted},
+			{Target: "ec2-west", Executor: "ec2", State: hibernatorv1alpha1.StateRunning},
+		},
+		nil,
+	)
+
+	c := newHandlerFakeClient(plan, cpEast, cpWest, restoreCM)
+	spy := &spyNotifier{}
+	s := newHandlerState(plan, c)
+	s.APIReader = c
+	s.Notifier = spy
+	s.CostProjector = newTestCostProjector()
+	s.Clock = clocktesting.NewFakeClock(now)
+	s.PlanCtx.Notifications = []hibernatorv1alpha1.HibernateNotification{notif}
+
+	hook1 := s.executionProgressPostHook(map[string]executionSnapshot{
+		"ec2-east": {State: hibernatorv1alpha1.StateRunning},
+		"ec2-west": {State: hibernatorv1alpha1.StateRunning},
+	})
+	require.NotNil(t, hook1)
+	require.NoError(t, hook1(context.Background(), plan))
+
+	require.Len(t, spy.requests, 1)
+	cs1 := spy.requests[0].Payload.CostSummary
+	require.NotNil(t, cs1)
+	assert.Equal(t, "projection", cs1.Kind)
+	assert.Equal(t, "USD", cs1.Currency)
+	assert.Equal(t, 1, cs1.CompletedTargets)
+	assert.Equal(t, 1, cs1.EstimatedTargets)
+	assert.Equal(t, 2, cs1.TotalTargets)
+	assert.InDelta(t, 0.10, cs1.HourlySavingsUSD, 1e-4)
+	assert.Equal(t, costProjectionDisclaimer, cs1.Disclaimer)
+	assert.Greater(t, cs1.ProjectedWeeklyUSD, 0.0)
+	assert.Greater(t, cs1.ProjectedMonthlyUSD, 0.0)
+	require.NotNil(t, spy.requests[0].Payload.TargetExecution)
+	require.NotNil(t, spy.requests[0].Payload.TargetExecution.Cost)
+	assert.Equal(t, "estimated", spy.requests[0].Payload.TargetExecution.Cost.Status)
+	assert.InDelta(t, 0.10, spy.requests[0].Payload.TargetExecution.Cost.HourlySavingsUSD, 1e-4)
+	assert.Nil(t, spy.requests[0].Payload.Targets[1].Cost, "running target should not have cost attached yet")
+
+	// Step 2: ec2-west completes as well — hourly savings accumulate to 0.10 + 0.25 = 0.35.
+	plan.Status.Executions[1].State = hibernatorv1alpha1.StateCompleted
+	spy2 := &spyNotifier{}
+	s.Notifier = spy2
+
+	hook2 := s.executionProgressPostHook(map[string]executionSnapshot{
+		"ec2-east": {State: hibernatorv1alpha1.StateCompleted},
+		"ec2-west": {State: hibernatorv1alpha1.StateRunning},
+	})
+	require.NotNil(t, hook2)
+	require.NoError(t, hook2(context.Background(), plan))
+
+	require.Len(t, spy2.requests, 1)
+	cs2 := spy2.requests[0].Payload.CostSummary
+	require.NotNil(t, cs2)
+	assert.Equal(t, "projection", cs2.Kind)
+	assert.Equal(t, 2, cs2.CompletedTargets)
+	assert.Equal(t, 2, cs2.EstimatedTargets)
+	assert.Equal(t, 2, cs2.TotalTargets)
+	assert.InDelta(t, 0.35, cs2.HourlySavingsUSD, 1e-4)
+	assert.Greater(t, cs2.HourlySavingsUSD, cs1.HourlySavingsUSD)
+	assert.Greater(t, cs2.ProjectedMonthlyUSD, cs1.ProjectedMonthlyUSD)
+	require.NotNil(t, spy2.requests[0].Payload.TargetExecution)
+	require.NotNil(t, spy2.requests[0].Payload.TargetExecution.Cost)
+	assert.Equal(t, "estimated", spy2.requests[0].Payload.TargetExecution.Cost.Status)
+	assert.InDelta(t, 0.25, spy2.requests[0].Payload.TargetExecution.Cost.HourlySavingsUSD, 1e-4)
+	require.NotNil(t, spy2.requests[0].Payload.Targets[0].Cost)
+	assert.InDelta(t, 0.10, spy2.requests[0].Payload.Targets[0].Cost.HourlySavingsUSD, 1e-4)
+	require.NotNil(t, spy2.requests[0].Payload.Targets[1].Cost)
+	assert.InDelta(t, 0.25, spy2.requests[0].Payload.Targets[1].Cost.HourlySavingsUSD, 1e-4)
+}
+
+func TestNotifyHook_ShutdownSuccessCostSummary(t *testing.T) {
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	plan, cpEast, cpWest, restoreCM := newTestCostFixtures(
+		hibernatorv1alpha1.OperationHibernate,
+		hibernatorv1alpha1.PhaseHibernated,
+		[]hibernatorv1alpha1.ExecutionStatus{
+			{Target: "ec2-east", Executor: "ec2", State: hibernatorv1alpha1.StateCompleted},
+			{Target: "ec2-west", Executor: "ec2", State: hibernatorv1alpha1.StateCompleted},
+		},
+		nil,
+	)
+
+	notif := hibernatorv1alpha1.HibernateNotification{
+		ObjectMeta: metav1.ObjectMeta{Name: "n1", Namespace: "infra"},
+		Spec: hibernatorv1alpha1.HibernateNotificationSpec{
+			OnEvents: []hibernatorv1alpha1.NotificationEvent{hibernatorv1alpha1.EventSuccess},
+			Sinks: []hibernatorv1alpha1.NotificationSink{
+				{Name: "slack", Type: hibernatorv1alpha1.SinkSlack, SecretRef: hibernatorv1alpha1.ObjectKeyReference{Name: "s1"}},
+			},
+		},
+	}
+
+	c := newHandlerFakeClient(plan, cpEast, cpWest, restoreCM)
+	spy := &spyNotifier{}
+	s := newHandlerState(plan, c)
+	s.APIReader = c
+	s.Notifier = spy
+	s.CostProjector = newTestCostProjector()
+	s.Clock = clocktesting.NewFakeClock(now)
+	s.PlanCtx.Notifications = []hibernatorv1alpha1.HibernateNotification{notif}
+
+	hook := s.notifyHook(hibernatorv1alpha1.EventSuccess, func(p *hibernatorv1alpha1.HibernatePlan) notification.Payload {
+		return buildPayload(p, hibernatorv1alpha1.EventSuccess, s.Clock.Now)
+	})
+	require.NotNil(t, hook)
+	require.NoError(t, hook(context.Background(), plan))
+
+	require.Len(t, spy.requests, 1)
+	cs := spy.requests[0].Payload.CostSummary
+	require.NotNil(t, cs)
+	assert.Equal(t, "projection", cs.Kind)
+	assert.Equal(t, 2, cs.CompletedTargets)
+	assert.Equal(t, 2, cs.EstimatedTargets)
+	assert.InDelta(t, 0.35, cs.HourlySavingsUSD, 1e-4)
+	assert.Equal(t, costProjectionDisclaimer, cs.Disclaimer)
+}
+
+func TestNotifyHook_WakeUpSuccessRealizationCostSummary(t *testing.T) {
+	shutdownEnd := metav1.NewTime(time.Date(2026, 12, 26, 2, 0, 0, 0, time.UTC))
+	wakeupStart := metav1.NewTime(time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC))
+	now := wakeupStart.Time.Add(5 * time.Minute)
+
+	history := []hibernatorv1alpha1.ExecutionCycle{
+		{
+			CycleID: "cycle-cost-1",
+			ShutdownExecution: &hibernatorv1alpha1.ExecutionOperationSummary{
+				Operation: hibernatorv1alpha1.OperationHibernate,
+				StartTime: metav1.NewTime(shutdownEnd.Add(-10 * time.Minute)),
+				EndTime:   &shutdownEnd,
+				Success:   true,
+			},
+			WakeupExecution: &hibernatorv1alpha1.ExecutionOperationSummary{
+				Operation: hibernatorv1alpha1.OperationWakeUp,
+				StartTime: wakeupStart,
+				Success:   true,
+			},
+		},
+	}
+
+	plan, cpEast, cpWest, restoreCM := newTestCostFixtures(
+		hibernatorv1alpha1.OperationWakeUp,
+		hibernatorv1alpha1.PhaseActive,
+		[]hibernatorv1alpha1.ExecutionStatus{
+			{Target: "ec2-east", Executor: "ec2", State: hibernatorv1alpha1.StateCompleted},
+			{Target: "ec2-west", Executor: "ec2", State: hibernatorv1alpha1.StateCompleted},
+		},
+		history,
+	)
+
+	notif := hibernatorv1alpha1.HibernateNotification{
+		ObjectMeta: metav1.ObjectMeta{Name: "n1", Namespace: "infra"},
+		Spec: hibernatorv1alpha1.HibernateNotificationSpec{
+			OnEvents: []hibernatorv1alpha1.NotificationEvent{hibernatorv1alpha1.EventSuccess},
+			Sinks: []hibernatorv1alpha1.NotificationSink{
+				{Name: "slack", Type: hibernatorv1alpha1.SinkSlack, SecretRef: hibernatorv1alpha1.ObjectKeyReference{Name: "s1"}},
+			},
+		},
+	}
+
+	c := newHandlerFakeClient(plan, cpEast, cpWest, restoreCM)
+	spy := &spyNotifier{}
+	s := newHandlerState(plan, c)
+	s.APIReader = c
+	s.Notifier = spy
+	s.CostProjector = newTestCostProjector()
+	s.Clock = clocktesting.NewFakeClock(now)
+	s.PlanCtx.Notifications = []hibernatorv1alpha1.HibernateNotification{notif}
+
+	hook := s.notifyHook(hibernatorv1alpha1.EventSuccess, func(p *hibernatorv1alpha1.HibernatePlan) notification.Payload {
+		return buildPayload(p, hibernatorv1alpha1.EventSuccess, s.Clock.Now)
+	})
+	require.NotNil(t, hook)
+	require.NoError(t, hook(context.Background(), plan))
+
+	require.Len(t, spy.requests, 1)
+	cs := spy.requests[0].Payload.CostSummary
+	require.NotNil(t, cs)
+	assert.Equal(t, "realization", cs.Kind)
+	assert.Equal(t, "USD", cs.Currency)
+	assert.InDelta(t, 10.0, cs.HibernatedHours, 1e-4)
+	assert.InDelta(t, 0.35, cs.HourlySavingsUSD, 1e-4)
+	assert.InDelta(t, 3.50, cs.RealizedSavingsUSD, 1e-4)
+	assert.Equal(t, costRealizationDisclaimer, cs.Disclaimer)
+	require.NotNil(t, spy.requests[0].Payload.Targets[0].Cost)
+	assert.InDelta(t, 1.00, spy.requests[0].Payload.Targets[0].Cost.RealizedSavingsUSD, 1e-4)
+	require.NotNil(t, spy.requests[0].Payload.Targets[1].Cost)
+	assert.InDelta(t, 2.50, spy.requests[0].Payload.Targets[1].Cost.RealizedSavingsUSD, 1e-4)
+}
+
+func TestNotifyAndProgress_EventsWithoutCostSummary(t *testing.T) {
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+
+	tests := []struct {
+		name  string
+		op    hibernatorv1alpha1.PlanOperation
+		event hibernatorv1alpha1.NotificationEvent
+	}{
+		{name: "shutdown start", op: hibernatorv1alpha1.OperationHibernate, event: hibernatorv1alpha1.EventStart},
+		{name: "shutdown failure", op: hibernatorv1alpha1.OperationHibernate, event: hibernatorv1alpha1.EventFailure},
+		{name: "wakeup execution progress", op: hibernatorv1alpha1.OperationWakeUp, event: hibernatorv1alpha1.EventExecutionProgress},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			plan, cpEast, cpWest, restoreCM := newTestCostFixtures(
+				tt.op,
+				hibernatorv1alpha1.PhaseHibernating,
+				[]hibernatorv1alpha1.ExecutionStatus{
+					{Target: "ec2-east", Executor: "ec2", State: hibernatorv1alpha1.StateCompleted},
+				},
+				nil,
+			)
+			notif := hibernatorv1alpha1.HibernateNotification{
+				ObjectMeta: metav1.ObjectMeta{Name: "n1", Namespace: "infra"},
+				Spec: hibernatorv1alpha1.HibernateNotificationSpec{
+					OnEvents: []hibernatorv1alpha1.NotificationEvent{tt.event},
+					Sinks: []hibernatorv1alpha1.NotificationSink{
+						{Name: "slack", Type: hibernatorv1alpha1.SinkSlack, SecretRef: hibernatorv1alpha1.ObjectKeyReference{Name: "s1"}},
+					},
+				},
+			}
+
+			c := newHandlerFakeClient(plan, cpEast, cpWest, restoreCM)
+			spy := &spyNotifier{}
+			s := newHandlerState(plan, c)
+			s.APIReader = c
+			s.Notifier = spy
+			s.CostProjector = newTestCostProjector()
+			s.Clock = clocktesting.NewFakeClock(now)
+			s.PlanCtx.Notifications = []hibernatorv1alpha1.HibernateNotification{notif}
+
+			if tt.event == hibernatorv1alpha1.EventExecutionProgress {
+				hook := s.executionProgressPostHook(map[string]executionSnapshot{
+					"ec2-east": {State: hibernatorv1alpha1.StateRunning},
+				})
+				require.NotNil(t, hook)
+				require.NoError(t, hook(context.Background(), plan))
+			} else {
+				hook := s.notifyHook(tt.event, func(p *hibernatorv1alpha1.HibernatePlan) notification.Payload {
+					return buildPayload(p, tt.event, s.Clock.Now)
+				})
+				require.NotNil(t, hook)
+				require.NoError(t, hook(context.Background(), plan))
+			}
+
+			require.Len(t, spy.requests, 1)
+			assert.Nil(t, spy.requests[0].Payload.CostSummary)
+		})
+	}
+}
+
+func TestNotifyHook_NilProjectorOrMissingConfigMap_StillDelivers(t *testing.T) {
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	notif := hibernatorv1alpha1.HibernateNotification{
+		ObjectMeta: metav1.ObjectMeta{Name: "n1", Namespace: "infra"},
+		Spec: hibernatorv1alpha1.HibernateNotificationSpec{
+			OnEvents: []hibernatorv1alpha1.NotificationEvent{hibernatorv1alpha1.EventSuccess},
+			Sinks: []hibernatorv1alpha1.NotificationSink{
+				{Name: "slack", Type: hibernatorv1alpha1.SinkSlack, SecretRef: hibernatorv1alpha1.ObjectKeyReference{Name: "s1"}},
+			},
+		},
+	}
+
+	t.Run("nil cost projector", func(t *testing.T) {
+		plan, cpEast, cpWest, restoreCM := newTestCostFixtures(
+			hibernatorv1alpha1.OperationHibernate,
+			hibernatorv1alpha1.PhaseHibernated,
+			[]hibernatorv1alpha1.ExecutionStatus{
+				{Target: "ec2-east", Executor: "ec2", State: hibernatorv1alpha1.StateCompleted},
+			},
+			nil,
+		)
+		c := newHandlerFakeClient(plan, cpEast, cpWest, restoreCM)
+		spy := &spyNotifier{}
+		s := newHandlerState(plan, c)
+		s.APIReader = c
+		s.Notifier = spy
+		s.CostProjector = nil
+		s.Clock = clocktesting.NewFakeClock(now)
+		s.PlanCtx.Notifications = []hibernatorv1alpha1.HibernateNotification{notif}
+
+		hook := s.notifyHook(hibernatorv1alpha1.EventSuccess, func(p *hibernatorv1alpha1.HibernatePlan) notification.Payload {
+			return buildPayload(p, hibernatorv1alpha1.EventSuccess, s.Clock.Now)
+		})
+		require.NotNil(t, hook)
+		require.NoError(t, hook(context.Background(), plan))
+
+		require.Len(t, spy.requests, 1)
+		assert.Nil(t, spy.requests[0].Payload.CostSummary)
+	})
+
+	t.Run("missing restore configmap", func(t *testing.T) {
+		plan, cpEast, cpWest, _ := newTestCostFixtures(
+			hibernatorv1alpha1.OperationHibernate,
+			hibernatorv1alpha1.PhaseHibernated,
+			[]hibernatorv1alpha1.ExecutionStatus{
+				{Target: "ec2-east", Executor: "ec2", State: hibernatorv1alpha1.StateCompleted},
+			},
+			nil,
+		)
+		c := newHandlerFakeClient(plan, cpEast, cpWest)
+		spy := &spyNotifier{}
+		s := newHandlerState(plan, c)
+		s.APIReader = c
+		s.Notifier = spy
+		s.CostProjector = newTestCostProjector()
+		s.Clock = clocktesting.NewFakeClock(now)
+		s.PlanCtx.Notifications = []hibernatorv1alpha1.HibernateNotification{notif}
+
+		hook := s.notifyHook(hibernatorv1alpha1.EventSuccess, func(p *hibernatorv1alpha1.HibernatePlan) notification.Payload {
+			return buildPayload(p, hibernatorv1alpha1.EventSuccess, s.Clock.Now)
+		})
+		require.NotNil(t, hook)
+		require.NoError(t, hook(context.Background(), plan))
+
+		require.Len(t, spy.requests, 1)
+		assert.Nil(t, spy.requests[0].Payload.CostSummary)
+	})
 }

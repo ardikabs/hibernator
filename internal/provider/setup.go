@@ -12,6 +12,7 @@ import (
 	"k8s.io/utils/clock"
 	ctrl "sigs.k8s.io/controller-runtime"
 
+	"github.com/ardikabs/hibernator/internal/cost"
 	"github.com/ardikabs/hibernator/internal/jobresources"
 	"github.com/ardikabs/hibernator/internal/notification"
 	"github.com/ardikabs/hibernator/internal/provider/connector"
@@ -50,6 +51,10 @@ type ProviderOptions struct {
 	// NotificationOptions configures the notification subsystem.
 	// E2E tests use this to inject custom sinks via notification.WithSink().
 	NotificationOptions []notification.Option
+
+	// CostProjector computes best-effort cost savings projections and cycle
+	// realizations for notifications. Optional; nil disables cost enrichment.
+	CostProjector *cost.Projector
 
 	// Probe configures connector probing.
 	Probe ProbeOptions
@@ -95,6 +100,7 @@ func Setup(mgr ctrl.Manager, clk clock.Clock, opts ProviderOptions) error {
 		JobActiveDeadline:      opts.JobActiveDeadline,
 		PodStartupTimeout:      opts.PodStartupTimeout,
 		NotificationOptions:    opts.NotificationOptions,
+		CostProjector:          opts.CostProjector,
 		Statuses:               statuses,
 	}); err != nil {
 		return err
