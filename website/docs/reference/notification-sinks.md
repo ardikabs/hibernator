@@ -112,9 +112,13 @@ The configuration must be in a JSON object stored under `config` key in secret r
 {{ end -}}
 {{ if .CostSummary -}}
 {{ if eq .CostSummary.Kind "projection" -}}
-*Est. Savings Progress:* ≈${{ printf "%.2f" .CostSummary.HourlySavingsUSD }}/hr{{ if gt .CostSummary.ProjectedWeeklyUSD 0.0 }} (≈${{ printf "%.2f" .CostSummary.ProjectedWeeklyUSD }}/wk){{ end }} • {{ if gt .CostSummary.CompletedTargets 0 }}{{ .CostSummary.CompletedTargets }}{{ else }}{{ .CostSummary.EstimatedTargets }}{{ end }}/{{ .CostSummary.TotalTargets }} targets{{ if .CostSummary.Partial }} (partial){{ end }}
+{{ if eq .Event "Success" -}}
+*Est. Savings Projection:* ≈${{ printf "%.2f" .CostSummary.HourlySavingsUSD }}/hr{{ if gt .CostSummary.ProjectedWeeklyUSD 0.0 }} (≈${{ printf "%.2f" .CostSummary.ProjectedWeeklyUSD }}/wk){{ end }}
+{{ else -}}
+*Est. Savings Progress:* ≈${{ printf "%.2f" .CostSummary.HourlySavingsUSD }}/hr{{ if gt .CostSummary.ProjectedWeeklyUSD 0.0 }} (≈${{ printf "%.2f" .CostSummary.ProjectedWeeklyUSD }}/wk){{ end }} • {{ if gt .CostSummary.CompletedTargets 0 }}{{ .CostSummary.CompletedTargets }}{{ else }}{{ .CostSummary.EstimatedTargets }}{{ end }}/{{ .CostSummary.TotalTargets }} targets
+{{ end -}}
 {{ else if eq .CostSummary.Kind "realization" -}}
-*Est. Savings Realized:* ≈${{ printf "%.2f" .CostSummary.RealizedSavingsUSD }} over {{ printf "%.1f" .CostSummary.HibernatedHours }}h (≈${{ printf "%.2f" .CostSummary.HourlySavingsUSD }}/hr){{ if .CostSummary.Partial }} (partial){{ end }}
+*Est. Savings Realized:* ≈${{ printf "%.2f" .CostSummary.RealizedSavingsUSD }} over {{ printf "%.1f" .CostSummary.HibernatedHours }}h (≈${{ printf "%.2f" .CostSummary.HourlySavingsUSD }}/hr)
 {{ end -}}
 {{ if .CostSummary.Disclaimer -}}
 _{{ .CostSummary.Disclaimer }}_
@@ -217,9 +221,13 @@ The configuration must be in a JSON object stored under `config` key in secret r
 {{ end -}}
 {{ if .CostSummary -}}
 {{ if eq .CostSummary.Kind "projection" -}}
-<b>Est. Savings Progress:</b> ≈${{ printf "%.2f" .CostSummary.HourlySavingsUSD }}/hr{{ if gt .CostSummary.ProjectedWeeklyUSD 0.0 }} (≈${{ printf "%.2f" .CostSummary.ProjectedWeeklyUSD }}/wk){{ end }} • {{ if gt .CostSummary.CompletedTargets 0 }}{{ .CostSummary.CompletedTargets }}{{ else }}{{ .CostSummary.EstimatedTargets }}{{ end }}/{{ .CostSummary.TotalTargets }} targets{{ if .CostSummary.Partial }} (partial){{ end }}
+{{ if eq .Event "Success" -}}
+<b>Est. Savings Projection:</b> ≈${{ printf "%.2f" .CostSummary.HourlySavingsUSD }}/hr{{ if gt .CostSummary.ProjectedWeeklyUSD 0.0 }} (≈${{ printf "%.2f" .CostSummary.ProjectedWeeklyUSD }}/wk){{ end }}
+{{ else -}}
+<b>Est. Savings Progress:</b> ≈${{ printf "%.2f" .CostSummary.HourlySavingsUSD }}/hr{{ if gt .CostSummary.ProjectedWeeklyUSD 0.0 }} (≈${{ printf "%.2f" .CostSummary.ProjectedWeeklyUSD }}/wk){{ end }} • {{ if gt .CostSummary.CompletedTargets 0 }}{{ .CostSummary.CompletedTargets }}{{ else }}{{ .CostSummary.EstimatedTargets }}{{ end }}/{{ .CostSummary.TotalTargets }} targets
+{{ end -}}
 {{ else if eq .CostSummary.Kind "realization" -}}
-<b>Est. Savings Realized:</b> ≈${{ printf "%.2f" .CostSummary.RealizedSavingsUSD }} over {{ printf "%.1f" .CostSummary.HibernatedHours }}h (≈${{ printf "%.2f" .CostSummary.HourlySavingsUSD }}/hr){{ if .CostSummary.Partial }} (partial){{ end }}
+<b>Est. Savings Realized:</b> ≈${{ printf "%.2f" .CostSummary.RealizedSavingsUSD }} over {{ printf "%.1f" .CostSummary.HibernatedHours }}h (≈${{ printf "%.2f" .CostSummary.HourlySavingsUSD }}/hr)
 {{ end -}}
 {{ if .CostSummary.Disclaimer -}}
 <i>{{ .CostSummary.Disclaimer | escapeHTML }}</i>

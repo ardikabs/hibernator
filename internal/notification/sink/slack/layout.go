@@ -138,13 +138,10 @@ func (c *layoutComposer) buildProgress() []slackapi.Block {
 	scope := c.scopeLine()
 	hasScope := scope != ""
 
-	return newBlockSetBuilder(7).
+	return newBlockSetBuilder(6).
 		Add(slackapi.NewHeaderBlock(plainText().WithEmoji().WithText(title).Build())).
 		AddWhen(hasScope, c.scopeContextBlock(scope)).
 		Add(slackapi.NewDividerBlock(), detailSection).
-		AddWhenText(c.costSummaryLine(), func(line string) slackapi.Block {
-			return slackapi.NewSectionBlock(mdText().WithText(line).Build(), nil, nil)
-		}).
 		AddWhen(c.payload.ErrorMessage != "", slackapi.NewSectionBlock(mdText().WithText(fmt.Sprintf("*Error:* %s", c.payload.ErrorMessage)).Build(), nil, nil)).
 		Add(c.metaContextBlock()).
 		Build()
@@ -268,7 +265,7 @@ func (c *layoutComposer) threadRootSummaryLine() string {
 }
 
 func (c *layoutComposer) costSummaryLine() string {
-	return formatCostSummary(c.payload.CostSummary)
+	return formatCostSummary(c.payload.Event, c.payload.CostSummary)
 }
 
 func (c *layoutComposer) costDisclaimer() string {
@@ -282,29 +279,33 @@ func (c *layoutComposer) costDisclaimerBlock(disclaimer string) *slackapi.Contex
 	return slackapi.NewContextBlock("notification-cost-disclaimer", mdText().WithText(fmt.Sprintf("_%s_", disclaimer)).Build())
 }
 
-func formatCostSummary(cs *sink.CostSummary) string {
+func formatCostSummary(event string, cs *sink.CostSummary) string {
 	if cs == nil {
 		return ""
 	}
-	suffix := ""
-	if cs.Partial {
-		suffix = " (partial)"
-	}
 	switch cs.Kind {
 	case "projection":
+		if hibernatorv1alpha1.NotificationEvent(event) == hibernatorv1alpha1.EventSuccess {
+			if cs.ProjectedWeeklyUSD > 0 {
+				return fmt.Sprintf("*Est. Savings Projection:* ≈$%.2f/hr (≈$%.2f/wk)",
+					cs.HourlySavingsUSD, cs.ProjectedWeeklyUSD)
+			}
+			return fmt.Sprintf("*Est. Savings Projection:* ≈$%.2f/hr",
+				cs.HourlySavingsUSD)
+		}
 		targets := cs.EstimatedTargets
 		if cs.CompletedTargets > 0 {
 			targets = cs.CompletedTargets
 		}
 		if cs.ProjectedWeeklyUSD > 0 {
-			return fmt.Sprintf("*Est. Savings Progress:* ≈$%.2f/hr (≈$%.2f/wk) • %d/%d targets%s",
-				cs.HourlySavingsUSD, cs.ProjectedWeeklyUSD, targets, cs.TotalTargets, suffix)
+			return fmt.Sprintf("*Est. Savings Progress:* ≈$%.2f/hr (≈$%.2f/wk) • %d/%d targets",
+				cs.HourlySavingsUSD, cs.ProjectedWeeklyUSD, targets, cs.TotalTargets)
 		}
-		return fmt.Sprintf("*Est. Savings Progress:* ≈$%.2f/hr • %d/%d targets%s",
-			cs.HourlySavingsUSD, targets, cs.TotalTargets, suffix)
+		return fmt.Sprintf("*Est. Savings Progress:* ≈$%.2f/hr • %d/%d targets",
+			cs.HourlySavingsUSD, targets, cs.TotalTargets)
 	case "realization":
-		return fmt.Sprintf("*Est. Savings Realized:* ≈$%.2f over %.1fh (≈$%.2f/hr)%s",
-			cs.RealizedSavingsUSD, cs.HibernatedHours, cs.HourlySavingsUSD, suffix)
+		return fmt.Sprintf("*Est. Savings Realized:* ≈$%.2f over %.1fh (≈$%.2f/hr)",
+			cs.RealizedSavingsUSD, cs.HibernatedHours, cs.HourlySavingsUSD)
 	default:
 		return ""
 	}
