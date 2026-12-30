@@ -23,6 +23,9 @@ on:
 
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 # A GitHub scheduling backlog (e.g. after an outage) must serialize, not
 # stack kind clusters: runs are isolated by unique cluster names so overlap
 # is harmless, but serial is cheaper.

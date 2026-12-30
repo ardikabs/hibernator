@@ -25,6 +25,9 @@ on:
       - go.sum
       - .github/workflows/ci.yaml
 
+permissions:
+  contents: read
+
 jobs:
   lint:
     name: Lint
