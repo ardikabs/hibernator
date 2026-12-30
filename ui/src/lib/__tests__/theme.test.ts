@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  escapeInlineScript,
   parseThemePreference,
   resolveTheme,
   THEME_INIT_SCRIPT,
@@ -26,6 +27,17 @@ describe("resolveTheme", () => {
     expect(resolveTheme("system", false)).toBe("light");
     expect(resolveTheme("light", true)).toBe("light");
     expect(resolveTheme("dark", false)).toBe("dark");
+  });
+});
+
+describe("escapeInlineScript", () => {
+  it("escapes characters dangerous for inline script parsing", () => {
+    const raw = "</script><img src=x>\u2028\u2029";
+    const escaped = escapeInlineScript(JSON.stringify(raw));
+
+    expect(escaped).toBe('"\\u003c\\u002fscript\\u003e\\u003cimg src=x\\u003e\\u2028\\u2029"');
+    expect(escaped).not.toMatch(/[<>/\u2028\u2029]/);
+    expect(new Function(`return ${escaped}`)()).toBe(raw);
   });
 });
 
