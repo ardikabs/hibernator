@@ -24,7 +24,8 @@
       "changelog-path": "CHANGELOG.md",
       "pull-request-title-pattern": "chore(release): ${version}",
       "exclude-paths": [
-        "charts/hibernator"
+        "charts/hibernator",
+        ".release-please-manifest.json"
       ]
     },
     "charts/hibernator": {
@@ -33,6 +34,7 @@
       "include-component-in-tag": true,
       "tag-separator": "-",
       "draft": true,
+      "force-tag-creation": true,
       "skip-changelog": true,
       "pull-request-title-pattern": "chore(charts): release ${version}",
       "changelog-sections": [
