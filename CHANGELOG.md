@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.14.0](https://github.com/ardikabs/hibernator/compare/v1.13.0...v1.14.0) (2026-12-31)
+
+
+### ✨ Features
+
+* **webui:** add activity notifications, audit trail, and bundled Valkey support ([#261](https://github.com/ardikabs/hibernator/issues/261)) ([2f28a42](https://github.com/ardikabs/hibernator/commit/2f28a424ff627e41545ac2d7427375403013e577))
+
+
+### 🧹 Miscellaneous
+
+* **deps-dev:** bump minimatch from 11.0.18 to 11.0.31 in /ui ([#259](https://github.com/ardikabs/hibernator/issues/259)) ([7a44ceb](https://github.com/ardikabs/hibernator/commit/7a44cebb741f14571cdf787dac87e63fbb7d1831))
+* **deps:** address dependabot findings ([#260](https://github.com/ardikabs/hibernator/issues/260)) ([a0586e0](https://github.com/ardikabs/hibernator/commit/a0586e022a5a0af7f8db8b8de3f4d06428e8655c))
+* **deps:** bump pymdown-extensions from 10.21.2 to 11.0.1 in /website ([#258](https://github.com/ardikabs/hibernator/issues/258)) ([01c432f](https://github.com/ardikabs/hibernator/commit/01c432fbe35967896e644ab85fbbd74ffaa13a4d))
+
 ## [v1.13.0](https://github.com/ardikabs/hibernator/compare/v1.12.0...v1.13.0) (2026-12-26)
 
 ### ✨ Features
@@ -491,4 +505,3 @@ ScheduleException type "extend" has been removed; use "replace" instead. Type "s
 * move controller package to each context, add more unit test coverage
 * bump dependencies
 * Major project reorganization, documentation, and implementation updates
-
