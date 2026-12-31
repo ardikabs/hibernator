@@ -1,171 +1,153 @@
 name: Release
 
-run-name: >-
-  ${{
-    github.event_name == 'workflow_dispatch' && format('🚀 Manual Release: {0}', github.event.inputs.reason) ||
-    github.event_name == 'push' && format('🛠️ Maintenance Patch: {0}', github.ref_name) ||
-    github.event_name == 'workflow_run' && format('🧪 RC Release: {0}', github.event.workflow_run.head_branch) ||
-    format('📦 Release - {0}', github.event.repository.updated_at)
-  }}
-
-
 on:
   push:
     branches:
-      - "release/v*"
-
-  workflow_run:
-    workflows: ["CI"]
-    types:
-      - completed
+      - main
 
   workflow_dispatch:
-    inputs:
-      reason:
-        description: 'Short description about this release (e.g., "Release v1.5 <codename>").'
-        required: true
-        default: 'Next Release'
-      prerelease:
-        description: 'Mark this release as a pre-release / release candidate (RC).'
-        required: true
-        type: boolean
-        default: false
 
 permissions:
   contents: read
 
+concurrency:
+  group: release-please-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  verification:
-    name: Verification
-    runs-on: ubuntu-latest
-    if: |
-      (github.event_name == 'workflow_run' && github.event.workflow_run.head_branch == 'main') ||
-      (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/v')) ||
-      (github.event_name == 'workflow_dispatch')
-    permissions:
-      contents: read
-    outputs:
-      should_release: ${{ steps.decision.outputs.run }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-
-      - name: Release Decision
-        id: decision
-        env:
-          TARGET_BRANCH: "${{ github.event.workflow_run.head_branch || github.ref_name }}"
-          COMMIT_MSG: "${{ github.event.workflow_run.head_commit.message || '' }}"
-        run: |
-          chmod +x hack/release-gate.sh
-          ./hack/release-gate.sh \
-            --event "${{ github.event_name }}" \
-            --branch "$TARGET_BRANCH" \
-            --message "$COMMIT_MSG"
-
-  release:
-    name: Release
-    needs: [verification]
-    if: needs.verification.outputs.should_release == 'true'
+  release-please:
+    name: Release Please
     runs-on: ubuntu-latest
     permissions:
       contents: write
-      packages: write
-      issues: write
       pull-requests: write
     outputs:
-      new_release_published: ${{ steps.semantic.outputs.new_release_published }}
-      new_release_version: ${{ steps.semantic.outputs.new_release_version }}
-      new_release_patch_version: ${{ steps.semantic.outputs.new_release_patch_version }}
-      new_release_git_sha_short: ${{ steps.semantic.outputs.new_release_git_sha_short }}
+      app_release_created: ${{ steps.release.outputs.release_created }}
+      app_version: ${{ steps.release.outputs.version }}
+      app_tag_name: ${{ steps.release.outputs.tag_name }}
+      app_sha: ${{ steps.release.outputs.sha }}
+      chart_release_created: ${{ steps.release.outputs['charts/hibernator--release_created'] }}
+      chart_version: ${{ steps.release.outputs['charts/hibernator--version'] }}
+      chart_tag_name: ${{ steps.release.outputs['charts/hibernator--tag_name'] }}
+      chart_sha: ${{ steps.release.outputs['charts/hibernator--sha'] }}
+      chart_release_id: ${{ steps.release.outputs['charts/hibernator--id'] }}
+      chart_release_body: ${{ steps.release.outputs['charts/hibernator--body'] }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v6
+      - name: Run Release Please
+        id: release
+        uses: googleapis/release-please-action@v4
         with:
-          fetch-depth: 0
           token: ${{ secrets.GITHUB_TOKEN }}
 
-      - uses: actions/setup-go@v5
+      - name: Checkout for Helm Docs Sync
+        if: steps.release.outputs.prs_created == 'true'
+        uses: actions/checkout@v6
         with:
-          go-version: '1.26'
-          cache: true
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version: 20
+          token: ${{ secrets.GITHUB_TOKEN }}
+          fetch-depth: 1
 
       - name: Install Helm Docs
+        if: steps.release.outputs.prs_created == 'true'
         uses: gabe565/setup-helm-docs-action@v1
         with:
           version: v1.14.2
 
-      - name: Generate Semantic Release Config for App
+      - name: Sync Helm Chart README on Release PRs
+        if: steps.release.outputs.prs_created == 'true'
         env:
-          PRERELEASE: "${{ inputs.prerelease || 'false' }}"
+          PRS: ${{ steps.release.outputs.prs }}
         run: |
-          chmod +x hack/generate-releaserc.sh
-          ./hack/generate-releaserc.sh "${{ github.ref_name }}" "${{ github.event_name }}" "$PRERELEASE"
-          cat .releaserc.yml
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-      - name: Semantic Release (App)
-        id: semantic
-        uses: cycjimmy/semantic-release-action@v6
-        env:
-          GITHUB_TOKEN: ${{ secrets.PAT }}
-        with:
-          semantic_version: 24
-          extra_plugins: |
-            @semantic-release/git
-            @semantic-release/exec
-            conventional-changelog-conventionalcommits
+          for branch in $(jq -r '.[].headBranchName' <<< "$PRS"); do
+            echo "Checking helm-docs on branch: $branch"
+            git fetch origin "$branch" --depth=1
+            git checkout -B "$branch" "origin/$branch"
+            helm-docs -t hack/CHART_README.md.gotmpl -c charts
+            if ! git diff --quiet charts/hibernator/README.md; then
+              git add charts/hibernator/README.md
+              git commit -m "docs(charts): sync helm-docs [skip ci]"
+              git push origin "$branch"
+            fi
+          done
 
-  # --- Publish Image (Only runs on new release) ---
-  publish-image:
-    name: Publish Image
-    needs: release
-    if: needs.release.outputs.new_release_published == 'true'
+  # --- Build & Upload kubectl-hibernator CLI Artifacts ---
+  publish-cli:
+    name: Publish CLI
+    needs: [release-please]
+    if: needs.release-please.outputs.app_release_created == 'true'
     runs-on: ubuntu-latest
     permissions:
-      contents: read
-      packages: write
-      issues: write
-      pull-requests: write
+      contents: write
     steps:
       - name: Checkout
         uses: actions/checkout@v6
         with:
-          fetch-depth: 0
-          token: ${{ secrets.GITHUB_TOKEN }}
+          ref: ${{ needs.release-please.outputs.app_tag_name }}
+          fetch-depth: 1
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+          cache: true
+
+      - name: Build CLI Distribution
+        run: make build-dist VERSION=${{ needs.release-please.outputs.app_version }}
+
+      - name: Upload CLI Assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "${{ needs.release-please.outputs.app_tag_name }}" \
+            "dist/kubectl-hibernator/${{ needs.release-please.outputs.app_version }}"/* \
+            --clobber
+
+  # --- Build & Push Container Images ---
+  publish-image:
+    name: Publish Image
+    needs: [release-please]
+    if: needs.release-please.outputs.app_release_created == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.release-please.outputs.app_tag_name }}
+          fetch-depth: 1
+
+      - name: Short SHA
+        id: sha
+        run: echo "short=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Set up QEMU
-        if: needs.release.outputs.new_release_published == 'true'
         uses: docker/setup-qemu-action@v3
 
       - name: Set up Docker Buildx
-        if: needs.release.outputs.new_release_published == 'true'
         uses: docker/setup-buildx-action@v3
 
       - name: Login to GHCR
-        if: needs.release.outputs.new_release_published == 'true'
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # --- Metadata & Caching Improvements ---
       - name: Metadata (Controller)
-        if: needs.release.outputs.new_release_published == 'true'
         id: meta-controller
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/${{ github.repository }}
           tags: |
-            type=semver,pattern={{version}},value=${{ needs.release.outputs.new_release_version }}
-            type=semver,pattern={{major}}.{{minor}},value=${{ needs.release.outputs.new_release_version }}
+            type=semver,pattern={{version}},value=${{ needs.release-please.outputs.app_version }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ needs.release-please.outputs.app_version }}
 
       - name: Build Controller
-        if: needs.release.outputs.new_release_published == 'true'
         uses: docker/build-push-action@v5
         with:
           context: .
@@ -177,23 +159,21 @@ jobs:
           labels: ${{ steps.meta-controller.outputs.labels }}
           annotations: ${{ steps.meta-controller.outputs.annotations }}
           build-args: |
-            VERSION=${{ needs.release.outputs.new_release_version }}
-            COMMIT_HASH=${{ needs.release.outputs.new_release_git_sha_short }}
+            VERSION=${{ needs.release-please.outputs.app_version }}
+            COMMIT_HASH=${{ steps.sha.outputs.short }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
       - name: Metadata (Runner)
-        if: needs.release.outputs.new_release_published == 'true'
         id: meta-runner
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/${{ github.repository }}-runner
           tags: |
-            type=semver,pattern={{version}},value=${{ needs.release.outputs.new_release_version }}
-            type=semver,pattern={{major}}.{{minor}},value=${{ needs.release.outputs.new_release_version }}
+            type=semver,pattern={{version}},value=${{ needs.release-please.outputs.app_version }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ needs.release-please.outputs.app_version }}
 
       - name: Build Runner
-        if: needs.release.outputs.new_release_published == 'true'
         uses: docker/build-push-action@v5
         with:
           context: .
@@ -205,23 +185,21 @@ jobs:
           labels: ${{ steps.meta-runner.outputs.labels }}
           annotations: ${{ steps.meta-runner.outputs.annotations }}
           build-args: |
-            VERSION=${{ needs.release.outputs.new_release_version }}
-            COMMIT_HASH=${{ needs.release.outputs.new_release_git_sha_short }}
+            VERSION=${{ needs.release-please.outputs.app_version }}
+            COMMIT_HASH=${{ steps.sha.outputs.short }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
       - name: Metadata (UI)
-        if: needs.release.outputs.new_release_published == 'true'
         id: meta-ui
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/${{ github.repository }}-ui
           tags: |
-            type=semver,pattern={{version}},value=${{ needs.release.outputs.new_release_version }}
-            type=semver,pattern={{major}}.{{minor}},value=${{ needs.release.outputs.new_release_version }}
+            type=semver,pattern={{version}},value=${{ needs.release-please.outputs.app_version }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ needs.release-please.outputs.app_version }}
 
       - name: Build UI
-        if: needs.release.outputs.new_release_published == 'true'
         uses: docker/build-push-action@v5
         with:
           context: ui
@@ -232,26 +210,101 @@ jobs:
           labels: ${{ steps.meta-ui.outputs.labels }}
           annotations: ${{ steps.meta-ui.outputs.annotations }}
           build-args: |
-            VERSION=${{ needs.release.outputs.new_release_version }}
+            VERSION=${{ needs.release-please.outputs.app_version }}
           cache-from: type=gha,scope=ui
           cache-to: type=gha,mode=max,scope=ui
 
-  # --- Release Helm Chart (Only after a stable minor/major release, never for RCs or patches) ---
-  # The chart follows the app so that appVersion points at a tag and images that exist.
-  # Chart-only changes (scope "charts") are still released by helm.yaml on push.
-  release-chart:
-    name: Release Helm Chart
-    needs: [release, publish-image]
+  # --- Sync Helm Chart appVersion (Only after stable App images are published) ---
+  sync-chart-app-version:
+    name: Sync Chart appVersion
+    needs: [release-please, publish-image]
     if: |
-      needs.release.outputs.new_release_published == 'true' &&
-      !contains(needs.release.outputs.new_release_version, '-') &&
-      needs.release.outputs.new_release_patch_version == '0' &&
-      github.ref_name == 'main'
+      needs.release-please.outputs.app_release_created == 'true' &&
+      !contains(needs.release-please.outputs.app_version, '-')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          ref: main
+          token: ${{ secrets.GITHUB_TOKEN }}
+          fetch-depth: 1
+
+      - name: Install Helm Docs
+        uses: gabe565/setup-helm-docs-action@v1
+        with:
+          version: v1.14.2
+
+      - name: Update Chart appVersion and README
+        id: sync
+        env:
+          APP_VERSION: ${{ needs.release-please.outputs.app_version }}
+        run: |
+          set -euo pipefail
+          sed -i "s/^appVersion: .*/appVersion: \"${APP_VERSION}\"/" charts/hibernator/Chart.yaml
+          helm-docs -t hack/CHART_README.md.gotmpl -c charts
+
+          if git diff --quiet charts/hibernator/Chart.yaml charts/hibernator/README.md; then
+            echo "Chart appVersion is already ${APP_VERSION}; nothing to commit."
+            echo "updated=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add charts/hibernator/Chart.yaml charts/hibernator/README.md
+          git commit -m "chore(charts): bump appVersion to ${APP_VERSION} [skip ci]"
+          git pull --rebase origin main
+          git push origin main
+          echo "updated=true" >> "$GITHUB_OUTPUT"
+
+      # Refresh any open Release PRs in-place (using GITHUB_TOKEN) so an open Chart
+      # Release PR rebases onto the new appVersion without dispatching another workflow.
+      - name: Refresh Open Release PRs
+        id: refresh-prs
+        if: steps.sync.outputs.updated == 'true'
+        uses: googleapis/release-please-action@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          skip-github-release: true
+
+      - name: Sync Helm Chart README on Refreshed Release PRs
+        if: steps.refresh-prs.outputs.prs_created == 'true'
+        env:
+          PRS: ${{ steps.refresh-prs.outputs.prs }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          for branch in $(jq -r '.[].headBranchName' <<< "$PRS"); do
+            echo "Checking helm-docs on branch: $branch"
+            git fetch origin "$branch" --depth=1
+            git checkout -B "$branch" "origin/$branch"
+            helm-docs -t hack/CHART_README.md.gotmpl -c charts
+            if ! git diff --quiet charts/hibernator/README.md; then
+              git add charts/hibernator/README.md
+              git commit -m "docs(charts): sync helm-docs [skip ci]"
+              git push origin "$branch"
+            fi
+          done
+
+  # --- Package, Push, and Publish Helm Chart ---
+  publish-chart:
+    name: Publish Helm Chart
+    needs: [release-please]
+    if: needs.release-please.outputs.chart_release_created == 'true'
     permissions:
       contents: write
       packages: write
-      issues: write
-      pull-requests: write
     uses: ./.github/workflows/helm.yaml
     with:
-      chained: true
+      publish: true
+      chart_version: ${{ needs.release-please.outputs.chart_version }}
+      chart_tag_name: ${{ needs.release-please.outputs.chart_tag_name }}
+      chart_sha: ${{ needs.release-please.outputs.chart_sha }}
+      chart_release_id: ${{ needs.release-please.outputs.chart_release_id }}
+      chart_release_body: ${{ needs.release-please.outputs.chart_release_body }}
