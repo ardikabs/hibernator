@@ -65,7 +65,7 @@ The API contract, `api/openapi/v1/openapi.yaml`, generates code on both sides. A
 
 ## Release Management
 
-Hibernator follows Trunk-Based Development on `main` and uses [release-please](https://github.com/googleapis/release-please) (`release-please-config.json` and `.release-please-manifest.json`) to manage releases independently for two packages:
+Hibernator follows Trunk-Based Development on `main` and uses [release-please](https://github.com/googleapis/release-please) (`.github/release-please/config.json` and `.github/release-please/manifest.json`) to manage releases independently for two packages:
 
 - **App (`.`)** — Tags `vX.Y.Z`, prepends release notes to `CHANGELOG.md`, builds and uploads `kubectl-hibernator` CLI binaries to the GitHub Release, and publishes multi-arch Controller, Runner, and UI images to GHCR. Once stable images are published (skipped for `-rc` pre-releases), the workflow automatically bumps `charts/hibernator/Chart.yaml` (`appVersion`), syncs `charts/hibernator/README.md`, and refreshes any open Chart Release PR in-place using `GITHUB_TOKEN`.
 - **Helm Chart (`charts/hibernator`)** — Tags `chart-vX.Y.Z`, bumps `charts/hibernator/Chart.yaml` (`version`) and `charts/hibernator/README.md`, packages and pushes the OCI chart to `oci://ghcr.io/ardikabs/charts`, and publishes a GitHub Release (`make_latest: false` so `/releases/latest` always resolves to the App release).

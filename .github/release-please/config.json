@@ -25,7 +25,7 @@
       "pull-request-title-pattern": "chore(release): ${version}",
       "exclude-paths": [
         "charts/hibernator",
-        ".release-please-manifest.json"
+        ".github"
       ]
     },
     "charts/hibernator": {
