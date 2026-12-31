@@ -229,4 +229,97 @@ describe("browser client wiring", () => {
       delete (globalThis as { window?: unknown }).window;
     }
   });
+
+  it("getActivity queries GET /api/v1/activity with optional query parameters", async () => {
+    const { createBrowserApiClient } = await import("@/lib/api/client");
+    const requestedUrls: string[] = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: Request | string) => {
+      const request = input as Request;
+      requestedUrls.push(request.url);
+      return json(200, {
+        generatedAt: "2026-12-31T03:00:00.000Z",
+        items: [],
+        hasMore: false,
+        retentionCapacity: 200,
+      });
+    }) as typeof fetch;
+    try {
+      const client = createBrowserApiClient("http://ui.test", "session");
+      const result = await client.getActivity({
+        namespace: "staging",
+        category: "plan",
+        since: "2026-12-31T02:00:00.000Z",
+        limit: 100,
+      });
+      expect(result.error).toBeUndefined();
+      expect(result.data?.retentionCapacity).toBe(200);
+      expect(requestedUrls).toHaveLength(1);
+      const url = new URL(requestedUrls[0]);
+      expect(url.pathname).toBe("/api/v1/activity");
+      expect(url.searchParams.get("namespace")).toBe("staging");
+      expect(url.searchParams.get("category")).toBe("plan");
+      expect(url.searchParams.get("since")).toBe("2026-12-31T02:00:00.000Z");
+      expect(url.searchParams.get("limit")).toBe("100");
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it("getAudit queries GET /api/v1/audit with optional filter and pagination parameters", async () => {
+    const { createBrowserApiClient } = await import("@/lib/api/client");
+    const requestedUrls: string[] = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: Request | string) => {
+      const request = input as Request;
+      requestedUrls.push(request.url);
+      return json(200, {
+        generatedAt: "2026-12-31T10:00:00.000Z",
+        items: [],
+        total: 0,
+        limit: 50,
+        offset: 50,
+        hasMore: false,
+        store: {
+          backend: "valkey",
+          capacity: 10000,
+          retentionDays: 30,
+          webhookCaptureEnabled: true,
+        },
+        facets: {
+          namespaces: ["staging"],
+          actors: ["github:alice"],
+        },
+      });
+    }) as typeof fetch;
+    try {
+      const client = createBrowserApiClient("http://ui.test", "session");
+      const result = await client.getAudit({
+        source: "kubernetes",
+        outcome: "denied",
+        resourceKind: "HibernatePlan",
+        namespace: "staging",
+        search: "web-app",
+        from: "2026-12-24T10:00:00.000Z",
+        limit: 50,
+        offset: 50,
+      });
+      expect(result.error).toBeUndefined();
+      expect(result.data?.store.backend).toBe("valkey");
+      expect(result.data?.facets.namespaces).toEqual(["staging"]);
+      expect(requestedUrls).toHaveLength(1);
+      const url = new URL(requestedUrls[0]);
+      expect(url.pathname).toBe("/api/v1/audit");
+      expect(url.searchParams.get("source")).toBe("kubernetes");
+      expect(url.searchParams.get("outcome")).toBe("denied");
+      expect(url.searchParams.get("resourceKind")).toBe("HibernatePlan");
+      expect(url.searchParams.get("namespace")).toBe("staging");
+      expect(url.searchParams.get("search")).toBe("web-app");
+      expect(url.searchParams.get("from")).toBe("2026-12-24T10:00:00.000Z");
+      expect(url.searchParams.get("limit")).toBe("50");
+      expect(url.searchParams.get("offset")).toBe("50");
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
 });

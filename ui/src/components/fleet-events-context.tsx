@@ -1,14 +1,25 @@
 "use client";
 
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
-import type { FleetStreamEvent, FleetStreamEventType } from "@/lib/api/types";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import type { ActivityEvent, FleetStreamEvent, FleetStreamEventType } from "@/lib/api/types";
 import { useBasePath } from "@/components/base-path-context";
 import { withBasePath } from "@/lib/base-path";
 import { createStreamRecovery } from "@/lib/auth/refresh-client";
 import { createReconnectTracker, createReloadEvent } from "@/lib/hooks/reconnect-tracker";
-import { createSyncClock, type SyncTimes } from "@/lib/views/sync-status";
+import { createSyncClock, type SyncClock, type SyncTimes } from "@/lib/views/sync-status";
 
 export type FleetStreamConnectionState = "connecting" | "connected" | "reconnecting" | "error";
+
+export type ActivityEventListener = (event: ActivityEvent) => void;
 
 export interface FleetEventsContextValue {
   status: FleetStreamConnectionState;
@@ -18,9 +29,11 @@ export interface FleetEventsContextValue {
   /** Display version of the controller serving the stream (e.g. "v1.13.0"), learned from heartbeats. */
   controllerVersion: string | null;
   lastEvent: FleetStreamEvent | null;
+  /** Subscribe to live "activity" SSE events without bumping page-level revision refreshes. */
+  subscribeActivity: (listener: ActivityEventListener) => () => void;
 }
 
-const STREAM_EVENT_TYPES: readonly FleetStreamEventType[] = [
+export const STREAM_EVENT_TYPES: readonly FleetStreamEventType[] = [
   "heartbeat",
   "plan.updated",
   "plan.deleted",
@@ -28,17 +41,24 @@ const STREAM_EVENT_TYPES: readonly FleetStreamEventType[] = [
   "exception.deleted",
   "connector.updated",
   "connector.deleted",
+  "activity",
 ];
 
-const FleetEventsContext = createContext<FleetEventsContextValue>({
+const NOOP_UNSUBSCRIBE = () => {};
+
+export const FleetEventsContext = createContext<FleetEventsContextValue>({
   status: "connecting",
   revision: 0,
   sync: null,
   controllerVersion: null,
   lastEvent: null,
+  subscribeActivity: () => NOOP_UNSUBSCRIBE,
 });
 
-function parseFleetEvent(raw: string, fallbackType?: FleetStreamEventType): FleetStreamEvent | null {
+export function parseFleetEvent(
+  raw: string,
+  fallbackType?: FleetStreamEventType,
+): FleetStreamEvent | null {
   try {
     const parsed = JSON.parse(raw) as Partial<FleetStreamEvent>;
     const type = parsed.type ?? fallbackType;
@@ -51,15 +71,75 @@ function parseFleetEvent(raw: string, fallbackType?: FleetStreamEventType): Flee
       namespace: parsed.namespace,
       name: parsed.name,
       phase: parsed.phase,
+      resourceVersion: parsed.resourceVersion,
       controllerVersion:
         typeof parsed.controllerVersion === "string" && parsed.controllerVersion.trim() !== ""
           ? parsed.controllerVersion.trim()
+          : undefined,
+      activity:
+        parsed.activity && typeof parsed.activity === "object" && !Array.isArray(parsed.activity)
+          ? parsed.activity
           : undefined,
       timestamp: typeof parsed.timestamp === "string" ? parsed.timestamp : new Date().toISOString(),
     };
   } catch {
     return null;
   }
+}
+
+export interface IncomingFleetEventDispatch {
+  raw: string;
+  fallbackType?: FleetStreamEventType;
+  nowMs: number;
+  clock: SyncClock;
+  onConnected: () => void;
+  onControllerVersion: (version: string) => void;
+  onSync: (times: SyncTimes) => void;
+  onActivity: (event: ActivityEvent) => void;
+  onFleetChange: (event: FleetStreamEvent) => void;
+}
+
+/**
+ * Routes a single SSE message frame. Heartbeats refresh the sync clock only;
+ * activity frames refresh the sync clock and notify activity listeners without
+ * triggering page-level revision refreshes.
+ */
+export function dispatchIncomingFleetEvent({
+  raw,
+  fallbackType,
+  nowMs,
+  clock,
+  onConnected,
+  onControllerVersion,
+  onSync,
+  onActivity,
+  onFleetChange,
+}: IncomingFleetEventDispatch): void {
+  onConnected();
+  const parsed = parseFleetEvent(raw, fallbackType);
+
+  if (parsed?.controllerVersion) {
+    onControllerVersion(parsed.controllerVersion);
+  }
+
+  if (parsed?.type === "heartbeat") {
+    onSync(clock.beat(nowMs));
+    return;
+  }
+
+  onSync(clock.change(nowMs));
+  if (!parsed) {
+    return;
+  }
+
+  if (parsed.type === "activity") {
+    if (parsed.activity) {
+      onActivity(parsed.activity);
+    }
+    return;
+  }
+
+  onFleetChange(parsed);
 }
 
 export interface FleetEventsProviderProps {
@@ -78,6 +158,14 @@ export function FleetEventsProvider({
   const [sync, setSync] = useState<SyncTimes | null>(null);
   const [controllerVersion, setControllerVersion] = useState<string | null>(null);
   const [lastEvent, setLastEvent] = useState<FleetStreamEvent | null>(null);
+  const activityListenersRef = useRef<Set<ActivityEventListener>>(new Set());
+
+  const subscribeActivity = useCallback((listener: ActivityEventListener) => {
+    activityListenersRef.current.add(listener);
+    return () => {
+      activityListenersRef.current.delete(listener);
+    };
+  }, []);
 
   useEffect(() => {
     if (typeof window === "undefined" || typeof EventSource === "undefined") {
@@ -96,25 +184,24 @@ export function FleetEventsProvider({
       const current = new EventSource(streamUrl, { withCredentials: true });
 
       const handleIncoming = (event: MessageEvent<string>, fallbackType?: FleetStreamEventType) => {
-        setStatus("connected");
-        const parsed = parseFleetEvent(event.data, fallbackType);
-
-        if (parsed?.controllerVersion) {
-          setControllerVersion(parsed.controllerVersion);
-        }
-
-        if (parsed?.type === "heartbeat") {
-          setSync(clock.beat(Date.now()));
-          return;
-        }
-
-        setSync(clock.change(Date.now()));
-        if (!parsed) {
-          return;
-        }
-
-        setLastEvent(parsed);
-        setRevision((prev) => prev + 1);
+        dispatchIncomingFleetEvent({
+          raw: event.data,
+          fallbackType,
+          nowMs: Date.now(),
+          clock,
+          onConnected: () => setStatus("connected"),
+          onControllerVersion: setControllerVersion,
+          onSync: setSync,
+          onActivity: (activity) => {
+            for (const listener of activityListenersRef.current) {
+              listener(activity);
+            }
+          },
+          onFleetChange: (parsed) => {
+            setLastEvent(parsed);
+            setRevision((prev) => prev + 1);
+          },
+        });
       };
 
       const handleOpen = () => {
@@ -178,11 +265,19 @@ export function FleetEventsProvider({
     };
   }, [streamUrl]);
 
-  return (
-    <FleetEventsContext.Provider value={{ status, revision, sync, controllerVersion, lastEvent }}>
-      {children}
-    </FleetEventsContext.Provider>
+  const value = useMemo<FleetEventsContextValue>(
+    () => ({
+      status,
+      revision,
+      sync,
+      controllerVersion,
+      lastEvent,
+      subscribeActivity,
+    }),
+    [status, revision, sync, controllerVersion, lastEvent, subscribeActivity],
   );
+
+  return <FleetEventsContext.Provider value={value}>{children}</FleetEventsContext.Provider>;
 }
 
 export function useFleetEvents(): FleetEventsContextValue {

@@ -411,20 +411,29 @@ func (b *ValkeyStreamBus) dropFleetSubscribers() int {
 
 // isRepeatedChange reports whether ev duplicates a change delivered within
 // fleetDedupeWindow, and records it otherwise. Replicas publish the same
-// (type, object, resourceVersion) for one write; events that carry no version
-// cannot be told apart, so they always pass.
+// (type, object, resourceVersion) for one write, or the same activity ID for
+// activity frames; events that carry neither cannot be told apart, so they
+// always pass.
 func (b *ValkeyStreamBus) isRepeatedChange(ev v1.FleetStreamEvent) bool {
-	if ev.ResourceVersion == nil || *ev.ResourceVersion == "" {
-		return false
+	var key string
+	if ev.Type == v1.FleetStreamEventTypeActivity {
+		if ev.Activity == nil || ev.Activity.Id == "" {
+			return false
+		}
+		key = string(ev.Type) + "/" + ev.Activity.Id
+	} else {
+		if ev.ResourceVersion == nil || *ev.ResourceVersion == "" {
+			return false
+		}
+		kind := ""
+		if ev.ResourceKind != nil {
+			kind = string(*ev.ResourceKind)
+		}
+		key = strings.Join([]string{
+			string(ev.Type), kind,
+			ptr.Deref(ev.Namespace, ""), ptr.Deref(ev.Name, ""), *ev.ResourceVersion,
+		}, "/")
 	}
-	kind := ""
-	if ev.ResourceKind != nil {
-		kind = string(*ev.ResourceKind)
-	}
-	key := strings.Join([]string{
-		string(ev.Type), kind,
-		ptr.Deref(ev.Namespace, ""), ptr.Deref(ev.Name, ""), *ev.ResourceVersion,
-	}, "/")
 
 	now := time.Now()
 	b.seenMu.Lock()

@@ -1,0 +1,42 @@
+# Bundled Valkey Deployment opting out of the built-in ephemeral flags to enable RDB/AOF
+# persistence on a PersistentVolumeClaim (`volumes` overriding `data`), custom `args`,
+# `extraEnv`, and `strategy.type: Recreate` for ReadWriteOnce PVCs. Used by `ct lint`.
+apiServer:
+  enabled: true
+
+valkey:
+  deployment:
+    enabled: true
+    strategy:
+      type: Recreate
+    args:
+      - --port
+      - "6379"
+      - --save
+      - "300"
+      - "1"
+      - --appendonly
+      - "yes"
+      - --appendfsync
+      - everysec
+      - --maxmemory
+      - 128mb
+      - --maxmemory-policy
+      - volatile-lru
+      - --dir
+      - /data
+    extraEnv:
+      - name: TZ
+        value: UTC
+    volumes:
+      - name: data
+        persistentVolumeClaim:
+          claimName: hibernator-valkey-data
+
+ui:
+  enabled: true
+  publicUrl: https://hibernator.example.com
+  session:
+    existingSecret: hibernator-ui-session
+  oauth:
+    existingSecret: hibernator-oauth

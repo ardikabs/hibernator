@@ -133,6 +133,18 @@ func collection(resource, action string) decider {
 	})
 }
 
+// global decides a route authorized against the cluster-wide */* object.
+func global(resource, action string) decider {
+	return deciderFunc(func(params) routeDecision {
+		return routeDecision{
+			mode:     routeModeScoped,
+			resource: resource,
+			action:   action,
+			object:   "*/*",
+		}
+	})
+}
+
 // scoped decides a route over one object. The object is the objectParams values joined with /,
 // namespace/name when none are given. A param missing from the match denies.
 func scoped(resource, action string, objectParams ...string) decider {
@@ -221,6 +233,9 @@ var routeTable = []rule{
 	route(http.MethodPost, "/executors/{type}/validate", authenticatedOnly()),
 
 	route(http.MethodGet, "/status-board", collection(ResourceStatusBoard, ActionGet)),
+	route(http.MethodGet, "/activity", collection(ResourceStatusBoard, ActionGet)),
+	route(http.MethodGet, "/audit", global(ResourceAudit, ActionGet)),
+	route(http.MethodGet, "/audit/export", global(ResourceAudit, ActionGet)),
 	route(http.MethodGet, "/stream/events", collection(ResourceStatusBoard, ActionGet)),
 	route(http.MethodGet, "/timeline", collection(ResourceTimeline, ActionGet)),
 	route(http.MethodGet, "/events/upcoming", collection(ResourceTimeline, ActionGet)),

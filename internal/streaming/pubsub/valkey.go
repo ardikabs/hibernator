@@ -95,8 +95,12 @@ var _ Publisher = (*ValkeyPublisher)(nil)
 // NewValkeyPublisher connects to Valkey at addr (either host:port or a valkey/redis URL)
 // and returns an async ValkeyPublisher that owns and closes the underlying client on Close().
 func NewValkeyPublisher(addr string, log logr.Logger, opts ...ValkeyOption) (*ValkeyPublisher, error) {
+	addr = strings.TrimSpace(addr)
 	if addr == "" {
 		return nil, fmt.Errorf("valkey address must not be empty")
+	}
+	if !strings.Contains(addr, "://") && strings.Contains(addr, "@") {
+		return nil, fmt.Errorf("invalid valkey address: include a scheme such as valkey:// or valkeys:// when supplying credentials")
 	}
 
 	var clientOpt valkey.ClientOption
@@ -104,7 +108,7 @@ func NewValkeyPublisher(addr string, log logr.Logger, opts ...ValkeyOption) (*Va
 		var err error
 		clientOpt, err = valkey.ParseURL(addr)
 		if err != nil {
-			return nil, fmt.Errorf("invalid valkey URL: %w", err)
+			return nil, fmt.Errorf("invalid valkey URL")
 		}
 	} else {
 		clientOpt = valkey.ClientOption{

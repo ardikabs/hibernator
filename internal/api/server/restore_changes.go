@@ -18,6 +18,7 @@ import (
 	hibernatorv1alpha1 "github.com/ardikabs/hibernator/api/v1alpha1"
 	"github.com/ardikabs/hibernator/internal/api/auth"
 	v1 "github.com/ardikabs/hibernator/internal/api/v1"
+	"github.com/ardikabs/hibernator/internal/audit"
 	"github.com/ardikabs/hibernator/internal/restore"
 )
 
@@ -47,6 +48,8 @@ func (s *Server) ChangePlanRestore(w http.ResponseWriter, r *http.Request, names
 
 	var plan hibernatorv1alpha1.HibernatePlan
 	if err := s.apiReader.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, &plan); err != nil {
+		s.recordAPIAudit(r, principal, audit.OutcomeFailed, "restore.update", string(v1.AuditResourceKindHibernatePlan), namespace, name,
+			fmt.Sprintf("Failed to update restore data for HibernatePlan %s/%s", namespace, name), err.Error())
 		if apierrors.IsNotFound(err) {
 			writeError(w, http.StatusNotFound, "not_found", fmt.Sprintf("HibernatePlan %s/%s not found", namespace, name), nil)
 			return
@@ -55,12 +58,16 @@ func (s *Server) ChangePlanRestore(w http.ResponseWriter, r *http.Request, names
 		return
 	}
 	if busy := restorePlanBusy(&plan); busy != "" {
+		s.recordAPIAudit(r, principal, audit.OutcomeFailed, "restore.update", string(v1.AuditResourceKindHibernatePlan), namespace, name,
+			fmt.Sprintf("Failed to update restore data for HibernatePlan %s/%s", namespace, name), busy)
 		writeError(w, http.StatusConflict, "plan_busy", busy, nil)
 		return
 	}
 
 	var cm corev1.ConfigMap
 	if err := s.apiReader.Get(ctx, types.NamespacedName{Namespace: namespace, Name: restore.GetRestoreConfigMap(name)}, &cm); err != nil {
+		s.recordAPIAudit(r, principal, audit.OutcomeFailed, "restore.update", string(v1.AuditResourceKindHibernatePlan), namespace, name,
+			fmt.Sprintf("Failed to update restore data for HibernatePlan %s/%s", namespace, name), err.Error())
 		if apierrors.IsNotFound(err) {
 			writeError(w, http.StatusNotFound, "not_found", msgNoRestoreData, nil)
 			return
@@ -69,36 +76,52 @@ func (s *Server) ChangePlanRestore(w http.ResponseWriter, r *http.Request, names
 		return
 	}
 	if req.ResourceVersion != cm.ResourceVersion {
+		s.recordAPIAudit(r, principal, audit.OutcomeFailed, "restore.update", string(v1.AuditResourceKindHibernatePlan), namespace, name,
+			fmt.Sprintf("Failed to update restore data for HibernatePlan %s/%s", namespace, name), msgRestoreChanged)
 		writeError(w, http.StatusConflict, "restore_changed", msgRestoreChanged, nil)
 		return
 	}
 
 	if req.Target == "" {
+		s.recordAPIAudit(r, principal, audit.OutcomeFailed, "restore.update", string(v1.AuditResourceKindHibernatePlan), namespace, name,
+			fmt.Sprintf("Failed to update restore data for HibernatePlan %s/%s", namespace, name), "missing target")
 		writeError(w, http.StatusBadRequest, "validation_failed", "Choose a target to change.", nil)
 		return
 	}
 	entry, err := restore.LoadEntry(&cm, req.Target)
 	switch {
 	case errors.Is(err, restore.ErrTargetNotFound):
-		writeError(w, http.StatusNotFound, "not_found", fmt.Sprintf("Target %s has no restore data.", req.Target), nil)
+		msg := fmt.Sprintf("Target %s has no restore data.", req.Target)
+		s.recordAPIAudit(r, principal, audit.OutcomeFailed, "restore.update", string(v1.AuditResourceKindHibernatePlan), namespace, name,
+			fmt.Sprintf("Failed to update restore data for HibernatePlan %s/%s (target=%s)", namespace, name, req.Target), msg)
+		writeError(w, http.StatusNotFound, "not_found", msg, nil)
 		return
 	case err != nil:
-		writeError(w, http.StatusBadRequest, "validation_failed",
-			fmt.Sprintf("The saved data for %s can't be read, so it can't be changed here.", req.Target), nil)
+		msg := fmt.Sprintf("The saved data for %s can't be read, so it can't be changed here.", req.Target)
+		s.recordAPIAudit(r, principal, audit.OutcomeFailed, "restore.update", string(v1.AuditResourceKindHibernatePlan), namespace, name,
+			fmt.Sprintf("Failed to update restore data for HibernatePlan %s/%s (target=%s)", namespace, name, req.Target), msg)
+		writeError(w, http.StatusBadRequest, "validation_failed", msg, nil)
 		return
 	}
 
 	if err := applyRestoreChange(&entry, req); err != nil {
-		writeError(w, http.StatusBadRequest, "validation_failed", restoreChangeMessage(req.Target, err), nil)
+		msg := restoreChangeMessage(req.Target, err)
+		s.recordAPIAudit(r, principal, audit.OutcomeFailed, "restore.update", string(v1.AuditResourceKindHibernatePlan), namespace, name,
+			fmt.Sprintf("Failed to update restore data for HibernatePlan %s/%s (target=%s, op=%s)", namespace, name, req.Target, req.Op), msg)
+		writeError(w, http.StatusBadRequest, "validation_failed", msg, nil)
 		return
 	}
 	if err := restore.StoreEntry(&cm, req.Target, entry); err != nil {
+		s.recordAPIAudit(r, principal, audit.OutcomeFailed, "restore.update", string(v1.AuditResourceKindHibernatePlan), namespace, name,
+			fmt.Sprintf("Failed to update restore data for HibernatePlan %s/%s (target=%s, op=%s)", namespace, name, req.Target, req.Op), err.Error())
 		writeError(w, http.StatusInternalServerError, "update_failed", err.Error(), nil)
 		return
 	}
 	restore.StampModified(&cm, principal.Subject, s.clock.Now())
 
 	if err := s.client.Update(ctx, &cm); err != nil {
+		s.recordAPIAudit(r, principal, audit.OutcomeFailed, "restore.update", string(v1.AuditResourceKindHibernatePlan), namespace, name,
+			fmt.Sprintf("Failed to update restore data for HibernatePlan %s/%s (target=%s, op=%s)", namespace, name, req.Target, req.Op), err.Error())
 		switch {
 		case apierrors.IsConflict(err):
 			writeError(w, http.StatusConflict, "restore_changed", msgRestoreChanged, nil)
@@ -109,8 +132,20 @@ func (s *Server) ChangePlanRestore(w http.ResponseWriter, r *http.Request, names
 		return
 	}
 
+	s.recordAPIAudit(r, principal, audit.OutcomeAllowed, "restore.update", string(v1.AuditResourceKindHibernatePlan), namespace, name,
+		formatRestoreChangeAuditSummary(namespace, name, req, len(entry.State)), "")
+
 	// cm now holds the stored object, new resourceVersion included.
 	writeJSON(w, http.StatusOK, toV1PlanRestore(&plan, &cm))
+}
+
+func formatRestoreChangeAuditSummary(namespace, name string, req v1.RestoreChangeRequest, stateKeys int) string {
+	switch req.Op {
+	case v1.RestoreChangeRequestOpImport:
+		return fmt.Sprintf("Updated restore data for HibernatePlan %s/%s (target=%s, op=import, keys=%d)", namespace, name, req.Target, stateKeys)
+	default:
+		return fmt.Sprintf("Updated restore data for HibernatePlan %s/%s (target=%s, op=%s, keys=%d)", namespace, name, req.Target, req.Op, len(req.ResourceIds))
+	}
 }
 
 // restorePlanBusy returns why a runner may still be writing the restore data, or "" when none

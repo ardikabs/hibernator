@@ -17,7 +17,7 @@ webhooks:
         namespace: hibernator-system
         path: /validate
     failurePolicy: Fail
-    sideEffects: None
+    sideEffects: NoneOnDryRun
     rules:
       - apiGroups:
           - hibernator.ardikabs.com
@@ -26,10 +26,12 @@ webhooks:
         operations:
           - CREATE
           - UPDATE
+          - DELETE
         resources:
           - cloudproviders
           - hibernatenotifications
           - hibernateplans
+          - k8sclusters
           - scheduleexceptions
 ---
 apiVersion: v1

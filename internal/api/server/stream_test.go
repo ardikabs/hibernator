@@ -140,6 +140,15 @@ g, group:plan-scoped, role:plan-scoped
 		{"namespace filter keeps matching namespace", admin, "team-a", event(plan, "team-a", "x"), true},
 		{"nil kind denied even for admin", admin, "", event(nil, "team-a", "x"), false},
 		{"unknown kind denied even for admin", admin, "", event(ptrFleetKind("Pod"), "team-a", "x"), false},
+		{"activity frame for plan respects statusboard grant", boardOnly, "", v1.FleetStreamEvent{
+			Type: v1.FleetStreamEventTypeActivity, ResourceKind: plan, Namespace: ptr.To("team-a"), Name: ptr.To("app"),
+		}, true},
+		{"activity frame for exception denied to statusboard-only", boardOnly, "", v1.FleetStreamEvent{
+			Type: v1.FleetStreamEventTypeActivity, ResourceKind: exception, Namespace: ptr.To("team-a"), Name: ptr.To("e"),
+		}, false},
+		{"activity frame respects namespace filter", admin, "team-a", v1.FleetStreamEvent{
+			Type: v1.FleetStreamEventTypeActivity, ResourceKind: plan, Namespace: ptr.To("team-b"), Name: ptr.To("app"),
+		}, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -456,6 +465,42 @@ func TestValkeyStreamBusDropsRepeatedChangeFromOtherReplicas(t *testing.T) {
 	fc.publish(t, planEvent("unversioned"))
 	assert.Equal(t, "unversioned", ptr.Deref(receiveFleet(t, sub).Name, ""))
 	assert.Equal(t, "unversioned", ptr.Deref(receiveFleet(t, sub).Name, ""))
+
+	// Activity events deduplicate by Activity.Id.
+	actEvent := func(id string) v1.FleetStreamEvent {
+		rk := v1.FleetStreamResourceKindHibernatePlan
+		return v1.FleetStreamEvent{
+			Type:         v1.FleetStreamEventTypeActivity,
+			ResourceKind: &rk,
+			Namespace:    ptr.To("team-a"),
+			Name:         ptr.To("nightly"),
+			Activity: &v1.ActivityEvent{
+				Id:           id,
+				Category:     v1.ActivityCategoryPlan,
+				Kind:         v1.ActivityEventKindPlanFailed,
+				Severity:     v1.ActivitySeverityError,
+				ResourceKind: rk,
+				Namespace:    "team-a",
+				Name:         "nightly",
+				Title:        "nightly entered Error",
+			},
+		}
+	}
+	fc.publish(t, actEvent("evt:abc"))
+	fc.publish(t, actEvent("evt:abc")) // duplicate from another replica
+	fc.publish(t, actEvent("evt:def")) // distinct activity event
+
+	firstAct := receiveFleet(t, sub)
+	secondAct := receiveFleet(t, sub)
+	require.NotNil(t, firstAct.Activity)
+	require.NotNil(t, secondAct.Activity)
+	assert.Equal(t, "evt:abc", firstAct.Activity.Id)
+	assert.Equal(t, "evt:def", secondAct.Activity.Id)
+	select {
+	case ev := <-sub:
+		t.Fatalf("duplicate activity event was delivered twice: %+v", ev)
+	case <-time.After(20 * time.Millisecond):
+	}
 }
 
 func TestValkeyStreamBusCloseEndsSubscribers(t *testing.T) {

@@ -220,6 +220,7 @@ gateway sends. Open the page and pick a user on the demo sign-in page:
   alice       team-a only, to see access control at work (group team-a)
   bob         on-call: read everything, suspend and resume team-a plans (group on-call)
   carol       read-only: view everything, change nothing (group viewers)
+  auditor     read-only + Audit Trail access (group auditors)
 
 The access policy binds these raw user and group names, with no github: prefix.
 Open these in the browser to try the failure paths:
@@ -248,7 +249,7 @@ echo "==> Starting Web UI on :${UI_PORT}"
     "BFF_SESSION_SECRET=${SECRET}" \
     BFF_SESSION_TTL_SECONDS=28800 \
     BFF_DEV_LOGIN=true \
-    BFF_DEV_LOGIN_USERS="github:demo-admin,github:alice,github:bob,github:carol" \
+    BFF_DEV_LOGIN_USERS="github:demo-admin,github:alice,github:bob,github:carol,github:auditor" \
     PORT="${UI_PORT}" \
     ./node_modules/.bin/next dev
 ) >"${WORK}/ui.log" 2>&1 &
@@ -266,6 +267,7 @@ sign-in instead. Open the page and choose a user:
   github:alice       team-a only, to see access control at work
   github:bob         on-call: read everything, suspend and resume team-a plans
   github:carol       read-only: view everything, change nothing
+  github:auditor     read-only + Audit Trail access
 
 The demo cluster runs no Jobs, so a plan inside its off-hours window stays
 Hibernating and has no logs. Press Ctrl-C to stop everything.

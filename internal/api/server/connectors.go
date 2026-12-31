@@ -22,6 +22,7 @@ import (
 	"github.com/ardikabs/hibernator/internal/api/auth"
 	"github.com/ardikabs/hibernator/internal/api/ownership"
 	v1 "github.com/ardikabs/hibernator/internal/api/v1"
+	"github.com/ardikabs/hibernator/internal/audit"
 	"github.com/ardikabs/hibernator/internal/wellknown"
 )
 
@@ -348,10 +349,14 @@ func (s *Server) CreateConnector(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := validateConnectorSpec(req.Kind, req.Spec); err != nil {
+		s.recordAPIAudit(r, principal, audit.OutcomeFailed, "connector.create", string(req.Kind), ns, name,
+			fmt.Sprintf("Failed to create %s %s/%s", req.Kind, ns, name), err.Error())
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error(), nil)
 		return
 	}
 	if err := validateConnectorSecretRefs(ns, req.Spec); err != nil {
+		s.recordAPIAudit(r, principal, audit.OutcomeFailed, "connector.create", string(req.Kind), ns, name,
+			fmt.Sprintf("Failed to create %s %s/%s", req.Kind, ns, name), err.Error())
 		writeError(w, http.StatusBadRequest, "validation_failed", err.Error(), nil)
 		return
 	}
@@ -359,6 +364,8 @@ func (s *Server) CreateConnector(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := validateProtectedMetadata(req.Metadata.Labels, req.Metadata.Annotations, nil, nil); err != nil {
+		s.recordAPIAudit(r, principal, audit.OutcomeFailed, "connector.create", string(req.Kind), ns, name,
+			fmt.Sprintf("Failed to create %s %s/%s", req.Kind, ns, name), err.Error())
 		writeError(w, http.StatusBadRequest, "protected_metadata", err.Error(), nil)
 		return
 	}
@@ -385,6 +392,8 @@ func (s *Server) CreateConnector(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := s.client.Create(r.Context(), obj); err != nil {
+		s.recordAPIAudit(r, principal, audit.OutcomeFailed, "connector.create", string(req.Kind), ns, name,
+			fmt.Sprintf("Failed to create %s %s/%s", req.Kind, ns, name), err.Error())
 		if apierrors.IsAlreadyExists(err) {
 			writeError(w, http.StatusConflict, "already_exists", err.Error(), nil)
 			return
@@ -396,6 +405,11 @@ func (s *Server) CreateConnector(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.recordAPIAudit(r, principal, audit.OutcomeAllowed, "connector.create", string(req.Kind), ns, name,
+		formatConnectorAuditSummary("Created", req.Kind, obj), "")
+	if cand, ok := buildConnectorCreatedActivity(obj, principal.Subject, s.clock.Now().UTC()); ok {
+		s.recordActivity(r.Context(), cand.event, cand.dedupeKey)
+	}
 	_ = s.cache.BumpEpoch(r.Context())
 	// Plans may already name the connector before it exists, so a new connector is not
 	// necessarily unused.
@@ -416,12 +430,17 @@ func (s *Server) UpdateConnector(w http.ResponseWriter, r *http.Request, kind v1
 
 	// Read live, not from the cache: the resourceVersion guard below must not see a version
 	// older than the caller's previous save.
-	existing, ok := s.getConnectorObject(w, r.Context(), s.apiReader, kind, namespace, name)
-	if !ok {
+	existing, err := readConnectorObject(r.Context(), s.apiReader, kind, namespace, name)
+	if err != nil {
+		s.recordAPIAudit(r, principal, audit.OutcomeFailed, "connector.update", string(kind), namespace, name,
+			fmt.Sprintf("Failed to update %s %s/%s", kind, namespace, name), err.Error())
+		writeConnectorGetError(w, kind, namespace, name, err)
 		return
 	}
 	info := ownership.Classify(existing)
 	if !info.Editable {
+		s.recordAPIAudit(r, principal, audit.OutcomeFailed, "connector.update", string(kind), namespace, name,
+			fmt.Sprintf("Failed to update %s %s/%s", kind, namespace, name), info.Reason)
 		writeError(w, http.StatusConflict, "gitops_managed", info.Reason, toV1OwnershipPtr(info))
 		return
 	}
@@ -433,18 +452,27 @@ func (s *Server) UpdateConnector(w http.ResponseWriter, r *http.Request, kind v1
 
 	rv, labels, annotations := updateMetadataFields(req.Metadata)
 	if rv != "" && rv != existing.GetResourceVersion() {
-		writeError(w, http.StatusConflict, "conflict", fmt.Sprintf("%s %s/%s was modified (resourceVersion %s, now %s); reload and retry", kind, namespace, name, rv, existing.GetResourceVersion()), nil)
+		reason := fmt.Sprintf("%s %s/%s was modified (resourceVersion %s, now %s); reload and retry", kind, namespace, name, rv, existing.GetResourceVersion())
+		s.recordAPIAudit(r, principal, audit.OutcomeFailed, "connector.update", string(kind), namespace, name,
+			fmt.Sprintf("Failed to update %s %s/%s", kind, namespace, name), reason)
+		writeError(w, http.StatusConflict, "conflict", reason, nil)
 		return
 	}
 	if err := validateProtectedMetadata(labels, annotations, existing.GetLabels(), existing.GetAnnotations()); err != nil {
+		s.recordAPIAudit(r, principal, audit.OutcomeFailed, "connector.update", string(kind), namespace, name,
+			fmt.Sprintf("Failed to update %s %s/%s", kind, namespace, name), err.Error())
 		writeError(w, http.StatusBadRequest, "protected_metadata", err.Error(), nil)
 		return
 	}
 	if err := validateConnectorSpec(kind, req.Spec); err != nil {
+		s.recordAPIAudit(r, principal, audit.OutcomeFailed, "connector.update", string(kind), namespace, name,
+			fmt.Sprintf("Failed to update %s %s/%s", kind, namespace, name), err.Error())
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error(), nil)
 		return
 	}
 	if err := validateConnectorSecretRefs(namespace, req.Spec); err != nil {
+		s.recordAPIAudit(r, principal, audit.OutcomeFailed, "connector.update", string(kind), namespace, name,
+			fmt.Sprintf("Failed to update %s %s/%s", kind, namespace, name), err.Error())
 		writeError(w, http.StatusBadRequest, "validation_failed", err.Error(), nil)
 		return
 	}
@@ -469,6 +497,8 @@ func (s *Server) UpdateConnector(w http.ResponseWriter, r *http.Request, kind v1
 	updated.SetAnnotations(mergeMetadata(existing.GetAnnotations(), annotations, isReservedAnnotation))
 
 	if err := s.client.Update(r.Context(), updated); err != nil {
+		s.recordAPIAudit(r, principal, audit.OutcomeFailed, "connector.update", string(kind), namespace, name,
+			fmt.Sprintf("Failed to update %s %s/%s", kind, namespace, name), err.Error())
 		if apierrors.IsConflict(err) {
 			writeError(w, http.StatusConflict, "conflict", err.Error(), nil)
 			return
@@ -480,6 +510,8 @@ func (s *Server) UpdateConnector(w http.ResponseWriter, r *http.Request, kind v1
 		return
 	}
 
+	s.recordAPIAudit(r, principal, audit.OutcomeAllowed, "connector.update", string(kind), namespace, name,
+		formatConnectorAuditSummary("Updated", kind, updated), "")
 	_ = s.cache.BumpEpoch(r.Context())
 	writeJSON(w, http.StatusOK, toV1Connector(updated, s.optionalConnectorUsage(r.Context(), principal, kind, namespace, name)))
 }
@@ -503,12 +535,17 @@ func (s *Server) DeleteConnector(w http.ResponseWriter, r *http.Request, kind v1
 
 	// Read live, not from the cache: the resourceVersion guard below must not see a version
 	// older than the caller's previous save.
-	existing, ok := s.getConnectorObject(w, r.Context(), s.apiReader, kind, namespace, name)
-	if !ok {
+	existing, err := readConnectorObject(r.Context(), s.apiReader, kind, namespace, name)
+	if err != nil {
+		s.recordAPIAudit(r, principal, audit.OutcomeFailed, "connector.delete", string(kind), namespace, name,
+			fmt.Sprintf("Failed to delete %s %s/%s", kind, namespace, name), err.Error())
+		writeConnectorGetError(w, kind, namespace, name, err)
 		return
 	}
 	info := ownership.Classify(existing)
 	if !info.Editable {
+		s.recordAPIAudit(r, principal, audit.OutcomeFailed, "connector.delete", string(kind), namespace, name,
+			fmt.Sprintf("Failed to delete %s %s/%s", kind, namespace, name), info.Reason)
 		writeError(w, http.StatusConflict, "gitops_managed", info.Reason, toV1OwnershipPtr(info))
 		return
 	}
@@ -516,13 +553,18 @@ func (s *Server) DeleteConnector(w http.ResponseWriter, r *http.Request, kind v1
 	// Fail closed: a connector whose references cannot be checked is not deleted.
 	usage, err := s.connectorUsageFor(r.Context(), principal, kind, namespace, name)
 	if err != nil {
+		s.recordAPIAudit(r, principal, audit.OutcomeFailed, "connector.delete", string(kind), namespace, name,
+			fmt.Sprintf("Failed to delete %s %s/%s", kind, namespace, name), err.Error())
 		writeError(w, http.StatusInternalServerError, "list_failed", err.Error(), nil)
 		return
 	}
 	if len(usage.References) > 0 || usage.HiddenCount > 0 {
+		msg := connectorInUseMessage(kind, namespace, name, usage)
+		s.recordAPIAudit(r, principal, audit.OutcomeFailed, "connector.delete", string(kind), namespace, name,
+			fmt.Sprintf("Failed to delete %s %s/%s", kind, namespace, name), msg)
 		writeJSON(w, http.StatusConflict, v1.ErrorResponse{
 			Code:    "connector_in_use",
-			Message: connectorInUseMessage(kind, namespace, name, usage),
+			Message: msg,
 			Usage:   &usage,
 		})
 		return
@@ -532,6 +574,8 @@ func (s *Server) DeleteConnector(w http.ResponseWriter, r *http.Request, kind v1
 	rv := existing.GetResourceVersion()
 	preconditions := client.Preconditions{UID: &uid, ResourceVersion: &rv}
 	if err := s.client.Delete(r.Context(), existing, preconditions); err != nil {
+		s.recordAPIAudit(r, principal, audit.OutcomeFailed, "connector.delete", string(kind), namespace, name,
+			fmt.Sprintf("Failed to delete %s %s/%s", kind, namespace, name), err.Error())
 		if apierrors.IsConflict(err) {
 			writeError(w, http.StatusConflict, "conflict", fmt.Sprintf("%s %s/%s changed since it was read; reload and retry: %v", kind, namespace, name, err), nil)
 			return
@@ -540,17 +584,44 @@ func (s *Server) DeleteConnector(w http.ResponseWriter, r *http.Request, kind v1
 			writeError(w, http.StatusNotFound, "not_found", fmt.Sprintf("%s %s/%s not found", kind, namespace, name), nil)
 			return
 		}
+		if writeKubeRejection(w, err) {
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "delete_failed", err.Error(), nil)
 		return
 	}
 
+	s.recordAPIAudit(r, principal, audit.OutcomeAllowed, "connector.delete", string(kind), namespace, name,
+		formatConnectorAuditSummary("Deleted", kind, existing), "")
+	if existing.GetDeletionTimestamp() == nil {
+		if cand, ok := buildConnectorDeletedActivity(existing, principal.Subject, s.clock.Now().UTC()); ok {
+			s.recordActivity(r.Context(), cand.event, cand.dedupeKey)
+		}
+	}
 	_ = s.cache.BumpEpoch(r.Context())
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// getConnectorObject reads a connector by kind through reader, writing the error response when
-// it fails. Write handlers pass s.apiReader so their guards see the live object.
-func (s *Server) getConnectorObject(w http.ResponseWriter, ctx context.Context, reader client.Reader, kind v1.ConnectorKind, namespace, name string) (client.Object, bool) {
+func formatConnectorAuditSummary(verb string, kind v1.ConnectorKind, obj client.Object) string {
+	ns := obj.GetNamespace()
+	name := obj.GetName()
+	var detail string
+	switch o := obj.(type) {
+	case *hibernatorv1alpha1.CloudProvider:
+		if o.Spec.Type != "" {
+			detail = fmt.Sprintf(" (type=%s)", o.Spec.Type)
+		}
+	case *hibernatorv1alpha1.K8SCluster:
+		if ct := k8sClusterTypeOf(o); ct != nil {
+			detail = fmt.Sprintf(" (type=%s)", *ct)
+		}
+	}
+	return fmt.Sprintf("%s %s %s/%s%s", verb, kind, ns, name, detail)
+}
+
+// readConnectorObject reads a connector by kind through reader without writing
+// an HTTP response, so write handlers can audit lookup errors before responding.
+func readConnectorObject(ctx context.Context, reader client.Reader, kind v1.ConnectorKind, namespace, name string) (client.Object, error) {
 	var obj client.Object
 	if kind == v1.ConnectorKindCloudProvider {
 		obj = &hibernatorv1alpha1.CloudProvider{}
@@ -558,11 +629,25 @@ func (s *Server) getConnectorObject(w http.ResponseWriter, ctx context.Context, 
 		obj = &hibernatorv1alpha1.K8SCluster{}
 	}
 	if err := reader.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, obj); err != nil {
-		if apierrors.IsNotFound(err) {
-			writeError(w, http.StatusNotFound, "not_found", fmt.Sprintf("%s %s/%s not found", kind, namespace, name), nil)
-			return nil, false
-		}
-		writeError(w, http.StatusInternalServerError, "get_failed", err.Error(), nil)
+		return nil, err
+	}
+	return obj, nil
+}
+
+func writeConnectorGetError(w http.ResponseWriter, kind v1.ConnectorKind, namespace, name string, err error) {
+	if apierrors.IsNotFound(err) {
+		writeError(w, http.StatusNotFound, "not_found", fmt.Sprintf("%s %s/%s not found", kind, namespace, name), nil)
+		return
+	}
+	writeError(w, http.StatusInternalServerError, "get_failed", err.Error(), nil)
+}
+
+// getConnectorObject reads a connector by kind through reader, writing the error response when
+// it fails. Write handlers call readConnectorObject directly so they can audit before responding.
+func (s *Server) getConnectorObject(w http.ResponseWriter, ctx context.Context, reader client.Reader, kind v1.ConnectorKind, namespace, name string) (client.Object, bool) {
+	obj, err := readConnectorObject(ctx, reader, kind, namespace, name)
+	if err != nil {
+		writeConnectorGetError(w, kind, namespace, name, err)
 		return nil, false
 	}
 	return obj, true

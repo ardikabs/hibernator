@@ -14,17 +14,30 @@ export interface CurrentUserState {
 // /me is the same for every component on a page, so it is fetched once and shared.
 let cachedUser: CurrentUserResponse | null = null;
 let currentUserRequest: Promise<CurrentUserResponse | null> | null = null;
+let activeSubject: string | null = null;
+let cacheGeneration = 0;
+const cacheListeners = new Set<() => void>();
+
+function notifyCacheListeners(): void {
+  for (const listener of [...cacheListeners]) {
+    listener();
+  }
+}
 
 function loadCurrentUser(): Promise<CurrentUserResponse | null> {
   if (cachedUser) {
     return Promise.resolve(cachedUser);
   }
   if (!currentUserRequest) {
+    const generation = cacheGeneration;
     currentUserRequest = createBrowserApiClient()
       .GET("/api/v1/me")
       .then((res) => res.data ?? null)
       .catch(() => null)
       .then((me) => {
+        if (generation !== cacheGeneration) {
+          return null;
+        }
         if (me) {
           cachedUser = me;
         } else {
@@ -37,8 +50,30 @@ function loadCurrentUser(): Promise<CurrentUserResponse | null> {
   return currentUserRequest;
 }
 
+/**
+ * Clears the shared /me cache and triggers a fresh fetch across mounted hooks when the
+ * server-verified principal subject changes (e.g. another user signed in via another tab).
+ */
+export function syncCurrentUserSubject(subject: string): void {
+  if (!subject) {
+    return;
+  }
+  const previousSubject = activeSubject;
+  activeSubject = subject;
+  const staleCachedUser = cachedUser !== null && cachedUser.subject !== subject;
+  const subjectChanged = previousSubject !== null && previousSubject !== subject;
+  if (staleCachedUser || subjectChanged) {
+    cacheGeneration += 1;
+    cachedUser = null;
+    currentUserRequest = null;
+    notifyCacheListeners();
+  }
+}
+
 /** Clears the shared /me cache (intended for tests). */
 export function resetCurrentUserCache(): void {
+  cacheGeneration += 1;
+  activeSubject = null;
   cachedUser = null;
   currentUserRequest = null;
 }
@@ -55,6 +90,16 @@ export function useCurrentUserState(): CurrentUserState {
       ? { data: cachedUser, loading: false, error: false }
       : { data: null, loading: true, error: false },
   );
+
+  useEffect(() => {
+    const onInvalidate = () => {
+      setAttempt((n) => n + 1);
+    };
+    cacheListeners.add(onInvalidate);
+    return () => {
+      cacheListeners.delete(onInvalidate);
+    };
+  }, []);
 
   useEffect(() => {
     if (cachedUser) {

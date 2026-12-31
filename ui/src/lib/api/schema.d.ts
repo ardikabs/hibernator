@@ -409,6 +409,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/activity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List recent fleet-wide activity events filtered by Casbin RBAC */
+        get: operations["ListActivity"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/audit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List cluster-wide audit trail entries (requires audit:get on *\/*) */
+        get: operations["ListAuditEntries"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/audit/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Export filtered audit trail entries as JSON or CSV (requires audit:get on *\/*) */
+        get: operations["ExportAuditEntries"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/stream/events": {
         parameters: {
             query?: never;
@@ -1508,7 +1559,95 @@ export interface components {
             spec: components["schemas"]["ConnectorSpec"];
         };
         /** @enum {string} */
-        FleetStreamEventType: "plan.updated" | "plan.deleted" | "exception.updated" | "exception.deleted" | "connector.updated" | "connector.deleted" | "heartbeat";
+        ActivityCategory: "plan" | "exception" | "connector";
+        /** @enum {string} */
+        ActivitySeverity: "info" | "success" | "warning" | "error";
+        /** @enum {string} */
+        ActivityEventKind: "plan.created" | "plan.deleted" | "plan.phase_changed" | "plan.failed" | "plan.recovered" | "plan.action" | "exception.created" | "exception.deleted" | "exception.state_changed" | "connector.created" | "connector.deleted" | "connector.degraded" | "connector.recovered";
+        ActivityEvent: {
+            /** @description Stable unique event identifier for deduplication and UI keying. */
+            id: string;
+            /** Format: date-time */
+            timestamp: string;
+            category: components["schemas"]["ActivityCategory"];
+            kind: components["schemas"]["ActivityEventKind"];
+            severity: components["schemas"]["ActivitySeverity"];
+            resourceKind: components["schemas"]["FleetStreamResourceKind"];
+            namespace: string;
+            name: string;
+            /** @description Concise single-line headline describing the activity. */
+            title: string;
+            /** @description Optional contextual detail such as error message, transition, or trigger. */
+            detail?: string;
+            /** @description Authenticated principal subject when initiated via the API. */
+            actor?: string;
+            phase?: components["schemas"]["PlanPhase"];
+            previousPhase?: components["schemas"]["PlanPhase"];
+            /** @description Operation name (shutdown or wakeup) when applicable. */
+            operation?: string;
+            /** @description OperationTrigger or manual action name when applicable. */
+            trigger?: string;
+        };
+        ActivityResponse: {
+            /** Format: date-time */
+            generatedAt: string;
+            items: components["schemas"]["ActivityEvent"][];
+            hasMore: boolean;
+            retentionCapacity: number;
+        };
+        /** @enum {string} */
+        AuditSource: "api" | "kubernetes";
+        /** @enum {string} */
+        AuditOutcome: "allowed" | "denied" | "failed";
+        /** @enum {string} */
+        AuditResourceKind: "HibernatePlan" | "ScheduleException" | "CloudProvider" | "K8SCluster" | "HibernateNotification";
+        AuditEntry: {
+            /** @description Unique audit entry identifier. */
+            id: string;
+            /** Format: date-time */
+            timestamp: string;
+            source: components["schemas"]["AuditSource"];
+            outcome: components["schemas"]["AuditOutcome"];
+            /** @description Authenticated end-user subject (API) or Kubernetes UserInfo.Username (kubernetes). */
+            actor: string;
+            actorEmail?: string;
+            actorGroups?: string[];
+            /** @description Action or operation name (e.g., plan.suspend, create, update, delete, audit.get). */
+            action: string;
+            resourceKind?: components["schemas"]["AuditResourceKind"];
+            namespace?: string;
+            name?: string;
+            /** @description Concise single-line description of the audited event. */
+            summary: string;
+            /** @description Denial or failure detail when outcome is denied or failed. */
+            reason?: string;
+            httpMethod?: string;
+            httpPath?: string;
+        };
+        AuditStoreMeta: {
+            /** @enum {string} */
+            backend: "valkey" | "memory";
+            capacity: number;
+            retentionDays: number;
+            webhookCaptureEnabled: boolean;
+        };
+        AuditFacets: {
+            namespaces: string[];
+            actors: string[];
+        };
+        AuditListResponse: {
+            /** Format: date-time */
+            generatedAt: string;
+            items: components["schemas"]["AuditEntry"][];
+            total: number;
+            limit: number;
+            offset: number;
+            hasMore: boolean;
+            store: components["schemas"]["AuditStoreMeta"];
+            facets: components["schemas"]["AuditFacets"];
+        };
+        /** @enum {string} */
+        FleetStreamEventType: "plan.updated" | "plan.deleted" | "exception.updated" | "exception.deleted" | "connector.updated" | "connector.deleted" | "activity" | "heartbeat";
         /** @enum {string} */
         FleetStreamResourceKind: "HibernatePlan" | "ScheduleException" | "CloudProvider" | "K8SCluster";
         FleetStreamEvent: {
@@ -1521,6 +1660,8 @@ export interface components {
             resourceVersion?: string;
             /** @description Display version of the Hibernator controller serving the stream (e.g., "v1.13.0" or "dev"), attached to heartbeat events. */
             controllerVersion?: string;
+            /** @description Full structured activity payload attached to "activity" stream events. */
+            activity?: components["schemas"]["ActivityEvent"];
             /** Format: date-time */
             timestamp: string;
         };
@@ -2450,6 +2591,152 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             500: components["responses"]["InternalError"];
+        };
+    };
+    ListActivity: {
+        parameters: {
+            query?: {
+                /** @description Filter activity events to a single namespace. */
+                namespace?: string;
+                /** @description Filter activity events by resource category. */
+                category?: components["schemas"]["ActivityCategory"];
+                /** @description Filter activity events by severity level. */
+                severity?: components["schemas"]["ActivitySeverity"];
+                /** @description Return only events strictly newer than this RFC3339 timestamp. */
+                since?: string;
+                /** @description Maximum number of events to return (default 50, max 200). */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Recent fleet activity ordered newest first */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActivityResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["InternalError"];
+            /** @description Activity store backend temporarily unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    ListAuditEntries: {
+        parameters: {
+            query?: {
+                /** @description Filter by origin channel (api or kubernetes). */
+                source?: components["schemas"]["AuditSource"];
+                /** @description Filter by outcome (allowed, denied, or failed). */
+                outcome?: components["schemas"]["AuditOutcome"];
+                /** @description Filter by Hibernator resource kind. */
+                resourceKind?: components["schemas"]["AuditResourceKind"];
+                /** @description Filter by resource namespace. */
+                namespace?: string;
+                /** @description Filter by action name (case-insensitive substring match). */
+                action?: string;
+                /** @description Filter by actor subject, username, or email (case-insensitive substring match). */
+                actor?: string;
+                /** @description Case-insensitive search across actor, email, namespace, name, action, summary, and reason. */
+                search?: string;
+                /** @description Inclusive RFC3339 lower timestamp bound. */
+                from?: string;
+                /** @description Inclusive RFC3339 upper timestamp bound. */
+                to?: string;
+                /** @description Maximum number of entries to return (default 50, max 200). */
+                limit?: number;
+                /** @description Zero-based pagination offset (default 0). */
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Paginated audit trail entries ordered newest first */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuditListResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["InternalError"];
+            /** @description Audit store backend temporarily unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    ExportAuditEntries: {
+        parameters: {
+            query?: {
+                /** @description Export format (json or csv, default json). */
+                format?: "json" | "csv";
+                source?: components["schemas"]["AuditSource"];
+                outcome?: components["schemas"]["AuditOutcome"];
+                resourceKind?: components["schemas"]["AuditResourceKind"];
+                namespace?: string;
+                action?: string;
+                actor?: string;
+                search?: string;
+                from?: string;
+                to?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Filtered audit trail attachment in JSON or CSV format */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuditListResponse"];
+                    "text/csv": string;
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["InternalError"];
+            /** @description Audit store backend temporarily unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
         };
     };
     StreamEvents: {

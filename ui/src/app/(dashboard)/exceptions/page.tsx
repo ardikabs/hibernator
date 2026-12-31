@@ -7,7 +7,8 @@ import {
   shouldSurfaceDeleteErrorOnPage,
 } from "@/lib/views/delete-confirmation";
 import { AppLink } from "@/components/app-link";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { Combobox } from "@/components/combobox";
 import { FilterBar, FilterField } from "@/components/filter-bar";
 import { useFleetEvents } from "@/components/fleet-events-context";
@@ -16,6 +17,7 @@ import { PaginationBar } from "@/components/pagination-bar";
 import { useCurrentUser } from "@/components/plan-actions-menu";
 import { StatusBadge } from "@/components/status-badge";
 import { TimezoneTimestamp } from "@/components/timezone-timestamp";
+import { useAppRouter } from "@/components/use-app-router";
 import { createBrowserApiClient } from "@/lib/api/client";
 import { facetOptions } from "@/lib/forms/combobox";
 import {
@@ -60,11 +62,43 @@ const EMPTY_EXCEPTION_FACETS: ExceptionFacets = {
   namespaces: [],
 };
 
-export default function ExceptionsOverviewPage() {
+function ExceptionsOverviewContent() {
+  const router = useAppRouter();
+  const searchParams = useSearchParams();
+  const urlNamespace = searchParams.get("namespace") ?? "";
+  const urlSearch = searchParams.get("search") ?? "";
+
   const { revision, lastEvent } = useFleetEvents();
-  const [filters, setFilters] = useState<ExceptionFilters>(DEFAULT_EXCEPTION_FILTERS);
+  const [filters, setFilters] = useState<ExceptionFilters>(() => ({
+    ...DEFAULT_EXCEPTION_FILTERS,
+    namespace: urlNamespace,
+    search: urlSearch,
+  }));
   const [notice, setNotice] = useState<{ kind: "success" | "error"; message: string } | null>(null);
   const noticeRef = useRef<HTMLDivElement>(null);
+  const prevUrlRef = useRef({ namespace: urlNamespace, search: urlSearch });
+
+  useEffect(() => {
+    const prevUrl = prevUrlRef.current;
+    if (prevUrl.namespace === urlNamespace && prevUrl.search === urlSearch) {
+      return;
+    }
+    prevUrlRef.current = { namespace: urlNamespace, search: urlSearch };
+
+    if (urlNamespace || urlSearch) {
+      setFilters({
+        ...DEFAULT_EXCEPTION_FILTERS,
+        namespace: urlNamespace,
+        search: urlSearch,
+      });
+    } else {
+      setFilters((prev) => ({
+        ...prev,
+        namespace: prev.namespace === prevUrl.namespace ? "" : prev.namespace,
+        search: prev.search === prevUrl.search ? "" : prev.search,
+      }));
+    }
+  }, [urlNamespace, urlSearch]);
 
   useEffect(() => {
     if (notice?.kind === "error") {
@@ -178,6 +212,13 @@ export default function ExceptionsOverviewPage() {
   function updateFilter<K extends keyof ExceptionFilters>(key: K, value: ExceptionFilters[K]) {
     setFilters((prev) => ({ ...prev, [key]: value }));
   }
+
+  const resetFilters = useCallback(() => {
+    setFilters(DEFAULT_EXCEPTION_FILTERS);
+    if (searchParams.toString() !== "") {
+      router.replace("/exceptions", { scroll: false });
+    }
+  }, [router, searchParams]);
 
   return (
     <div className="stack">
@@ -323,7 +364,7 @@ export default function ExceptionsOverviewPage() {
         resultCount={loaded ? pagination.total : undefined}
         totalCount={loaded && summary ? summary.total : undefined}
         hasActiveFilters={hasFilters}
-        onReset={() => setFilters(DEFAULT_EXCEPTION_FILTERS)}
+        onReset={resetFilters}
       >
         <FilterField id="exc-search" label="Search">
           <input
@@ -461,7 +502,7 @@ export default function ExceptionsOverviewPage() {
             <button
               type="button"
               className="btn"
-              onClick={() => setFilters(DEFAULT_EXCEPTION_FILTERS)}
+              onClick={resetFilters}
             >
               Clear filters
             </button>
@@ -633,6 +674,24 @@ export default function ExceptionsOverviewPage() {
         </div>
       ) : null}
     </div>
+  );
+}
+
+export default function ExceptionsOverviewPage() {
+  // useSearchParams needs a Suspense boundary for static rendering.
+  return (
+    <Suspense
+      fallback={
+        <div className="state-box" role="status" aria-live="polite">
+          <p className="state-box__title">Loading schedule exceptions</p>
+          <p className="state-box__message">
+            Fetching active, pending, and historical ScheduleException resources.
+          </p>
+        </div>
+      }
+    >
+      <ExceptionsOverviewContent />
+    </Suspense>
   );
 }
 

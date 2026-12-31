@@ -15,6 +15,186 @@ import (
 	"github.com/oapi-codegen/runtime"
 )
 
+// Defines values for ActivityCategory.
+const (
+	ActivityCategoryConnector ActivityCategory = "connector"
+	ActivityCategoryException ActivityCategory = "exception"
+	ActivityCategoryPlan      ActivityCategory = "plan"
+)
+
+// Valid indicates whether the value is a known member of the ActivityCategory enum.
+func (e ActivityCategory) Valid() bool {
+	switch e {
+	case ActivityCategoryConnector:
+		return true
+	case ActivityCategoryException:
+		return true
+	case ActivityCategoryPlan:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ActivityEventKind.
+const (
+	ActivityEventKindConnectorCreated      ActivityEventKind = "connector.created"
+	ActivityEventKindConnectorDegraded     ActivityEventKind = "connector.degraded"
+	ActivityEventKindConnectorDeleted      ActivityEventKind = "connector.deleted"
+	ActivityEventKindConnectorRecovered    ActivityEventKind = "connector.recovered"
+	ActivityEventKindExceptionCreated      ActivityEventKind = "exception.created"
+	ActivityEventKindExceptionDeleted      ActivityEventKind = "exception.deleted"
+	ActivityEventKindExceptionStateChanged ActivityEventKind = "exception.state_changed"
+	ActivityEventKindPlanAction            ActivityEventKind = "plan.action"
+	ActivityEventKindPlanCreated           ActivityEventKind = "plan.created"
+	ActivityEventKindPlanDeleted           ActivityEventKind = "plan.deleted"
+	ActivityEventKindPlanFailed            ActivityEventKind = "plan.failed"
+	ActivityEventKindPlanPhaseChanged      ActivityEventKind = "plan.phase_changed"
+	ActivityEventKindPlanRecovered         ActivityEventKind = "plan.recovered"
+)
+
+// Valid indicates whether the value is a known member of the ActivityEventKind enum.
+func (e ActivityEventKind) Valid() bool {
+	switch e {
+	case ActivityEventKindConnectorCreated:
+		return true
+	case ActivityEventKindConnectorDegraded:
+		return true
+	case ActivityEventKindConnectorDeleted:
+		return true
+	case ActivityEventKindConnectorRecovered:
+		return true
+	case ActivityEventKindExceptionCreated:
+		return true
+	case ActivityEventKindExceptionDeleted:
+		return true
+	case ActivityEventKindExceptionStateChanged:
+		return true
+	case ActivityEventKindPlanAction:
+		return true
+	case ActivityEventKindPlanCreated:
+		return true
+	case ActivityEventKindPlanDeleted:
+		return true
+	case ActivityEventKindPlanFailed:
+		return true
+	case ActivityEventKindPlanPhaseChanged:
+		return true
+	case ActivityEventKindPlanRecovered:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ActivitySeverity.
+const (
+	ActivitySeverityError   ActivitySeverity = "error"
+	ActivitySeverityInfo    ActivitySeverity = "info"
+	ActivitySeveritySuccess ActivitySeverity = "success"
+	ActivitySeverityWarning ActivitySeverity = "warning"
+)
+
+// Valid indicates whether the value is a known member of the ActivitySeverity enum.
+func (e ActivitySeverity) Valid() bool {
+	switch e {
+	case ActivitySeverityError:
+		return true
+	case ActivitySeverityInfo:
+		return true
+	case ActivitySeveritySuccess:
+		return true
+	case ActivitySeverityWarning:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AuditOutcome.
+const (
+	AuditOutcomeAllowed AuditOutcome = "allowed"
+	AuditOutcomeDenied  AuditOutcome = "denied"
+	AuditOutcomeFailed  AuditOutcome = "failed"
+)
+
+// Valid indicates whether the value is a known member of the AuditOutcome enum.
+func (e AuditOutcome) Valid() bool {
+	switch e {
+	case AuditOutcomeAllowed:
+		return true
+	case AuditOutcomeDenied:
+		return true
+	case AuditOutcomeFailed:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AuditResourceKind.
+const (
+	AuditResourceKindCloudProvider         AuditResourceKind = "CloudProvider"
+	AuditResourceKindHibernateNotification AuditResourceKind = "HibernateNotification"
+	AuditResourceKindHibernatePlan         AuditResourceKind = "HibernatePlan"
+	AuditResourceKindK8SCluster            AuditResourceKind = "K8SCluster"
+	AuditResourceKindScheduleException     AuditResourceKind = "ScheduleException"
+)
+
+// Valid indicates whether the value is a known member of the AuditResourceKind enum.
+func (e AuditResourceKind) Valid() bool {
+	switch e {
+	case AuditResourceKindCloudProvider:
+		return true
+	case AuditResourceKindHibernateNotification:
+		return true
+	case AuditResourceKindHibernatePlan:
+		return true
+	case AuditResourceKindK8SCluster:
+		return true
+	case AuditResourceKindScheduleException:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AuditSource.
+const (
+	AuditSourceApi        AuditSource = "api"
+	AuditSourceKubernetes AuditSource = "kubernetes"
+)
+
+// Valid indicates whether the value is a known member of the AuditSource enum.
+func (e AuditSource) Valid() bool {
+	switch e {
+	case AuditSourceApi:
+		return true
+	case AuditSourceKubernetes:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AuditStoreMetaBackend.
+const (
+	AuditStoreMetaBackendMemory AuditStoreMetaBackend = "memory"
+	AuditStoreMetaBackendValkey AuditStoreMetaBackend = "valkey"
+)
+
+// Valid indicates whether the value is a known member of the AuditStoreMetaBackend enum.
+func (e AuditStoreMetaBackend) Valid() bool {
+	switch e {
+	case AuditStoreMetaBackendMemory:
+		return true
+	case AuditStoreMetaBackendValkey:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for BehaviorMode.
 const (
 	BehaviorModeBestEffort BehaviorMode = "BestEffort"
@@ -329,6 +509,7 @@ func (e ExecutorVerification) Valid() bool {
 
 // Defines values for FleetStreamEventType.
 const (
+	FleetStreamEventTypeActivity         FleetStreamEventType = "activity"
 	FleetStreamEventTypeConnectorDeleted FleetStreamEventType = "connector.deleted"
 	FleetStreamEventTypeConnectorUpdated FleetStreamEventType = "connector.updated"
 	FleetStreamEventTypeExceptionDeleted FleetStreamEventType = "exception.deleted"
@@ -341,6 +522,8 @@ const (
 // Valid indicates whether the value is a known member of the FleetStreamEventType enum.
 func (e FleetStreamEventType) Valid() bool {
 	switch e {
+	case FleetStreamEventTypeActivity:
+		return true
 	case FleetStreamEventTypeConnectorDeleted:
 		return true
 	case FleetStreamEventTypeConnectorUpdated:
@@ -777,6 +960,24 @@ func (e ValkeyHealthStatus) Valid() bool {
 	}
 }
 
+// Defines values for ExportAuditEntriesParamsFormat.
+const (
+	ExportAuditEntriesParamsFormatCsv  ExportAuditEntriesParamsFormat = "csv"
+	ExportAuditEntriesParamsFormatJson ExportAuditEntriesParamsFormat = "json"
+)
+
+// Valid indicates whether the value is a known member of the ExportAuditEntriesParamsFormat enum.
+func (e ExportAuditEntriesParamsFormat) Valid() bool {
+	switch e {
+	case ExportAuditEntriesParamsFormatCsv:
+		return true
+	case ExportAuditEntriesParamsFormatJson:
+		return true
+	default:
+		return false
+	}
+}
+
 // AWSAuth At least one of `serviceAccount` or `static` must be set.
 type AWSAuth struct {
 	// ServiceAccount IRSA. Its presence, even empty, means the runner pod's ServiceAccount credentials
@@ -819,6 +1020,119 @@ type ActiveExceptionSummary struct {
 	ValidFrom  time.Time     `json:"validFrom"`
 	ValidUntil time.Time     `json:"validUntil"`
 }
+
+// ActivityCategory defines model for ActivityCategory.
+type ActivityCategory string
+
+// ActivityEvent defines model for ActivityEvent.
+type ActivityEvent struct {
+	// Actor Authenticated principal subject when initiated via the API.
+	Actor    *string          `json:"actor,omitempty"`
+	Category ActivityCategory `json:"category"`
+
+	// Detail Optional contextual detail such as error message, transition, or trigger.
+	Detail *string `json:"detail,omitempty"`
+
+	// Id Stable unique event identifier for deduplication and UI keying.
+	Id        string            `json:"id"`
+	Kind      ActivityEventKind `json:"kind"`
+	Name      string            `json:"name"`
+	Namespace string            `json:"namespace"`
+
+	// Operation Operation name (shutdown or wakeup) when applicable.
+	Operation     *string                 `json:"operation,omitempty"`
+	Phase         *PlanPhase              `json:"phase,omitempty"`
+	PreviousPhase *PlanPhase              `json:"previousPhase,omitempty"`
+	ResourceKind  FleetStreamResourceKind `json:"resourceKind"`
+	Severity      ActivitySeverity        `json:"severity"`
+	Timestamp     time.Time               `json:"timestamp"`
+
+	// Title Concise single-line headline describing the activity.
+	Title string `json:"title"`
+
+	// Trigger OperationTrigger or manual action name when applicable.
+	Trigger *string `json:"trigger,omitempty"`
+}
+
+// ActivityEventKind defines model for ActivityEventKind.
+type ActivityEventKind string
+
+// ActivityResponse defines model for ActivityResponse.
+type ActivityResponse struct {
+	GeneratedAt       time.Time       `json:"generatedAt"`
+	HasMore           bool            `json:"hasMore"`
+	Items             []ActivityEvent `json:"items"`
+	RetentionCapacity int             `json:"retentionCapacity"`
+}
+
+// ActivitySeverity defines model for ActivitySeverity.
+type ActivitySeverity string
+
+// AuditEntry defines model for AuditEntry.
+type AuditEntry struct {
+	// Action Action or operation name (e.g., plan.suspend, create, update, delete, audit.get).
+	Action string `json:"action"`
+
+	// Actor Authenticated end-user subject (API) or Kubernetes UserInfo.Username (kubernetes).
+	Actor       string   `json:"actor"`
+	ActorEmail  *string  `json:"actorEmail,omitempty"`
+	ActorGroups []string `json:"actorGroups,omitempty"`
+	HttpMethod  *string  `json:"httpMethod,omitempty"`
+	HttpPath    *string  `json:"httpPath,omitempty"`
+
+	// Id Unique audit entry identifier.
+	Id        string       `json:"id"`
+	Name      *string      `json:"name,omitempty"`
+	Namespace *string      `json:"namespace,omitempty"`
+	Outcome   AuditOutcome `json:"outcome"`
+
+	// Reason Denial or failure detail when outcome is denied or failed.
+	Reason       *string            `json:"reason,omitempty"`
+	ResourceKind *AuditResourceKind `json:"resourceKind,omitempty"`
+	Source       AuditSource        `json:"source"`
+
+	// Summary Concise single-line description of the audited event.
+	Summary   string    `json:"summary"`
+	Timestamp time.Time `json:"timestamp"`
+}
+
+// AuditFacets defines model for AuditFacets.
+type AuditFacets struct {
+	Actors     []string `json:"actors"`
+	Namespaces []string `json:"namespaces"`
+}
+
+// AuditListResponse defines model for AuditListResponse.
+type AuditListResponse struct {
+	Facets      AuditFacets    `json:"facets"`
+	GeneratedAt time.Time      `json:"generatedAt"`
+	HasMore     bool           `json:"hasMore"`
+	Items       []AuditEntry   `json:"items"`
+	Limit       int            `json:"limit"`
+	Offset      int            `json:"offset"`
+	Store       AuditStoreMeta `json:"store"`
+	Total       int            `json:"total"`
+}
+
+// AuditOutcome defines model for AuditOutcome.
+type AuditOutcome string
+
+// AuditResourceKind defines model for AuditResourceKind.
+type AuditResourceKind string
+
+// AuditSource defines model for AuditSource.
+type AuditSource string
+
+// AuditStoreMeta defines model for AuditStoreMeta.
+type AuditStoreMeta struct {
+	Backend               AuditStoreMetaBackend `json:"backend"`
+	Capacity              int                   `json:"capacity"`
+	RetentionDays         int                   `json:"retentionDays"`
+	WebhookCaptureEnabled bool                  `json:"webhookCaptureEnabled"`
+}
+
+// AuditStoreMetaBackend defines model for AuditStoreMeta.Backend.
+type AuditStoreMetaBackend string
 
 // Behavior defines model for Behavior.
 type Behavior struct {
@@ -1311,6 +1625,8 @@ type FleetCostSummary struct {
 
 // FleetStreamEvent defines model for FleetStreamEvent.
 type FleetStreamEvent struct {
+	Activity *ActivityEvent `json:"activity,omitempty"`
+
 	// ControllerVersion Display version of the Hibernator controller serving the stream (e.g., "v1.13.0" or "dev"), attached to heartbeat events.
 	ControllerVersion *string                  `json:"controllerVersion,omitempty"`
 	Name              *string                  `json:"name,omitempty"`
@@ -2149,6 +2465,78 @@ type PayloadTooLarge = ErrorResponse
 // Unauthorized defines model for Unauthorized.
 type Unauthorized = ErrorResponse
 
+// ListActivityParams defines parameters for ListActivity.
+type ListActivityParams struct {
+	// Namespace Filter activity events to a single namespace.
+	Namespace *string `form:"namespace,omitempty" json:"namespace,omitempty"`
+
+	// Category Filter activity events by resource category.
+	Category *ActivityCategory `form:"category,omitempty" json:"category,omitempty"`
+
+	// Severity Filter activity events by severity level.
+	Severity *ActivitySeverity `form:"severity,omitempty" json:"severity,omitempty"`
+
+	// Since Return only events strictly newer than this RFC3339 timestamp.
+	Since *time.Time `form:"since,omitempty" json:"since,omitempty"`
+
+	// Limit Maximum number of events to return (default 50, max 200).
+	Limit *int `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
+// ListAuditEntriesParams defines parameters for ListAuditEntries.
+type ListAuditEntriesParams struct {
+	// Source Filter by origin channel (api or kubernetes).
+	Source *AuditSource `form:"source,omitempty" json:"source,omitempty"`
+
+	// Outcome Filter by outcome (allowed, denied, or failed).
+	Outcome *AuditOutcome `form:"outcome,omitempty" json:"outcome,omitempty"`
+
+	// ResourceKind Filter by Hibernator resource kind.
+	ResourceKind *AuditResourceKind `form:"resourceKind,omitempty" json:"resourceKind,omitempty"`
+
+	// Namespace Filter by resource namespace.
+	Namespace *string `form:"namespace,omitempty" json:"namespace,omitempty"`
+
+	// Action Filter by action name (case-insensitive substring match).
+	Action *string `form:"action,omitempty" json:"action,omitempty"`
+
+	// Actor Filter by actor subject, username, or email (case-insensitive substring match).
+	Actor *string `form:"actor,omitempty" json:"actor,omitempty"`
+
+	// Search Case-insensitive search across actor, email, namespace, name, action, summary, and reason.
+	Search *string `form:"search,omitempty" json:"search,omitempty"`
+
+	// From Inclusive RFC3339 lower timestamp bound.
+	From *time.Time `form:"from,omitempty" json:"from,omitempty"`
+
+	// To Inclusive RFC3339 upper timestamp bound.
+	To *time.Time `form:"to,omitempty" json:"to,omitempty"`
+
+	// Limit Maximum number of entries to return (default 50, max 200).
+	Limit *int `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Offset Zero-based pagination offset (default 0).
+	Offset *int `form:"offset,omitempty" json:"offset,omitempty"`
+}
+
+// ExportAuditEntriesParams defines parameters for ExportAuditEntries.
+type ExportAuditEntriesParams struct {
+	// Format Export format (json or csv, default json).
+	Format       *ExportAuditEntriesParamsFormat `form:"format,omitempty" json:"format,omitempty"`
+	Source       *AuditSource                    `form:"source,omitempty" json:"source,omitempty"`
+	Outcome      *AuditOutcome                   `form:"outcome,omitempty" json:"outcome,omitempty"`
+	ResourceKind *AuditResourceKind              `form:"resourceKind,omitempty" json:"resourceKind,omitempty"`
+	Namespace    *string                         `form:"namespace,omitempty" json:"namespace,omitempty"`
+	Action       *string                         `form:"action,omitempty" json:"action,omitempty"`
+	Actor        *string                         `form:"actor,omitempty" json:"actor,omitempty"`
+	Search       *string                         `form:"search,omitempty" json:"search,omitempty"`
+	From         *time.Time                      `form:"from,omitempty" json:"from,omitempty"`
+	To           *time.Time                      `form:"to,omitempty" json:"to,omitempty"`
+}
+
+// ExportAuditEntriesParamsFormat defines parameters for ExportAuditEntries.
+type ExportAuditEntriesParamsFormat string
+
 // ListConnectorsParams defines parameters for ListConnectors.
 type ListConnectorsParams struct {
 	// Namespace Filter connectors by Kubernetes namespace.
@@ -2316,6 +2704,15 @@ type ChangePlanRestoreJSONRequestBody = RestoreChangeRequest
 
 // ServerInterface represents all server handlers.
 type ServerInterface interface {
+	// ListActivity List recent fleet-wide activity events filtered by Casbin RBAC
+	// (GET /api/v1/activity)
+	ListActivity(w http.ResponseWriter, r *http.Request, params ListActivityParams)
+	// ListAuditEntries List cluster-wide audit trail entries (requires audit:get on */*)
+	// (GET /api/v1/audit)
+	ListAuditEntries(w http.ResponseWriter, r *http.Request, params ListAuditEntriesParams)
+	// ExportAuditEntries Export filtered audit trail entries as JSON or CSV (requires audit:get on */*)
+	// (GET /api/v1/audit/export)
+	ExportAuditEntries(w http.ResponseWriter, r *http.Request, params ExportAuditEntriesParams)
 	// ListConnectors List CloudProvider and K8SCluster connectors and readiness
 	// (GET /api/v1/connectors)
 	ListConnectors(w http.ResponseWriter, r *http.Request, params ListConnectorsParams)
@@ -2413,6 +2810,404 @@ type ServerInterfaceWrapper struct {
 }
 
 type MiddlewareFunc func(http.Handler) http.Handler
+
+// ListActivity operation middleware
+func (siw *ServerInterfaceWrapper) ListActivity(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListActivityParams
+
+	// ------------- Optional query parameter "namespace" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "namespace", r.URL.Query(), &params.Namespace, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "namespace"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "namespace", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "category" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "category", r.URL.Query(), &params.Category, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "category"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "category", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "severity" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "severity", r.URL.Query(), &params.Severity, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "severity"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "severity", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "since" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "since", r.URL.Query(), &params.Since, runtime.BindQueryParameterOptions{Type: "string", Format: "date-time"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "since"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "since", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListActivity(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListAuditEntries operation middleware
+func (siw *ServerInterfaceWrapper) ListAuditEntries(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListAuditEntriesParams
+
+	// ------------- Optional query parameter "source" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "source", r.URL.Query(), &params.Source, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "source"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "source", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "outcome" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "outcome", r.URL.Query(), &params.Outcome, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "outcome"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "outcome", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "resourceKind" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "resourceKind", r.URL.Query(), &params.ResourceKind, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "resourceKind"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "resourceKind", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "namespace" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "namespace", r.URL.Query(), &params.Namespace, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "namespace"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "namespace", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "action" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "action", r.URL.Query(), &params.Action, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "action"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "action", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "actor" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "actor", r.URL.Query(), &params.Actor, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "actor"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "actor", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "search" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "search", r.URL.Query(), &params.Search, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "search"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "search", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "from" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "from", r.URL.Query(), &params.From, runtime.BindQueryParameterOptions{Type: "string", Format: "date-time"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "from"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "from", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "to" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "to", r.URL.Query(), &params.To, runtime.BindQueryParameterOptions{Type: "string", Format: "date-time"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "to"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "to", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "offset" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "offset", r.URL.Query(), &params.Offset, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "offset"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "offset", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListAuditEntries(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ExportAuditEntries operation middleware
+func (siw *ServerInterfaceWrapper) ExportAuditEntries(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ExportAuditEntriesParams
+
+	// ------------- Optional query parameter "format" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "format", r.URL.Query(), &params.Format, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "format"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "format", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "source" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "source", r.URL.Query(), &params.Source, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "source"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "source", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "outcome" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "outcome", r.URL.Query(), &params.Outcome, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "outcome"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "outcome", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "resourceKind" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "resourceKind", r.URL.Query(), &params.ResourceKind, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "resourceKind"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "resourceKind", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "namespace" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "namespace", r.URL.Query(), &params.Namespace, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "namespace"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "namespace", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "action" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "action", r.URL.Query(), &params.Action, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "action"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "action", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "actor" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "actor", r.URL.Query(), &params.Actor, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "actor"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "actor", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "search" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "search", r.URL.Query(), &params.Search, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "search"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "search", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "from" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "from", r.URL.Query(), &params.From, runtime.BindQueryParameterOptions{Type: "string", Format: "date-time"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "from"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "from", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "to" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "to", r.URL.Query(), &params.To, runtime.BindQueryParameterOptions{Type: "string", Format: "date-time"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "to"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "to", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ExportAuditEntries(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
 
 // ListConnectors operation middleware
 func (siw *ServerInterfaceWrapper) ListConnectors(w http.ResponseWriter, r *http.Request) {
@@ -3868,6 +4663,9 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/api/v1/connectors/{kind}/{namespace}/{name}", wrapper.UpdateConnector)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/executors", wrapper.ListExecutors)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/executors/{type}/validate", wrapper.ValidateExecutorParameters)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/activity", wrapper.ListActivity)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/audit", wrapper.ListAuditEntries)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/audit/export", wrapper.ExportAuditEntries)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/stream/events", wrapper.StreamEvents)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/stream/logs/{namespace}/{plan}/{executionId}", wrapper.StreamExecutionLogs)
 

@@ -33,6 +33,7 @@ func SetupInformerWatchers(
 	mgr ctrl.Manager,
 	viewCache ViewCache,
 	bus StreamBus,
+	activity ActivityStore,
 	enforcer *auth.Enforcer,
 	rbacNamespace string,
 	rbacName string,
@@ -41,18 +42,26 @@ func SetupInformerWatchers(
 	if mgr == nil {
 		return fmt.Errorf("manager must not be nil")
 	}
-	return setupInformerWatchers(ctx, mgr.GetCache(), viewCache, bus, enforcer, rbacNamespace, rbacName, mgr.GetEventRecorder("hibernator-api"), log)
+	return setupInformerWatchers(ctx, mgr.GetCache(), mgr.GetClient(), viewCache, bus, activity, enforcer, rbacNamespace, rbacName, mgr.GetEventRecorder("hibernator-api"), log)
 }
 
 // fleetEventFunc builds the fleet event describing obj, leaving Type and
 // Timestamp to the caller. It returns false when obj is not the watched type.
 type fleetEventFunc func(obj any) (v1.FleetStreamEvent, bool)
 
+type fleetActivityHooks struct {
+	onAdd    func(obj any, now time.Time) []activityCandidate
+	onUpdate func(oldObj, newObj any, now time.Time) []activityCandidate
+	onDelete func(obj any, now time.Time) []activityCandidate
+}
+
 func setupInformerWatchers(
 	ctx context.Context,
 	informers crcache.Informers,
+	reader client.Reader,
 	viewCache ViewCache,
 	bus StreamBus,
+	activity ActivityStore,
 	enforcer *auth.Enforcer,
 	rbacNamespace string,
 	rbacName string,
@@ -64,12 +73,16 @@ func setupInformerWatchers(
 	}
 
 	var synced []cache.DoneChecker
-	register := func(obj client.Object, handler cache.ResourceEventHandlerDetailedFuncs) error {
+	var crdSynced []cache.DoneChecker
+	register := func(obj client.Object, isCRD bool, handler cache.ResourceEventHandlerDetailedFuncs) error {
 		checker, err := registerHandler(ctx, informers, obj, handler)
 		if err != nil {
 			return err
 		}
 		synced = append(synced, checker)
+		if isCRD {
+			crdSynced = append(crdSynced, checker)
+		}
 		return nil
 	}
 
@@ -77,24 +90,49 @@ func setupInformerWatchers(
 	// changes, and forwarding them would bump the epoch and broadcast to every
 	// SSE client once per object on each start; SSE clients load their initial
 	// state over REST instead.
-	watchFleet := func(obj client.Object, updated, deleted v1.FleetStreamEventType, toEvent fleetEventFunc) error {
-		publish := func(evType v1.FleetStreamEventType, changed any) {
+	watchFleet := func(obj client.Object, updated, deleted v1.FleetStreamEventType, toEvent fleetEventFunc, hooks fleetActivityHooks) error {
+		publish := func(evType v1.FleetStreamEventType, changed any, now time.Time) {
 			ev, ok := toEvent(changed)
 			if !ok {
 				return
 			}
 			ev.Type = evType
-			ev.Timestamp = time.Now().UTC()
+			ev.Timestamp = now
 			invalidateAndPublish(ctx, viewCache, bus, log, ev)
 		}
-		return register(obj, cache.ResourceEventHandlerDetailedFuncs{
+		emitActivity := func(candidates []activityCandidate) {
+			if activity == nil {
+				return
+			}
+			for _, cand := range candidates {
+				recordActivity(ctx, activity, bus, log, cand.event, cand.dedupeKey)
+			}
+		}
+		return register(obj, true, cache.ResourceEventHandlerDetailedFuncs{
 			AddFunc: func(obj any, isInInitialList bool) {
 				if !isInInitialList {
-					publish(updated, obj)
+					now := time.Now().UTC()
+					publish(updated, obj, now)
+					if hooks.onAdd != nil {
+						emitActivity(hooks.onAdd(obj, now))
+					}
 				}
 			},
-			UpdateFunc: func(_, obj any) { publish(updated, obj) },
-			DeleteFunc: func(obj any) { publish(deleted, unwrapDeleted(obj)) },
+			UpdateFunc: func(oldObj, newObj any) {
+				now := time.Now().UTC()
+				publish(updated, newObj, now)
+				if hooks.onUpdate != nil {
+					emitActivity(hooks.onUpdate(oldObj, newObj, now))
+				}
+			},
+			DeleteFunc: func(obj any) {
+				now := time.Now().UTC()
+				unwrapped := unwrapDeleted(obj)
+				publish(deleted, unwrapped, now)
+				if hooks.onDelete != nil {
+					emitActivity(hooks.onDelete(unwrapped, now))
+				}
+			},
 		})
 	}
 
@@ -112,6 +150,30 @@ func setupInformerWatchers(
 				ResourceVersion: optString(plan.ResourceVersion),
 				Phase:           planPhasePtr(plan.Status.Phase),
 			}, true
+		},
+		fleetActivityHooks{
+			onAdd: func(obj any, now time.Time) []activityCandidate {
+				plan, ok := obj.(*hibernatorv1alpha1.HibernatePlan)
+				if !ok {
+					return nil
+				}
+				return []activityCandidate{buildPlanCreatedActivity(plan, "", now)}
+			},
+			onUpdate: func(oldObj, newObj any, now time.Time) []activityCandidate {
+				oldPlan, ok1 := oldObj.(*hibernatorv1alpha1.HibernatePlan)
+				newPlan, ok2 := newObj.(*hibernatorv1alpha1.HibernatePlan)
+				if !ok1 || !ok2 {
+					return nil
+				}
+				return diffPlanUpdate(oldPlan, newPlan, now)
+			},
+			onDelete: func(obj any, now time.Time) []activityCandidate {
+				plan, ok := obj.(*hibernatorv1alpha1.HibernatePlan)
+				if !ok {
+					return nil
+				}
+				return []activityCandidate{buildPlanDeletedActivity(plan, "", now)}
+			},
 		},
 	); err != nil {
 		return fmt.Errorf("watch HibernatePlans: %w", err)
@@ -131,6 +193,30 @@ func setupInformerWatchers(
 				ResourceVersion: optString(exc.ResourceVersion),
 			}, true
 		},
+		fleetActivityHooks{
+			onAdd: func(obj any, now time.Time) []activityCandidate {
+				exc, ok := obj.(*hibernatorv1alpha1.ScheduleException)
+				if !ok {
+					return nil
+				}
+				return []activityCandidate{buildExceptionCreatedActivity(exc, "", now)}
+			},
+			onUpdate: func(oldObj, newObj any, now time.Time) []activityCandidate {
+				oldExc, ok1 := oldObj.(*hibernatorv1alpha1.ScheduleException)
+				newExc, ok2 := newObj.(*hibernatorv1alpha1.ScheduleException)
+				if !ok1 || !ok2 {
+					return nil
+				}
+				return diffExceptionUpdate(oldExc, newExc, now)
+			},
+			onDelete: func(obj any, now time.Time) []activityCandidate {
+				exc, ok := obj.(*hibernatorv1alpha1.ScheduleException)
+				if !ok {
+					return nil
+				}
+				return []activityCandidate{buildExceptionDeletedActivity(exc, "", now)}
+			},
+		},
 	); err != nil {
 		return fmt.Errorf("watch ScheduleExceptions: %w", err)
 	}
@@ -149,6 +235,36 @@ func setupInformerWatchers(
 				ResourceVersion: optString(cp.ResourceVersion),
 			}, true
 		},
+		fleetActivityHooks{
+			onAdd: func(obj any, now time.Time) []activityCandidate {
+				cp, ok := obj.(*hibernatorv1alpha1.CloudProvider)
+				if !ok {
+					return nil
+				}
+				if cand, ok := buildConnectorCreatedActivity(cp, "", now); ok {
+					return []activityCandidate{cand}
+				}
+				return nil
+			},
+			onUpdate: func(oldObj, newObj any, now time.Time) []activityCandidate {
+				oldCP, ok1 := oldObj.(*hibernatorv1alpha1.CloudProvider)
+				newCP, ok2 := newObj.(*hibernatorv1alpha1.CloudProvider)
+				if !ok1 || !ok2 {
+					return nil
+				}
+				return diffCloudProviderUpdate(oldCP, newCP, now)
+			},
+			onDelete: func(obj any, now time.Time) []activityCandidate {
+				cp, ok := obj.(*hibernatorv1alpha1.CloudProvider)
+				if !ok {
+					return nil
+				}
+				if cand, ok := buildConnectorDeletedActivity(cp, "", now); ok {
+					return []activityCandidate{cand}
+				}
+				return nil
+			},
+		},
 	); err != nil {
 		return fmt.Errorf("watch CloudProviders: %w", err)
 	}
@@ -166,6 +282,36 @@ func setupInformerWatchers(
 				Name:            optString(kc.Name),
 				ResourceVersion: optString(kc.ResourceVersion),
 			}, true
+		},
+		fleetActivityHooks{
+			onAdd: func(obj any, now time.Time) []activityCandidate {
+				kc, ok := obj.(*hibernatorv1alpha1.K8SCluster)
+				if !ok {
+					return nil
+				}
+				if cand, ok := buildConnectorCreatedActivity(kc, "", now); ok {
+					return []activityCandidate{cand}
+				}
+				return nil
+			},
+			onUpdate: func(oldObj, newObj any, now time.Time) []activityCandidate {
+				oldKC, ok1 := oldObj.(*hibernatorv1alpha1.K8SCluster)
+				newKC, ok2 := newObj.(*hibernatorv1alpha1.K8SCluster)
+				if !ok1 || !ok2 {
+					return nil
+				}
+				return diffK8SClusterUpdate(oldKC, newKC, now)
+			},
+			onDelete: func(obj any, now time.Time) []activityCandidate {
+				kc, ok := obj.(*hibernatorv1alpha1.K8SCluster)
+				if !ok {
+					return nil
+				}
+				if cand, ok := buildConnectorDeletedActivity(kc, "", now); ok {
+					return []activityCandidate{cand}
+				}
+				return nil
+			},
 		},
 	); err != nil {
 		return fmt.Errorf("watch K8SClusters: %w", err)
@@ -227,7 +373,7 @@ func setupInformerWatchers(
 		}
 	}
 
-	if err := register(&corev1.ConfigMap{}, cache.ResourceEventHandlerDetailedFuncs{
+	if err := register(&corev1.ConfigMap{}, false, cache.ResourceEventHandlerDetailedFuncs{
 		AddFunc: func(obj any, isInInitialList bool) { onConfigMap(false, isInInitialList, obj) },
 		UpdateFunc: func(oldObj, obj any) {
 			onConfigMap(false, false, obj)
@@ -256,6 +402,19 @@ func setupInformerWatchers(
 			}
 			if err := viewCache.BumpEpoch(ctx); err != nil {
 				log.Error(err, "failed to bump view cache epoch after informer sync")
+			}
+		}()
+	}
+
+	if activity != nil && reader != nil {
+		// Cold-start activity seeding only reads the four CRD informers, so it
+		// does not need to block on the cluster-wide ConfigMap informer.
+		go func() {
+			if !cache.WaitFor(ctx, "", crdSynced...) {
+				return
+			}
+			if err := seedActivityStore(ctx, reader, activity, time.Now().UTC()); err != nil {
+				log.Error(err, "failed to seed activity store after CRD informer sync")
 			}
 		}()
 	}

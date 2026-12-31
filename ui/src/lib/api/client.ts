@@ -4,6 +4,7 @@ import { getClientAuthMode, setClientAuthMode, type AuthMode } from "@/lib/auth/
 import { guardedReload, RELOAD_GUARD_KEY, RELOAD_GUARD_MAX, RELOAD_GUARD_WINDOW_MS, type ReloadGuardOptions } from "@/lib/auth/reload-guard";
 import { getClientBasePath } from "@/lib/base-path";
 import type { paths } from "./schema";
+import type { ActivityQueryParams, AuditQueryParams } from "./types";
 
 // "session" is the BFF's own cookie login; "auth-proxy" is the stateless mode behind oauth2-proxy.
 export { getClientAuthMode, setClientAuthMode, type AuthMode };
@@ -81,14 +82,55 @@ export function createRefreshMiddleware(options: RefreshMiddlewareOptions = {}):
   };
 }
 
-export function createBrowserApiClient(baseUrl: string = getClientBasePath(), authMode: AuthMode = getClientAuthMode()): ApiClient {
+function fetchActivity(
+  client: ApiClient,
+  params?: ActivityQueryParams,
+  options?: { signal?: AbortSignal },
+) {
+  return client.GET("/api/v1/activity", {
+    params: params ? { query: params } : undefined,
+    signal: options?.signal,
+  });
+}
+
+function fetchAudit(
+  client: ApiClient,
+  params?: AuditQueryParams,
+  options?: { signal?: AbortSignal },
+) {
+  return client.GET("/api/v1/audit", {
+    params: params ? { query: params } : undefined,
+    signal: options?.signal,
+  });
+}
+
+export type BrowserApiClient = ApiClient & {
+  getActivity: (
+    params?: ActivityQueryParams,
+    options?: { signal?: AbortSignal },
+  ) => ReturnType<typeof fetchActivity>;
+  getAudit: (
+    params?: AuditQueryParams,
+    options?: { signal?: AbortSignal },
+  ) => ReturnType<typeof fetchAudit>;
+};
+
+export function createBrowserApiClient(
+  baseUrl: string = getClientBasePath(),
+  authMode: AuthMode = getClientAuthMode(),
+): BrowserApiClient {
   const client = createClient<paths>({
     baseUrl,
     credentials: "same-origin",
   });
   client.use(createAcceptJsonMiddleware());
   client.use(authMode === "auth-proxy" ? createUnauthorizedReloadMiddleware() : createRefreshMiddleware());
-  return client;
+  return Object.assign(client, {
+    getActivity: (params?: ActivityQueryParams, options?: { signal?: AbortSignal }) =>
+      fetchActivity(client, params, options),
+    getAudit: (params?: AuditQueryParams, options?: { signal?: AbortSignal }) =>
+      fetchAudit(client, params, options),
+  });
 }
 
 export function createServerApiClient(apiUrl: string, token?: string): ApiClient {

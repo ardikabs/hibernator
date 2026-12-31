@@ -1,0 +1,211 @@
+{{- $valkey := .Values.valkey | default dict }}
+{{- $deploy := $valkey.deployment | default dict }}
+{{- if $deploy.enabled }}
+{{- if or $valkey.addr $valkey.existingSecret }}
+{{- fail "valkey.deployment.enabled cannot be combined with valkey.addr or valkey.existingSecret; choose either the bundled deployment or an external Valkey instance" }}
+{{- end }}
+{{- $image := $deploy.image | default dict }}
+{{- $auth := $deploy.auth | default dict }}
+{{- $port := $deploy.port | default 6379 }}
+{{- $maxmemory := $deploy.maxmemory | default "128mb" }}
+{{- $maxmemoryPolicy := $deploy.maxmemoryPolicy | default "volatile-lru" }}
+{{- $customVolumeNames := dict }}
+{{- range $deploy.volumes }}
+{{- if .name }}{{- $_ := set $customVolumeNames .name true }}{{- end }}
+{{- end }}
+{{- $customMountPaths := dict }}
+{{- range $deploy.volumeMounts }}
+{{- if .mountPath }}{{- $_ := set $customMountPaths .mountPath true }}{{- end }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "hibernator.valkey.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "hibernator.labels" . | nindent 4 }}
+    app.kubernetes.io/component: valkey
+  {{- with .Values.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  replicas: 1
+  {{- with $deploy.strategy }}
+  strategy:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "hibernator.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: valkey
+  template:
+    metadata:
+      labels:
+        {{- include "hibernator.labels" . | nindent 8 }}
+        app.kubernetes.io/component: valkey
+      {{- $mergedPodAnnotations := merge (deepCopy ($deploy.podAnnotations | default dict)) (deepCopy (.Values.podAnnotations | default dict)) }}
+      {{- if $mergedPodAnnotations }}
+      annotations:
+        {{- toYaml $mergedPodAnnotations | nindent 8 }}
+      {{- end }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: valkey
+          image: "{{ $image.repository | default "valkey/valkey" }}:{{ $image.tag | default "8-alpine" }}"
+          imagePullPolicy: {{ $image.pullPolicy | default "IfNotPresent" }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            readOnlyRootFilesystem: true
+          {{- if $auth.enabled }}
+          command:
+            - /bin/sh
+            - -eu
+            - -c
+            - |
+              umask 077
+              CTRL_HASH=$(printf '%s' "${VALKEY_CONTROLLER_PASSWORD}" | sha256sum | awk '{print $1}')
+              UI_HASH=$(printf '%s' "${VALKEY_UI_PASSWORD}" | sha256sum | awk '{print $1}')
+              printf '%s\n' \
+                "user default off" \
+                "user hibernator on #${CTRL_HASH} ~hibernator:view* ~hibernator:exec:* ~hibernator:activity:* ~hibernator:audit:* &hibernator:* +@all -@dangerous" \
+                "user hibernator-ui on #${UI_HASH} ~hibernator:ui:* -@all +eval +hmget +hget +hset +del +pexpire +time +info" \
+                > /tmp/users.acl
+              exec valkey-server "$@" --aclfile /tmp/users.acl
+            - --
+          {{- end }}
+          args:
+            {{- if $deploy.args }}
+            {{- toYaml $deploy.args | nindent 12 }}
+            {{- else }}
+            - --port
+            - {{ $port | quote }}
+            - --save
+            - ""
+            - --appendonly
+            - "no"
+            - --maxmemory
+            - {{ $maxmemory | quote }}
+            - --maxmemory-policy
+            - {{ $maxmemoryPolicy | quote }}
+            - --dir
+            - /data
+            {{- end }}
+          {{- if or $auth.enabled $deploy.extraEnv }}
+          env:
+            {{- if $auth.enabled }}
+            - name: VALKEY_CONTROLLER_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "hibernator.valkey.authSecretName" . | quote }}
+                  key: {{ $auth.controllerPasswordKey | default "controller-password" | quote }}
+            - name: VALKEY_UI_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "hibernator.valkey.authSecretName" . | quote }}
+                  key: {{ $auth.uiPasswordKey | default "ui-password" | quote }}
+            {{- end }}
+            {{- with $deploy.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- end }}
+          ports:
+            - name: valkey
+              containerPort: {{ $port }}
+              protocol: TCP
+          livenessProbe:
+            {{- if $auth.enabled }}
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - REDISCLI_AUTH="$VALKEY_CONTROLLER_PASSWORD" valkey-cli -p {{ $port }} --user hibernator ping | grep -q PONG
+            {{- else if $deploy.args }}
+            tcpSocket:
+              port: valkey
+            {{- else }}
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - valkey-cli -p {{ $port }} ping | grep -q PONG
+            {{- end }}
+            initialDelaySeconds: 10
+            periodSeconds: 15
+            timeoutSeconds: 3
+          readinessProbe:
+            {{- if $auth.enabled }}
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - REDISCLI_AUTH="$VALKEY_CONTROLLER_PASSWORD" valkey-cli -p {{ $port }} --user hibernator ping | grep -q PONG
+            {{- else if $deploy.args }}
+            tcpSocket:
+              port: valkey
+            {{- else }}
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - valkey-cli -p {{ $port }} ping | grep -q PONG
+            {{- end }}
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+          {{- with $deploy.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            {{- if not (hasKey $customMountPaths "/data") }}
+            - name: data
+              mountPath: /data
+            {{- end }}
+            {{- if not (hasKey $customMountPaths "/tmp") }}
+            - name: tmp
+              mountPath: /tmp
+            {{- end }}
+            {{- with $deploy.volumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+      volumes:
+        {{- if not (hasKey $customVolumeNames "data") }}
+        - name: data
+          emptyDir: {}
+        {{- end }}
+        {{- if not (hasKey $customVolumeNames "tmp") }}
+        - name: tmp
+          emptyDir: {}
+        {{- end }}
+        {{- with $deploy.volumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with $deploy.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $deploy.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $deploy.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

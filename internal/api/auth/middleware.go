@@ -32,6 +32,8 @@ const (
 	ResourceStatusBoard = "statusboard"
 	// ResourceRestore is the Casbin resource name for a plan's saved restore data.
 	ResourceRestore = "restore"
+	// ResourceAudit is the Casbin resource name for the cluster-wide Audit Trail.
+	ResourceAudit = "audit"
 
 	// ActionGet represents read access.
 	ActionGet = "get"
@@ -74,6 +76,9 @@ type MiddlewareConfig struct {
 	Authenticator Authenticator
 	Enforcer      *Enforcer
 	Logger        logr.Logger
+	// OnAuthzDenied is invoked once on every 403 Forbidden authorization denial
+	// so callers (such as hibernator-api) can persist denials to the Audit Trail.
+	OnAuthzDenied func(r *http.Request, principal *Principal, resource, action, object string)
 }
 
 // Middleware wraps an http.Handler with AuthN and AuthZ enforcement for /api/v1/... endpoints.
@@ -81,6 +86,7 @@ type Middleware struct {
 	authenticator Authenticator
 	enforcer      *Enforcer
 	logger        logr.Logger
+	onAuthzDenied func(r *http.Request, principal *Principal, resource, action, object string)
 }
 
 // NewMiddleware validates cfg and returns an HTTP authentication/authorization middleware.
@@ -101,7 +107,22 @@ func NewMiddleware(cfg MiddlewareConfig) (*Middleware, error) {
 		authenticator: cfg.Authenticator,
 		enforcer:      cfg.Enforcer,
 		logger:        logger,
+		onAuthzDenied: cfg.OnAuthzDenied,
 	}, nil
+}
+
+// HasDenialHook reports whether OnAuthzDenied was configured on this middleware.
+func (m *Middleware) HasDenialHook() bool {
+	return m != nil && m.onAuthzDenied != nil
+}
+
+// NotifyAuthzDenied invokes the configured OnAuthzDenied hook, if any.
+// Handler-level authorization checks call this on 403 denials so middleware
+// and handler denials share a single callback without double-firing.
+func (m *Middleware) NotifyAuthzDenied(r *http.Request, principal *Principal, resource, action, object string) {
+	if m != nil && m.onAuthzDenied != nil {
+		m.onAuthzDenied(r, principal, resource, action, object)
+	}
 }
 
 // Handler wraps next with authentication: it admits the public healthz probe, validates the
@@ -139,6 +160,7 @@ func (m *Middleware) Handler(next http.Handler) http.Handler {
 		r = r.WithContext(ctx)
 
 		if hasPathTraversal(r.URL.Path) || hasPathTraversal(r.URL.RawPath) {
+			m.NotifyAuthzDenied(r, principal, "unknown", "unknown", r.URL.Path)
 			writeJSONError(w, http.StatusForbidden, "forbidden", "access denied")
 			return
 		}
@@ -172,6 +194,7 @@ func (m *Middleware) Authorize(next http.Handler) http.Handler {
 			allowed := m.enforcer.Enforce(principal, decision.resource, decision.action, decision.object)
 			RecordAuthzDecision(m.logger, r, principal, decision.resource, decision.action, decision.object, allowed)
 			if !allowed {
+				m.NotifyAuthzDenied(r, principal, decision.resource, decision.action, decision.object)
 				writeJSONError(w, http.StatusForbidden, "forbidden", "insufficient permissions")
 				return
 			}
@@ -180,6 +203,11 @@ func (m *Middleware) Authorize(next http.Handler) http.Handler {
 			ns := strings.TrimSpace(r.URL.Query().Get("namespace"))
 			if !m.enforcer.CanAccessNamespace(principal, decision.resource, decision.action, ns) {
 				recordAuthzDecision(m.logger, r, principal, decision.resource, decision.action, "namespace", ns, false)
+				obj := "*/*"
+				if ns != "" {
+					obj = ns + "/*"
+				}
+				m.NotifyAuthzDenied(r, principal, decision.resource, decision.action, obj)
 				writeJSONError(w, http.StatusForbidden, "forbidden", "insufficient permissions")
 				return
 			}
@@ -193,6 +221,7 @@ func (m *Middleware) Authorize(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 		default:
 			RecordAuthzDecision(m.logger, r, principal, decision.resource, decision.action, decision.object, false)
+			m.NotifyAuthzDenied(r, principal, decision.resource, decision.action, decision.object)
 			writeJSONError(w, http.StatusForbidden, "forbidden", "access denied")
 		}
 	})

@@ -46,16 +46,17 @@ webhooks:
       {{- end }}
       {{- end }}
     rules:
-      - operations: ["CREATE", "UPDATE"]
+      - operations: ["CREATE", "UPDATE", "DELETE"]
         apiGroups: ["hibernator.ardikabs.com"]
         apiVersions: ["v1alpha1"]
         resources:
           - hibernateplans
           - scheduleexceptions
           - cloudproviders
+          - k8sclusters
           - hibernatenotifications
     admissionReviewVersions: ["v1"]
-    sideEffects: None
+    sideEffects: NoneOnDryRun
     timeoutSeconds: 5
     failurePolicy: Fail
 {{- end }}
