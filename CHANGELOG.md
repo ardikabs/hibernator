@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.14.1](https://github.com/ardikabs/hibernator/compare/v1.14.0...v1.14.1) (2026-12-31)
+
+
+### 🧹 Miscellaneous
+
+* **charts:** release 1.14.0 ([#264](https://github.com/ardikabs/hibernator/issues/264)) ([ebf9537](https://github.com/ardikabs/hibernator/commit/ebf953703947c1572744afa3c73c6a33d1fb5a19))
+
 ## [1.14.0](https://github.com/ardikabs/hibernator/compare/v1.13.0...v1.14.0) (2026-12-31)
 
 
