@@ -36,6 +36,7 @@ jobs:
             charts
             ui
             exception
+            release
 
           # Configure which types are allowed.
           types: |

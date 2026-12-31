@@ -1,4 +1,4 @@
-<a name="v1.13.0"></a>
+# Changelog
 
 ## [v1.13.0](https://github.com/ardikabs/hibernator/compare/v1.12.0...v1.13.0) (2026-12-26)
 
@@ -17,8 +17,6 @@
 
 * refresh brand icons, clean up removed extend references, and drop docs/user-journey ([#250](https://github.com/ardikabs/hibernator/issues/250))
 
-<a name="v1.12.0"></a>
-
 ## [v1.12.0](https://github.com/ardikabs/hibernator/compare/v1.11.0...v1.12.0) (2026-12-24)
 
 ### ✨ Features
@@ -29,7 +27,6 @@
 ### BREAKING CHANGE
 
 ScheduleException type "extend" has been removed; use "replace" instead. Type "suspend" is deprecated in favor of "awake".
-<a name="v1.11.0"></a>
 
 ## [v1.11.0](https://github.com/ardikabs/hibernator/compare/v1.10.0...v1.11.0) (2026-12-23)
 
@@ -43,8 +40,6 @@ ScheduleException type "extend" has been removed; use "replace" instead. Type "s
 * **ui:** serve favicon and touch icons under asset prefix ([#243](https://github.com/ardikabs/hibernator/issues/243))
 
 
-<a name="v1.10.0"></a>
-
 ## [v1.10.0](https://github.com/ardikabs/hibernator/compare/v1.9.1...v1.10.0) (2026-12-15)
 
 ### ✨ Features
@@ -56,8 +51,6 @@ ScheduleException type "extend" has been removed; use "replace" instead. Type "s
 * **ui:** add info hints to cost savings cards ([#238](https://github.com/ardikabs/hibernator/issues/238))
 
 
-<a name="v1.9.1"></a>
-
 ## [v1.9.1](https://github.com/ardikabs/hibernator/compare/v1.9.0...v1.9.1) (2026-12-14)
 
 
@@ -65,8 +58,6 @@ ScheduleException type "extend" has been removed; use "replace" instead. Type "s
 
 * **ui:** clearer cost projection panel and aligned schedule panel ([#236](https://github.com/ardikabs/hibernator/issues/236))
 
-
-<a name="v1.9.0"></a>
 
 ## [v1.9.0](https://github.com/ardikabs/hibernator/compare/v1.8.3...v1.9.0) (2026-12-14)
 
@@ -76,16 +67,12 @@ ScheduleException type "extend" has been removed; use "replace" instead. Type "s
 * **webui:** add pagination and chunked lazy loading for status board, connectors, and exceptions ([#232](https://github.com/ardikabs/hibernator/issues/232))
 
 
-<a name="v1.8.3"></a>
-
 ## [v1.8.3](https://github.com/ardikabs/hibernator/compare/v1.8.2...v1.8.3) (2026-12-09)
 
 ### 🐛 Bug Fixes
 
 * **ui:** use searchable comboboxes for selects backed by live data ([#230](https://github.com/ardikabs/hibernator/issues/230))
 
-
-<a name="v1.8.2"></a>
 
 ## [v1.8.2](https://github.com/ardikabs/hibernator/compare/v1.8.1...v1.8.2) (2026-12-09)
 
@@ -94,8 +81,6 @@ ScheduleException type "extend" has been removed; use "replace" instead. Type "s
 * report consumed wakeup restore data as Restored instead of Degraded ([#228](https://github.com/ardikabs/hibernator/issues/228))
 
 
-<a name="v1.8.1"></a>
-
 ## [v1.8.1](https://github.com/ardikabs/hibernator/compare/v1.8.0...v1.8.1) (2026-12-07)
 
 
@@ -103,8 +88,6 @@ ScheduleException type "extend" has been removed; use "replace" instead. Type "s
 
 * table-driven API authz classification and rotating UI refresh sessions ([#226](https://github.com/ardikabs/hibernator/issues/226))
 
-
-<a name="v1.8.0"></a>
 
 ## [v1.8.0](https://github.com/ardikabs/hibernator/compare/v1.8.0-rc.3...v1.8.0) (2026-12-05)
 
@@ -118,16 +101,12 @@ ScheduleException type "extend" has been removed; use "replace" instead. Type "s
 
 * move Annotations from wellknown/labels ([#221](https://github.com/ardikabs/hibernator/issues/221))
 
-<a name="v1.8.0-rc.3"></a>
-
 ## [v1.8.0-rc.3](https://github.com/ardikabs/hibernator/compare/v1.8.0-rc.2...v1.8.0-rc.3) (2026-11-21)
 
 ### 🐛 Bug Fixes
 
 * **connector:** own probe Jobs by the connector, in its namespace ([#219](https://github.com/ardikabs/hibernator/issues/219))
 
-
-<a name="v1.8.0-rc.2"></a>
 
 ## [v1.8.0-rc.2](https://github.com/ardikabs/hibernator/compare/v1.8.0-rc.1...v1.8.0-rc.2) (2026-11-20)
 
@@ -136,8 +115,6 @@ ScheduleException type "extend" has been removed; use "replace" instead. Type "s
 
 * add owner reference for probing job ([#216](https://github.com/ardikabs/hibernator/issues/216))
 
-
-<a name="v1.8.0-rc.1"></a>
 
 ## [v1.8.0-rc.1](https://github.com/ardikabs/hibernator/compare/v1.7.0...v1.8.0-rc.1) (2026-11-20)
 
@@ -149,16 +126,12 @@ ScheduleException type "extend" has been removed; use "replace" instead. Type "s
 
 * bump all modules ([#213](https://github.com/ardikabs/hibernator/issues/213))
 
-<a name="v1.7.0"></a>
-
 ## [v1.7.0](https://github.com/ardikabs/hibernator/compare/v1.7.0-rc.5...v1.7.0) (2026-11-10)
 
 ### ✨ Features
 
 * gen-cli-docs for CLI docs generator ([#209](https://github.com/ardikabs/hibernator/issues/209))
 
-
-<a name="v1.7.0-rc.5"></a>
 
 ## [v1.7.0-rc.5](https://github.com/ardikabs/hibernator/compare/v1.7.0-rc.4...v1.7.0-rc.5) (2026-10-24)
 
@@ -174,8 +147,6 @@ ScheduleException type "extend" has been removed; use "replace" instead. Type "s
 
 * fix install-cli script ([#206](https://github.com/ardikabs/hibernator/issues/206))
 
-<a name="v1.7.0-rc.4"></a>
-
 ## [v1.7.0-rc.4](https://github.com/ardikabs/hibernator/compare/v1.7.0-rc.3...v1.7.0-rc.4) (2026-10-01)
 
 ### ✨ Features
@@ -187,16 +158,12 @@ ScheduleException type "extend" has been removed; use "replace" instead. Type "s
 * intermittent e2e test Kind ([#200](https://github.com/ardikabs/hibernator/issues/200))
 
 
-<a name="v1.7.0-rc.3"></a>
-
 ## [v1.7.0-rc.3](https://github.com/ardikabs/hibernator/compare/v1.7.0-rc.2...v1.7.0-rc.3) (2026-09-23)
 
 ### 🐛 Bug Fixes
 
 * schedule exception status changed trigger hibernateplan ([#197](https://github.com/ardikabs/hibernator/issues/197))
 
-
-<a name="v1.7.0-rc.2"></a>
 
 ## [v1.7.0-rc.2](https://github.com/ardikabs/hibernator/compare/v1.7.0-rc.1...v1.7.0-rc.2) (2026-09-13)
 
@@ -206,8 +173,6 @@ ScheduleException type "extend" has been removed; use "replace" instead. Type "s
 * implement real E2E test with AWS Emulator (Floci) ([#194](https://github.com/ardikabs/hibernator/issues/194))
 * **schedule-exception:** support per-target overrides on suspend ([#193](https://github.com/ardikabs/hibernator/issues/193))
 
-
-<a name="v1.7.0-rc.1"></a>
 
 ## [v1.7.0-rc.1](https://github.com/ardikabs/hibernator/compare/v1.6.5...v1.7.0-rc.1) (2026-08-28)
 
@@ -230,16 +195,12 @@ ScheduleException type "extend" has been removed; use "replace" instead. Type "s
 
 * transition to beads for issue tracking ([#174](https://github.com/ardikabs/hibernator/issues/174))
 
-<a name="v1.6.5"></a>
-
 ## [v1.6.5](https://github.com/ardikabs/hibernator/compare/v1.6.4...v1.6.5) (2026-08-19)
 
 ### 🐛 Bug Fixes
 
 * **scheduler:** cap suspend exception overnight windows at day boundary ([#187](https://github.com/ardikabs/hibernator/issues/187))
 
-
-<a name="v1.6.4"></a>
 
 ## [v1.6.4](https://github.com/ardikabs/hibernator/compare/v1.6.3...v1.6.4) (2026-07-21)
 
@@ -248,16 +209,12 @@ ScheduleException type "extend" has been removed; use "replace" instead. Type "s
 * [exec/rds] graceful skip for invalid state ([#182](https://github.com/ardikabs/hibernator/issues/182))
 
 
-<a name="v1.6.3"></a>
-
 ## [v1.6.3](https://github.com/ardikabs/hibernator/compare/v1.6.2...v1.6.3) (2026-06-21)
 
 ### 🐛 Bug Fixes
 
 * RDS executor handleShutdownAwaitCompletion missing callback and stale message ([#179](https://github.com/ardikabs/hibernator/issues/179))
 
-
-<a name="v1.6.2"></a>
 
 ## [v1.6.2](https://github.com/ardikabs/hibernator/compare/v1.6.1...v1.6.2) (2026-06-19)
 
@@ -266,15 +223,11 @@ ScheduleException type "extend" has been removed; use "replace" instead. Type "s
 * rds executor on handling pending failed ([#176](https://github.com/ardikabs/hibernator/issues/176))
 
 
-<a name="v1.6.1"></a>
-
 ## [v1.6.1](https://github.com/ardikabs/hibernator/compare/v1.6.0...v1.6.1) (2026-05-23)
 
 ### 🧹 Miscellaneous
 
 * [release/v1.6] hotfix ([#163](https://github.com/ardikabs/hibernator/issues/163))
-
-<a name="v1.6.0"></a>
 
 ## [v1.6.0](https://github.com/ardikabs/hibernator/compare/v1.5.0...v1.6.0) (2026-05-22)
 
@@ -344,8 +297,6 @@ ScheduleException type "extend" has been removed; use "replace" instead. Type "s
 * minor correctness ([#125](https://github.com/ardikabs/hibernator/issues/125))
 * cosmetic change like adding TODO marker ([#109](https://github.com/ardikabs/hibernator/issues/109))
 
-<a name="v1.5.0"></a>
-
 ## [v1.5.0](https://github.com/ardikabs/hibernator/compare/v1.4.1...v1.5.0) (2026-03-27)
 
 ### ✨ Features
@@ -373,16 +324,12 @@ ScheduleException type "extend" has been removed; use "replace" instead. Type "s
 * rename internal patch to a clearer name and avoid using Error logs for handler terminal ([#80](https://github.com/ardikabs/hibernator/issues/80))
 * refine recovery log ([#69](https://github.com/ardikabs/hibernator/issues/69))
 
-<a name="v1.4.1"></a>
-
 ## [v1.4.1](https://github.com/ardikabs/hibernator/compare/v1.4.0...v1.4.1) (2026-03-09)
 
 ### 🐛 Bug Fixes
 
 * **executor:** ignore notfound error on List API ([#70](https://github.com/ardikabs/hibernator/issues/70))
 
-
-<a name="v1.4.0"></a>
 
 ## [v1.4.0](https://github.com/ardikabs/hibernator/compare/v1.3.2...v1.4.0) (2026-03-09)
 
@@ -400,16 +347,12 @@ ScheduleException type "extend" has been removed; use "replace" instead. Type "s
 * **controller:** remove unused metrics and better labeling ([#66](https://github.com/ardikabs/hibernator/issues/66))
 * **controller:** integrate metrics to the controller ([#65](https://github.com/ardikabs/hibernator/issues/65))
 
-<a name="v1.3.2"></a>
-
 ## [v1.3.2](https://github.com/ardikabs/hibernator/compare/v1.3.1...v1.3.2) (2026-03-09)
 
 ### 🐛 Bug Fixes
 
 * **executor:** ignore notfound error on List API ([#70](https://github.com/ardikabs/hibernator/issues/70))
 
-
-<a name="v1.3.1"></a>
 
 ## [v1.3.1](https://github.com/ardikabs/hibernator/compare/v1.3.0...v1.3.1) (2026-03-09)
 
@@ -418,8 +361,6 @@ ScheduleException type "extend" has been removed; use "replace" instead. Type "s
 * schedule evaluation off the evaluation for suspend exception ([#61](https://github.com/ardikabs/hibernator/issues/61))
 * **cmd:** list and preview subcommand should consider exception ([#62](https://github.com/ardikabs/hibernator/issues/62))
 
-
-<a name="v1.3.0"></a>
 
 ## [v1.3.0](https://github.com/ardikabs/hibernator/compare/v1.2.1...v1.3.0) (2026-02-27)
 
@@ -437,16 +378,12 @@ ScheduleException type "extend" has been removed; use "replace" instead. Type "s
 * move validationwebhook to internal ([#57](https://github.com/ardikabs/hibernator/issues/57))
 
 
-<a name="v1.2.1"></a>
-
 ## [v1.2.1](https://github.com/ardikabs/hibernator/compare/v1.2.0...v1.2.1) (2026-02-26)
 
 ### 🐛 Bug Fixes
 
 * **executor:** handle notfound and alreadyexists error ([#54](https://github.com/ardikabs/hibernator/issues/54))
 
-
-<a name="v1.2.0"></a>
 
 ## [v1.2.0](https://github.com/ardikabs/hibernator/compare/v1.1.3...v1.2.0) (2026-02-25)
 
@@ -465,16 +402,12 @@ ScheduleException type "extend" has been removed; use "replace" instead. Type "s
 
 * pipe all output to stderr for sync-version
 
-<a name="v1.1.3"></a>
-
 ## [v1.1.3](https://github.com/ardikabs/hibernator/compare/v1.1.2...v1.1.3) (2026-02-20)
 
 ### 🐛 Bug Fixes
 
 * **webhook:** 1-minute wakeup warn on validation webhook ([#46](https://github.com/ardikabs/hibernator/issues/46))
 
-
-<a name="v1.1.2"></a>
 
 ## [v1.1.2](https://github.com/ardikabs/hibernator/compare/v1.1.1...v1.1.2) (2026-02-20)
 
@@ -487,16 +420,12 @@ ScheduleException type "extend" has been removed; use "replace" instead. Type "s
 
 * pipe all output to stderr for sync-version
 
-<a name="v1.1.1"></a>
-
 ## [v1.1.1](https://github.com/ardikabs/hibernator/compare/v1.1.0...v1.1.1) (2026-02-14)
 
 ### 🐛 Bug Fixes
 
 * **schedule:** add validation for same window ([#35](https://github.com/ardikabs/hibernator/issues/35)) ([#36](https://github.com/ardikabs/hibernator/issues/36))
 
-
-<a name="v1.1.0"></a>
 
 ## [v1.1.0](https://github.com/ardikabs/hibernator/compare/v1.0.0...v1.1.0) (2026-02-13)
 
@@ -512,8 +441,6 @@ ScheduleException type "extend" has been removed; use "replace" instead. Type "s
 * using make test instead of test-unit
 * fail-fast on failing unit test
 * bump README.md (for release)
-
-<a name="v1.0.0"></a>
 
 ## v1.0.0 (2026-02-12)
 
