@@ -5,6 +5,9 @@
 apiServer:
   enabled: true
 
+valkey:
+  existingSecret: hibernator-valkey
+
 ui:
   enabled: true
   publicUrl: https://hibernator.example.com

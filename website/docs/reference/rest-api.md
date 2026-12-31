@@ -42,7 +42,7 @@ Each endpoint checks one permission, written as `resource action` in the [access
 | Method | Path | Permission | Description |
 |--------|------|------------|-------------|
 | `GET` | `/api/v1/healthz` | None, no token needed | API and Valkey readiness. |
-| `GET` | `/api/v1/me` | Any signed-in user | The caller's identity and a summary of what they may do, per resource; for `plans` this includes the plan actions. |
+| `GET` | `/api/v1/me` | Any signed-in user | The caller's identity and a summary of what they may do per resource (`plans` including plan actions, `exceptions`, `connectors`, `logs`, `restore`, `timeline`, `statusboard`, and `audit` when granted `audit get` on `*/*`). |
 
 ### Views
 
@@ -51,6 +51,9 @@ Each endpoint checks one permission, written as `resource action` in the [access
 | `GET` | `/api/v1/status-board` | `statusboard get` | Every visible plan with phase, next event, active exceptions and targets. |
 | `GET` | `/api/v1/timeline` | `timeline get` | Projected schedule segments for each plan between `from` and `to`. |
 | `GET` | `/api/v1/events/upcoming` | `timeline get` | The next hibernate and wakeup events, soonest first. |
+| `GET` | `/api/v1/activity` | `statusboard get` | Recent fleet-wide activity events, newest first, filtered per item by caller permissions. |
+| `GET` | `/api/v1/audit` | `audit get` (`*/*`) | Paginated cluster-wide audit trail entries, newest first. |
+| `GET` | `/api/v1/audit/export` | `audit get` (`*/*`) | Download filtered audit trail entries as JSON or CSV. |
 
 Query parameters:
 
@@ -59,8 +62,225 @@ Query parameters:
 | `status-board` | `namespace`, `phase`, `availableNow`, `team`, `env`, `connector`, `executor` |
 | `timeline` | `from`, `to` (RFC 3339), `namespace`, `plan` |
 | `events/upcoming` | `namespace`, `limit` |
+| `activity` | `namespace`, `category`, `severity`, `since`, `limit` |
+| `audit` | `source`, `outcome`, `resourceKind`, `namespace`, `action`, `actor`, `search`, `from`, `to`, `limit`, `offset` |
+| `audit/export` | `format`, `source`, `outcome`, `resourceKind`, `namespace`, `action`, `actor`, `search`, `from`, `to` |
 
 The `team` filter matches the value of the first non-empty label among `hibernator.ardikabs.com/team` and `team`. The `env` filter does the same across `hibernator.ardikabs.com/env`, `env` and `environment`.
+
+#### Activity
+
+`GET /api/v1/activity` returns recent semantic transitions across plans, exceptions and connectors, ordered newest first. Route authorization requires `statusboard get`, matching `/api/v1/stream/events` so existing Casbin policies need no new resource type. Before query filters and `limit` are applied, each stored event is checked against `<namespace>/<name>` using the permission for its `resourceKind`:
+
+| `resourceKind` | Required per-item permission |
+|----------------|------------------------------|
+| `HibernatePlan` | `statusboard get` |
+| `ScheduleException` | `exceptions get` |
+| `CloudProvider`, `K8SCluster` | `connectors get` |
+
+Query parameters:
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `namespace` | string | none | Filter events to a single namespace. |
+| `category` | enum | none | `plan`, `exception` or `connector`. |
+| `severity` | enum | none | `info`, `success`, `warning` or `error`. |
+| `since` | RFC 3339 | none | Return only events strictly newer than this timestamp (used for SSE reconnect catch-up). |
+| `limit` | integer | `50` | Maximum number of events to return (`1` to `200`). |
+
+```json
+{
+  "generatedAt": "2026-12-30T18:05:00Z",
+  "hasMore": false,
+  "retentionCapacity": 200,
+  "items": [
+    {
+      "id": "evt:9f2a1c0b4e7d8a31",
+      "timestamp": "2026-12-30T18:04:12Z",
+      "category": "plan",
+      "kind": "plan.failed",
+      "severity": "error",
+      "resourceKind": "HibernatePlan",
+      "namespace": "team-a",
+      "name": "staging-app",
+      "title": "staging-app entered Error",
+      "detail": "target database failed: timeout waiting for RDS stop",
+      "phase": "Error",
+      "previousPhase": "Hibernating",
+      "operation": "shutdown",
+      "trigger": "schedule"
+    }
+  ]
+}
+```
+
+Response fields (`ActivityResponse`):
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `generatedAt` | RFC 3339 | yes | Timestamp when the response was generated. |
+| `items` | `ActivityEvent[]` | yes | Matching activity events, newest first. |
+| `hasMore` | boolean | yes | `true` when additional authorized matching events exist beyond `limit`. |
+| `retentionCapacity` | integer | yes | Maximum number of events retained by the backing store (default `200`). |
+
+Event fields (`ActivityEvent`):
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `id` | string | yes | Stable unique event identifier for deduplication and UI keying. |
+| `timestamp` | RFC 3339 | yes | Time the event occurred. |
+| `category` | enum | yes | `plan`, `exception` or `connector`. |
+| `kind` | enum | yes | `plan.created`, `plan.deleted`, `plan.phase_changed`, `plan.failed`, `plan.recovered`, `plan.action`, `exception.created`, `exception.deleted`, `exception.state_changed`, `connector.created`, `connector.deleted`, `connector.degraded`, `connector.recovered`. |
+| `severity` | enum | yes | `info`, `success`, `warning` or `error`. |
+| `resourceKind` | enum | yes | `HibernatePlan`, `ScheduleException`, `CloudProvider` or `K8SCluster`. |
+| `namespace` | string | yes | Resource namespace. |
+| `name` | string | yes | Resource name. |
+| `title` | string | yes | Single-line headline describing the event. |
+| `detail` | string | no | Optional context such as an error message, transition or trigger. |
+| `actor` | string | no | Authenticated principal subject when the change was initiated through the API. |
+| `phase` | `PlanPhase` | no | Current plan phase, when applicable. |
+| `previousPhase` | `PlanPhase` | no | Previous plan phase, when applicable. |
+| `operation` | string | no | Operation name (`shutdown` or `wakeup`), when applicable. |
+| `trigger` | string | no | Operation trigger or manual action name, when applicable. |
+
+Errors:
+
+| Status | Code | When |
+|--------|------|------|
+| `400` | `bad_request` | Invalid `category`, `severity`, `since` timestamp, or `limit` outside `1` to `200`. |
+| `401` | `unauthorized` | No valid credentials. |
+| `403` | `forbidden` | The caller lacks `statusboard get`. |
+| `500` | `internal_error` | Unexpected error reading activity events. |
+| `503` | `service_unavailable` | The activity backing store (for example Valkey) is temporarily unavailable. |
+
+#### Audit Trail
+
+`GET /api/v1/audit` returns paginated, cluster-wide audit trail entries ordered newest first, covering both Web Console / API mutations and `403` denials (`source: "api"`) and direct Kubernetes API admission events across all five Hibernator CRDs (`source: "kubernetes"`). Access requires `audit get` on `*/*` (excluded from `role:readonly`; granted to `role:auditor` and `role:admin`).
+
+Query parameters:
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `source` | enum | none | Filter by origin channel: `api` or `kubernetes`. |
+| `outcome` | enum | none | Filter by outcome: `allowed`, `denied`, or `failed`. |
+| `resourceKind` | enum | none | Filter by resource kind: `HibernatePlan`, `ScheduleException`, `CloudProvider`, `K8SCluster`, or `HibernateNotification`. |
+| `namespace` | string | none | Filter to a single resource namespace. |
+| `action` | string | none | Case-insensitive substring match against `action`. |
+| `actor` | string | none | Case-insensitive substring match against `actor` or `actorEmail`. |
+| `search` | string | none | Case-insensitive substring match across `actor`, `actorEmail`, `namespace`, `name`, `action`, `summary`, and `reason`. |
+| `from` | RFC 3339 | none | Inclusive lower timestamp bound. |
+| `to` | RFC 3339 | none | Inclusive upper timestamp bound. |
+| `limit` | integer | `50` | Maximum number of entries to return (`1` to `200`). |
+| `offset` | integer | `0` | Zero-based pagination offset (`>= 0`). |
+
+```json
+{
+  "generatedAt": "2026-12-31T10:15:00Z",
+  "total": 1,
+  "limit": 50,
+  "offset": 0,
+  "hasMore": false,
+  "store": {
+    "backend": "valkey",
+    "capacity": 10000,
+    "retentionDays": 30,
+    "webhookCaptureEnabled": true
+  },
+  "facets": {
+    "namespaces": ["team-a"],
+    "actors": ["github:alice"]
+  },
+  "items": [
+    {
+      "id": "aud:0194b8c3f2a1d7e0",
+      "timestamp": "2026-12-31T10:14:22Z",
+      "source": "api",
+      "outcome": "allowed",
+      "actor": "github:alice",
+      "actorEmail": "alice@example.com",
+      "actorGroups": ["team:my-org/platform-admins"],
+      "action": "plan.suspend",
+      "resourceKind": "HibernatePlan",
+      "namespace": "team-a",
+      "name": "nightly-shutdown",
+      "summary": "Suspended plan until 2026-12-31T14:14:22Z (hotfix rollout)",
+      "httpMethod": "POST",
+      "httpPath": "/api/v1/plans/team-a/nightly-shutdown/actions/suspend"
+    }
+  ]
+}
+```
+
+Response fields (`AuditListResponse`):
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `generatedAt` | RFC 3339 | yes | Timestamp when the response was generated. |
+| `items` | `AuditEntry[]` | yes | Matching audit entries for the current page, newest first. |
+| `total` | integer | yes | Total number of retained entries matching the active filters. |
+| `limit` | integer | yes | Effective page size applied to this response. |
+| `offset` | integer | yes | Zero-based offset applied to this response. |
+| `hasMore` | boolean | yes | `true` when additional matching entries exist beyond `offset + len(items)`. |
+| `store` | `AuditStoreMeta` | yes | Active audit store metadata (`backend`, `capacity`, `retentionDays`, `webhookCaptureEnabled`). |
+| `facets` | `AuditFacets` | yes | Distinct `namespaces` and `actors` present in the retained store for filter controls. |
+
+Entry fields (`AuditEntry`):
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `id` | string | yes | Unique audit entry identifier. |
+| `timestamp` | RFC 3339 | yes | Time the audited event occurred. |
+| `source` | enum | yes | `api` or `kubernetes`. |
+| `outcome` | enum | yes | `allowed`, `denied`, or `failed`. |
+| `actor` | string | yes | Authenticated end-user subject (`api`) or Kubernetes `UserInfo.Username` (`kubernetes`). |
+| `actorEmail` | string | no | End-user email when available (`api`). |
+| `actorGroups` | `string[]` | no | Caller groups (`hibernator-ui` groups for `api`; Kubernetes `UserInfo.Groups` for `kubernetes`). |
+| `action` | string | yes | Operation name (for example `plan.suspend`, `plan.update`, `create`, `update`, `delete`, `audit.get`). |
+| `resourceKind` | enum | no | `HibernatePlan`, `ScheduleException`, `CloudProvider`, `K8SCluster`, or `HibernateNotification`. |
+| `namespace` | string | no | Resource namespace, when applicable. |
+| `name` | string | no | Resource name, when applicable. |
+| `summary` | string | yes | Concise single-line description of the audited event. |
+| `reason` | string | no | Denial or failure detail when `outcome` is `denied` or `failed`. |
+| `httpMethod` | string | no | HTTP method for `api` entries. |
+| `httpPath` | string | no | HTTP path for `api` entries. |
+
+Store metadata fields (`AuditStoreMeta`):
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `backend` | enum | yes | Active storage backend: `valkey` or `memory`. |
+| `capacity` | integer | yes | Maximum retained entry count (`10000` for Valkey, `1000` for in-memory). |
+| `retentionDays` | integer | yes | Configured TTL in days (`30` for Valkey, `0` for in-memory). |
+| `webhookCaptureEnabled` | boolean | yes | Whether direct `kube-apiserver` admission webhook audit capture is enabled. |
+
+Facet fields (`AuditFacets`):
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `namespaces` | `string[]` | yes | Distinct namespaces present in the retained audit entries. |
+| `actors` | `string[]` | yes | Distinct actors present in the retained audit entries. |
+
+Errors:
+
+| Status | Code | When |
+|--------|------|------|
+| `400` | `bad_request` | Invalid `source`, `outcome`, `resourceKind`, `from`/`to` timestamp, `limit` outside `1` to `200`, or negative `offset`. |
+| `401` | `unauthorized` | No valid credentials. |
+| `403` | `forbidden` | The caller lacks `audit get` on `*/*`. The denied attempt is recorded in the audit trail. |
+| `500` | `internal_error` | Unexpected error reading audit entries. |
+| `503` | `service_unavailable` | The audit backing store (for example Valkey) is temporarily unavailable. |
+
+#### Audit Export
+
+`GET /api/v1/audit/export` downloads all retained entries matching the same filter query parameters as `GET /api/v1/audit` (`source`, `outcome`, `resourceKind`, `namespace`, `action`, `actor`, `search`, `from`, `to`), plus `format`:
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `format` | enum | `json` | Export format: `json` (`application/json`, `AuditListResponse`) or `csv` (`text/csv; charset=utf-8`). |
+
+Responses include `Content-Disposition: attachment; filename="hibernator-audit-YYYYMMDD-HHMMSS.<ext>"` and `X-Content-Type-Options: nosniff`. In CSV exports, any cell starting with `=`, `+`, `-`, `@`, `\t`, or `\r` is prefixed with `'` to neutralize spreadsheet formula injection.
+
+Errors match `GET /api/v1/audit` (`400` for an invalid `format` or filter value, `401`, `403`, `500`, `503`).
 
 ### HibernatePlans
 
@@ -315,15 +535,18 @@ Both streams are `text/event-stream` responses. Browsers can use `EventSource`.
 
 `GET /api/v1/stream/events?namespace=<ns>`
 
-Emits an event when a plan, exception or connector changes or is deleted.
+Emits change hints when a plan, exception or connector changes or is deleted, and emits live semantic `activity` events over the same stream.
 
 | Event type | Needs permission |
 |------------|------------------|
 | `plan.updated`, `plan.deleted` | `statusboard get` |
 | `exception.updated`, `exception.deleted` | `exceptions get` |
 | `connector.updated`, `connector.deleted` | `connectors get` |
+| `activity` | Matches `resourceKind`: `statusboard get` (`HibernatePlan`), `exceptions get` (`ScheduleException`), or `connectors get` (`CloudProvider`, `K8SCluster`) |
 
-Each event carries the resource kind, namespace and name, a timestamp and the object's `resourceVersion`. Treat an event as a hint to reload, not as the new state. The stream only reports changes made while it is open, so reload after a reconnect.
+Change events (`*.updated`, `*.deleted`) carry `resourceKind`, `namespace`, `name`, `timestamp` and the object's `resourceVersion` (plus `phase` when applicable). Treat them as hints to reload rather than the new state.
+
+An `activity` frame carries `type: "activity"`, `resourceKind`, `namespace`, `name`, `timestamp`, and an `activity` field containing the full [`ActivityEvent`](#activity) payload. Consumers can deduplicate `activity` frames by `activity.id`. The stream only delivers events emitted while it is open, so reload views after a reconnect and query `GET /api/v1/activity?since=<lastTimestamp>` to catch up on missed activity.
 
 ### Runner logs
 

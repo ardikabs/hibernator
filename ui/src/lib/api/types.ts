@@ -1,4 +1,4 @@
-import type { components } from "./schema";
+import type { components, operations } from "./schema";
 
 export type Schema = components["schemas"];
 
@@ -120,6 +120,26 @@ export type ExecutorInfo = Schema["ExecutorInfo"];
 export type ExecutorListResponse = Schema["ExecutorListResponse"];
 export type ExecutorValidationResult = Schema["ExecutorValidationResult"];
 
+export type ActivityCategory = Schema["ActivityCategory"];
+export type ActivitySeverity = Schema["ActivitySeverity"];
+export type ActivityEventKind = Schema["ActivityEventKind"];
+export type ActivityEvent = Schema["ActivityEvent"];
+export type ActivityResponse = Schema["ActivityResponse"];
+export type ActivityQueryParams = NonNullable<operations["ListActivity"]["parameters"]["query"]>;
+
+export type AuditSource = Schema["AuditSource"];
+export type AuditOutcome = Schema["AuditOutcome"];
+export type AuditResourceKind = Schema["AuditResourceKind"];
+export type AuditEntry = Schema["AuditEntry"];
+export type AuditStoreMeta = Schema["AuditStoreMeta"];
+export type AuditFacets = Schema["AuditFacets"];
+export type AuditListResponse = Schema["AuditListResponse"];
+export type AuditQueryParams = NonNullable<operations["ListAuditEntries"]["parameters"]["query"]>;
+export type AuditExportFormat = NonNullable<
+  NonNullable<operations["ExportAuditEntries"]["parameters"]["query"]>["format"]
+>;
+
+export type FleetStreamResourceKind = Schema["FleetStreamResourceKind"];
 export type FleetStreamEventType = Schema["FleetStreamEventType"];
 export type FleetStreamEvent = Schema["FleetStreamEvent"];
 export type ExecutionStreamEventType = Schema["ExecutionStreamEventType"];

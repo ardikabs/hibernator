@@ -22,6 +22,7 @@ import (
 	"github.com/ardikabs/hibernator/internal/api/auth"
 	"github.com/ardikabs/hibernator/internal/api/ownership"
 	v1 "github.com/ardikabs/hibernator/internal/api/v1"
+	"github.com/ardikabs/hibernator/internal/audit"
 	"github.com/ardikabs/hibernator/internal/wellknown"
 )
 
@@ -252,11 +253,15 @@ func (s *Server) CreateException(w http.ResponseWriter, r *http.Request) {
 
 	spec, err := fromV1ExceptionSpec(req.Spec)
 	if err != nil {
+		s.recordAPIAudit(r, principal, audit.OutcomeFailed, "exception.create", string(v1.AuditResourceKindScheduleException), ns, name,
+			fmt.Sprintf("Failed to create ScheduleException %s/%s", ns, name), err.Error())
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error(), nil)
 		return
 	}
 
 	if err := validateProtectedMetadata(req.Metadata.Labels, req.Metadata.Annotations, nil, nil); err != nil {
+		s.recordAPIAudit(r, principal, audit.OutcomeFailed, "exception.create", string(v1.AuditResourceKindScheduleException), ns, name,
+			fmt.Sprintf("Failed to create ScheduleException %s/%s", ns, name), err.Error())
 		writeError(w, http.StatusBadRequest, "protected_metadata", err.Error(), nil)
 		return
 	}
@@ -282,6 +287,8 @@ func (s *Server) CreateException(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := s.client.Create(r.Context(), exc); err != nil {
+		s.recordAPIAudit(r, principal, audit.OutcomeFailed, "exception.create", string(v1.AuditResourceKindScheduleException), ns, name,
+			fmt.Sprintf("Failed to create ScheduleException %s/%s", ns, name), err.Error())
 		if apierrors.IsAlreadyExists(err) {
 			writeError(w, http.StatusConflict, "already_exists", err.Error(), nil)
 			return
@@ -293,16 +300,25 @@ func (s *Server) CreateException(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.recordAPIAudit(r, principal, audit.OutcomeAllowed, "exception.create", string(v1.AuditResourceKindScheduleException), ns, name,
+		formatExceptionAuditSummary("Created", exc), "")
+	now := s.clock.Now().UTC()
+	cand := buildExceptionCreatedActivity(exc, principal.Subject, now)
+	s.recordActivity(r.Context(), cand.event, cand.dedupeKey)
 	_ = s.cache.BumpEpoch(r.Context())
-	writeJSON(w, http.StatusCreated, toV1Exception(exc, s.clock.Now().UTC()))
+	writeJSON(w, http.StatusCreated, toV1Exception(exc, now))
 }
 
 // UpdateException updates an editable ScheduleException, returning 409 Conflict for GitOps-managed objects (D10).
 func (s *Server) UpdateException(w http.ResponseWriter, r *http.Request, namespace string, name string) {
+	principal, _ := auth.PrincipalFromContext(r.Context())
+
 	// Read live, not from the cache, so the guards below never compare against a version
 	// older than the caller's previous save.
 	var existing hibernatorv1alpha1.ScheduleException
 	if err := s.apiReader.Get(r.Context(), types.NamespacedName{Namespace: namespace, Name: name}, &existing); err != nil {
+		s.recordAPIAudit(r, principal, audit.OutcomeFailed, "exception.update", string(v1.AuditResourceKindScheduleException), namespace, name,
+			fmt.Sprintf("Failed to update ScheduleException %s/%s", namespace, name), err.Error())
 		if apierrors.IsNotFound(err) {
 			writeError(w, http.StatusNotFound, "not_found", fmt.Sprintf("ScheduleException %s/%s not found", namespace, name), nil)
 			return
@@ -313,6 +329,8 @@ func (s *Server) UpdateException(w http.ResponseWriter, r *http.Request, namespa
 
 	info := ownership.Classify(&existing)
 	if !info.Editable {
+		s.recordAPIAudit(r, principal, audit.OutcomeFailed, "exception.update", string(v1.AuditResourceKindScheduleException), namespace, name,
+			fmt.Sprintf("Failed to update ScheduleException %s/%s", namespace, name), info.Reason)
 		writeError(w, http.StatusConflict, "gitops_managed", info.Reason, toV1OwnershipPtr(info))
 		return
 	}
@@ -324,16 +342,23 @@ func (s *Server) UpdateException(w http.ResponseWriter, r *http.Request, namespa
 
 	rv, labels, annotations := updateMetadataFields(req.Metadata)
 	if rv != "" && rv != existing.ResourceVersion {
-		writeError(w, http.StatusConflict, "conflict", fmt.Sprintf("ScheduleException %s/%s was modified (resourceVersion %s, now %s); reload and retry", namespace, name, rv, existing.ResourceVersion), nil)
+		reason := fmt.Sprintf("ScheduleException %s/%s was modified (resourceVersion %s, now %s); reload and retry", namespace, name, rv, existing.ResourceVersion)
+		s.recordAPIAudit(r, principal, audit.OutcomeFailed, "exception.update", string(v1.AuditResourceKindScheduleException), namespace, name,
+			fmt.Sprintf("Failed to update ScheduleException %s/%s", namespace, name), reason)
+		writeError(w, http.StatusConflict, "conflict", reason, nil)
 		return
 	}
 	if err := validateProtectedMetadata(labels, annotations, existing.Labels, existing.Annotations); err != nil {
+		s.recordAPIAudit(r, principal, audit.OutcomeFailed, "exception.update", string(v1.AuditResourceKindScheduleException), namespace, name,
+			fmt.Sprintf("Failed to update ScheduleException %s/%s", namespace, name), err.Error())
 		writeError(w, http.StatusBadRequest, "protected_metadata", err.Error(), nil)
 		return
 	}
 
 	spec, err := fromV1ExceptionSpec(req.Spec)
 	if err != nil {
+		s.recordAPIAudit(r, principal, audit.OutcomeFailed, "exception.update", string(v1.AuditResourceKindScheduleException), namespace, name,
+			fmt.Sprintf("Failed to update ScheduleException %s/%s", namespace, name), err.Error())
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error(), nil)
 		return
 	}
@@ -347,6 +372,8 @@ func (s *Server) UpdateException(w http.ResponseWriter, r *http.Request, namespa
 	updated.Annotations = mergeMetadata(updated.Annotations, annotations, isReservedAnnotation)
 
 	if err := s.client.Update(r.Context(), updated); err != nil {
+		s.recordAPIAudit(r, principal, audit.OutcomeFailed, "exception.update", string(v1.AuditResourceKindScheduleException), namespace, name,
+			fmt.Sprintf("Failed to update ScheduleException %s/%s", namespace, name), err.Error())
 		if apierrors.IsConflict(err) {
 			writeError(w, http.StatusConflict, "conflict", err.Error(), nil)
 			return
@@ -358,16 +385,22 @@ func (s *Server) UpdateException(w http.ResponseWriter, r *http.Request, namespa
 		return
 	}
 
+	s.recordAPIAudit(r, principal, audit.OutcomeAllowed, "exception.update", string(v1.AuditResourceKindScheduleException), namespace, name,
+		formatExceptionAuditSummary("Updated", updated), "")
 	_ = s.cache.BumpEpoch(r.Context())
 	writeJSON(w, http.StatusOK, toV1Exception(updated, s.clock.Now().UTC()))
 }
 
 // DeleteException deletes an editable ScheduleException, returning 409 Conflict for GitOps-managed objects (D10).
 func (s *Server) DeleteException(w http.ResponseWriter, r *http.Request, namespace string, name string) {
+	principal, _ := auth.PrincipalFromContext(r.Context())
+
 	// Read live, not from the cache, so the guards below never compare against a version
 	// older than the caller's previous save.
 	var existing hibernatorv1alpha1.ScheduleException
 	if err := s.apiReader.Get(r.Context(), types.NamespacedName{Namespace: namespace, Name: name}, &existing); err != nil {
+		s.recordAPIAudit(r, principal, audit.OutcomeFailed, "exception.delete", string(v1.AuditResourceKindScheduleException), namespace, name,
+			fmt.Sprintf("Failed to delete ScheduleException %s/%s", namespace, name), err.Error())
 		if apierrors.IsNotFound(err) {
 			writeError(w, http.StatusNotFound, "not_found", fmt.Sprintf("ScheduleException %s/%s not found", namespace, name), nil)
 			return
@@ -378,6 +411,8 @@ func (s *Server) DeleteException(w http.ResponseWriter, r *http.Request, namespa
 
 	info := ownership.Classify(&existing)
 	if !info.Editable {
+		s.recordAPIAudit(r, principal, audit.OutcomeFailed, "exception.delete", string(v1.AuditResourceKindScheduleException), namespace, name,
+			fmt.Sprintf("Failed to delete ScheduleException %s/%s", namespace, name), info.Reason)
 		writeError(w, http.StatusConflict, "gitops_managed", info.Reason, toV1OwnershipPtr(info))
 		return
 	}
@@ -386,6 +421,8 @@ func (s *Server) DeleteException(w http.ResponseWriter, r *http.Request, namespa
 	// between the read above and now (e.g. GitOps adopted it).
 	preconditions := client.Preconditions{UID: &existing.UID, ResourceVersion: &existing.ResourceVersion}
 	if err := s.client.Delete(r.Context(), &existing, preconditions); err != nil {
+		s.recordAPIAudit(r, principal, audit.OutcomeFailed, "exception.delete", string(v1.AuditResourceKindScheduleException), namespace, name,
+			fmt.Sprintf("Failed to delete ScheduleException %s/%s", namespace, name), err.Error())
 		if apierrors.IsConflict(err) {
 			writeError(w, http.StatusConflict, "conflict", fmt.Sprintf("ScheduleException %s/%s changed since it was read; reload and retry: %v", namespace, name, err), nil)
 			return
@@ -394,10 +431,41 @@ func (s *Server) DeleteException(w http.ResponseWriter, r *http.Request, namespa
 			writeError(w, http.StatusNotFound, "not_found", fmt.Sprintf("ScheduleException %s/%s not found", namespace, name), nil)
 			return
 		}
+		if writeKubeRejection(w, err) {
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "delete_failed", err.Error(), nil)
 		return
 	}
 
+	s.recordAPIAudit(r, principal, audit.OutcomeAllowed, "exception.delete", string(v1.AuditResourceKindScheduleException), namespace, name,
+		formatExceptionAuditSummary("Deleted", &existing), "")
+	if existing.DeletionTimestamp == nil {
+		subject := ""
+		if principal != nil {
+			subject = principal.Subject
+		}
+		cand := buildExceptionDeletedActivity(&existing, subject, s.clock.Now().UTC())
+		s.recordActivity(r.Context(), cand.event, cand.dedupeKey)
+	}
 	_ = s.cache.BumpEpoch(r.Context())
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func formatExceptionAuditSummary(verb string, exc *hibernatorv1alpha1.ScheduleException) string {
+	parts := []string{fmt.Sprintf("type=%s", exc.Spec.Type)}
+	if exc.Spec.PlanRef.Name != "" {
+		planRef := exc.Spec.PlanRef.Name
+		if exc.Spec.PlanRef.Namespace != "" && exc.Spec.PlanRef.Namespace != exc.Namespace {
+			planRef = exc.Spec.PlanRef.Namespace + "/" + planRef
+		}
+		parts = append(parts, "plan="+planRef)
+	}
+	if purpose := strings.TrimSpace(exc.Annotations[wellknown.AnnotationPurpose]); purpose != "" {
+		parts = append(parts, "purpose="+purpose)
+	}
+	if ref := strings.TrimSpace(exc.Annotations[wellknown.AnnotationReference]); ref != "" {
+		parts = append(parts, "ref="+ref)
+	}
+	return fmt.Sprintf("%s ScheduleException %s/%s (%s)", verb, exc.Namespace, exc.Name, strings.Join(parts, ", "))
 }

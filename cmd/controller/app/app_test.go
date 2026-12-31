@@ -1,7 +1,9 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"flag"
 	"io"
@@ -40,6 +42,7 @@ import (
 	"github.com/ardikabs/hibernator/internal/api/auth"
 	"github.com/ardikabs/hibernator/internal/api/server"
 	v1 "github.com/ardikabs/hibernator/internal/api/v1"
+	"github.com/ardikabs/hibernator/internal/audit"
 	"github.com/ardikabs/hibernator/internal/cost"
 	"github.com/ardikabs/hibernator/internal/cost/catalog"
 	"github.com/ardikabs/hibernator/internal/jobresources"
@@ -66,14 +69,16 @@ func TestLoadJobResources_InvalidFallsBackAndLogs(t *testing.T) {
 type captureErrorSink struct {
 	errors   []error
 	messages []string
+	kvs      [][]any
 }
 
 func (s *captureErrorSink) Init(logr.RuntimeInfo)            {}
 func (s *captureErrorSink) Enabled(int) bool                 { return true }
 func (s *captureErrorSink) Info(int, string, ...interface{}) {}
-func (s *captureErrorSink) Error(err error, msg string, _ ...interface{}) {
+func (s *captureErrorSink) Error(err error, msg string, keysAndValues ...interface{}) {
 	s.errors = append(s.errors, err)
 	s.messages = append(s.messages, msg)
+	s.kvs = append(s.kvs, keysAndValues)
 }
 func (s *captureErrorSink) WithValues(...interface{}) logr.LogSink { return s }
 func (s *captureErrorSink) WithName(string) logr.LogSink           { return s }
@@ -569,6 +574,42 @@ func TestRegisterFlagsDefaultsAndEnv(t *testing.T) {
 
 		assert.False(t, opts.EnableAPIServer)
 	})
+
+	t.Run("VALKEY_ADDR is never exposed in flag usage and resolves after parsing", func(t *testing.T) {
+		const secret = "valkey-env-s3cr3t!"
+		t.Setenv("VALKEY_ADDR", "  valkeys://hibernator:"+secret+"@valkey:6379/0  ")
+
+		var usageBuf bytes.Buffer
+		fs := flag.NewFlagSet("test-valkey-env", flag.ContinueOnError)
+		fs.SetOutput(&usageBuf)
+		var opts Options
+		var showVersion bool
+		registerFlags(fs, &opts, &showVersion)
+
+		fs.PrintDefaults()
+		assert.NotContains(t, usageBuf.String(), secret, "flag defaults output must never leak VALKEY_ADDR credentials")
+
+		usageBuf.Reset()
+		assert.Error(t, fs.Parse([]string{"--unknown-flag-for-test"}))
+		assert.NotContains(t, usageBuf.String(), secret, "invalid flag error output must never leak VALKEY_ADDR credentials")
+
+		// Without --valkey-addr flag, resolveEnvFallbacks populates and trims VALKEY_ADDR.
+		fs2 := flag.NewFlagSet("test-valkey-fallback", flag.ContinueOnError)
+		var opts2 Options
+		registerFlags(fs2, &opts2, &showVersion)
+		require.NoError(t, fs2.Parse(nil))
+		assert.Empty(t, opts2.ValkeyAddr, "flag default itself must remain empty before fallback resolution")
+		resolveEnvFallbacks(&opts2)
+		assert.Equal(t, "valkeys://hibernator:"+secret+"@valkey:6379/0", opts2.ValkeyAddr)
+
+		// Explicit --valkey-addr flag overrides VALKEY_ADDR env var.
+		fs3 := flag.NewFlagSet("test-valkey-override", flag.ContinueOnError)
+		var opts3 Options
+		registerFlags(fs3, &opts3, &showVersion)
+		require.NoError(t, fs3.Parse([]string{"--valkey-addr=  valkey:6379  "}))
+		resolveEnvFallbacks(&opts3)
+		assert.Equal(t, "valkey:6379", opts3.ValkeyAddr)
+	})
 }
 
 func TestApp_CostRatesFlagsDefaults(t *testing.T) {
@@ -690,14 +731,18 @@ func TestBuildManagerOptions(t *testing.T) {
 }
 
 func TestInitAPIBackends_GracefulFallbackWhenValkeyUnreachable(t *testing.T) {
-	t.Run("empty addr falls back cleanly without error", func(t *testing.T) {
-		sink := &captureErrorSink{}
-		backends, cleanup := initAPIBackends("", logr.New(sink))
-		defer cleanup()
+	t.Run("empty and whitespace addr falls back cleanly without error", func(t *testing.T) {
+		for _, addr := range []string{"", "   \t\n  "} {
+			sink := &captureErrorSink{}
+			backends, cleanup := initAPIBackends(addr, logr.New(sink))
+			cleanup()
 
-		assert.IsType(t, server.NoopViewCache{}, backends.cache)
-		assert.IsType(t, &server.MemoryStreamBus{}, backends.bus)
-		assert.Empty(t, sink.errors)
+			assert.IsType(t, server.NoopViewCache{}, backends.cache)
+			assert.IsType(t, &server.MemoryStreamBus{}, backends.bus)
+			assert.IsType(t, &server.MemoryActivityStore{}, backends.activity)
+			assert.IsType(t, &audit.MemoryStore{}, backends.audit)
+			assert.Empty(t, sink.errors)
+		}
 	})
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -719,9 +764,78 @@ func TestInitAPIBackends_GracefulFallbackWhenValkeyUnreachable(t *testing.T) {
 
 			assert.IsType(t, server.NoopViewCache{}, backends.cache)
 			assert.IsType(t, &server.MemoryStreamBus{}, backends.bus)
+			assert.IsType(t, &server.MemoryActivityStore{}, backends.activity)
+			assert.IsType(t, &audit.MemoryStore{}, backends.audit)
 			require.Len(t, sink.errors, 1)
 			assert.Contains(t, sink.messages[0], "failed to initialize Valkey API backends")
 		})
+	}
+
+	t.Run("redacts credentials from logs and errors on failure", func(t *testing.T) {
+		const secret = "s3cr3t-passw0rd!"
+		cases := []string{
+			"valkey://hibernator:" + secret + "@" + closedAddr + "/0",
+			"valkeys://:" + secret + "@" + closedAddr,
+			"http://hibernator:" + secret + "@bad host:6379",
+			"valkeys://hibernator:my/" + secret + "@valkey:6379/0",
+			"valkeys://hibernator:my?" + secret + "@valkey:6379/0",
+			"valkeys://hibernator:my#" + secret + "@valkey:6379/0",
+			"valkeys://" + closedAddr + "/0?password=" + secret,
+			"hibernator:" + secret + "@valkey:6379",
+		}
+		for _, raw := range cases {
+			sink := &captureErrorSink{}
+			_, cleanup := initAPIBackends(raw, logr.New(sink))
+			cleanup()
+			require.Len(t, sink.errors, 1, raw)
+			assert.NotContains(t, sink.errors[0].Error(), secret, raw)
+			for _, kv := range sink.kvs {
+				for _, v := range kv {
+					if s, ok := v.(string); ok {
+						assert.NotContains(t, s, secret, raw)
+					}
+				}
+			}
+
+			pubSink := &captureErrorSink{}
+			_ = initStreamingPublisher(raw, nil, logr.New(pubSink))
+			require.Len(t, pubSink.errors, 1, raw)
+			assert.NotContains(t, pubSink.errors[0].Error(), secret, raw)
+			for _, kv := range pubSink.kvs {
+				for _, v := range kv {
+					if s, ok := v.(string); ok {
+						assert.NotContains(t, s, secret, raw)
+					}
+				}
+			}
+		}
+	})
+}
+
+func TestRedactValkeyAddr(t *testing.T) {
+	tests := []struct {
+		in   string
+		want string
+	}{
+		{in: "", want: ""},
+		{in: "   ", want: ""},
+		{in: "valkey.hibernator-system.svc:6379", want: "valkey.hibernator-system.svc:6379"},
+		{in: "  valkey://valkey.hibernator-system.svc:6379/0  ", want: "valkey://valkey.hibernator-system.svc:6379/0"},
+		{in: "valkey://hibernator:supersecret@valkey:6379/0", want: "valkey://hibernator:xxxxx@valkey:6379/0"},
+		{in: "valkeys://:supersecret@valkey:6379", want: "valkeys://:xxxxx@valkey:6379"},
+		{in: "valkey://hibernator:supersecret@bad host:6379", want: "valkey://xxxxx@bad host:6379"},
+		{in: "valkeys://hibernator:my/secret@valkey:6379/0", want: "valkeys://xxxxx@valkey:6379/0"},
+		{in: "valkeys://hibernator:my?secret@valkey:6379/0", want: "valkeys://xxxxx@valkey:6379/0"},
+		{in: "valkeys://hibernator:my#secret@valkey:6379/0", want: "valkeys://xxxxx@valkey:6379/0"},
+		{in: "valkeys://host:6379/0?password=mysecret", want: "valkeys://host:6379/0?password=xxxxx"},
+		{in: "valkeys://host:6379/0?db=0&token=mysecret&auth=other", want: "valkeys://host:6379/0?db=0&token=xxxxx&auth=xxxxx"},
+		{in: "valkeys://hibernator:s1@host:6379/0?password=s2", want: "valkeys://hibernator:xxxxx@host:6379/0?password=xxxxx"},
+		{in: "hibernator:supersecret@valkey:6379", want: "xxxxx@valkey:6379"},
+	}
+	for _, tt := range tests {
+		got := redactValkeyAddr(tt.in)
+		assert.Equal(t, tt.want, got, tt.in)
+		assert.NotContains(t, got, "secret", tt.in)
 	}
 }
 
@@ -815,4 +929,106 @@ func TestLoadInitialRBACPolicy_EventsAndMetrics(t *testing.T) {
 		assert.Equal(t, float64(1), gatherAppMetricValue(t, "hibernator_api_rbac_policy_valid", nil))
 		assert.Empty(t, mgr.recorder.Events)
 	})
+}
+
+func TestResolveControllerSAUsername(t *testing.T) {
+	tokenDir := t.TempDir()
+	tokenPath := filepath.Join(tokenDir, "token")
+	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256"}`))
+	payload := base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"system:serviceaccount:kube-ns:token-sa"}`))
+	require.NoError(t, os.WriteFile(tokenPath, []byte(header+"."+payload+".sig"), 0o600))
+
+	t.Run("explicit CLI override takes precedence", func(t *testing.T) {
+		t.Setenv("CONTROLLER_SERVICE_ACCOUNT", "env-sa")
+		got := resolveControllerSAUsername(Options{
+			ControllerServiceAccountUsername: "system:serviceaccount:custom:override-sa",
+			ControlPlaneNamespace:            "hibernator-system",
+		}, tokenPath)
+		assert.Equal(t, "system:serviceaccount:custom:override-sa", got)
+	})
+
+	t.Run("CONTROLLER_SERVICE_ACCOUNT env plus ControlPlaneNamespace", func(t *testing.T) {
+		t.Setenv("CONTROLLER_SERVICE_ACCOUNT", "hibernator-controller")
+		got := resolveControllerSAUsername(Options{
+			ControlPlaneNamespace: "ops-ns",
+		}, tokenPath)
+		assert.Equal(t, "system:serviceaccount:ops-ns:hibernator-controller", got)
+	})
+
+	t.Run("falls back to unverified JWT sub claim from serviceaccount token", func(t *testing.T) {
+		t.Setenv("CONTROLLER_SERVICE_ACCOUNT", "")
+		got := resolveControllerSAUsername(Options{}, tokenPath)
+		assert.Equal(t, "system:serviceaccount:kube-ns:token-sa", got)
+	})
+
+	t.Run("returns empty string when no source is available", func(t *testing.T) {
+		t.Setenv("CONTROLLER_SERVICE_ACCOUNT", "")
+		got := resolveControllerSAUsername(Options{}, filepath.Join(tokenDir, "missing"))
+		assert.Empty(t, got)
+	})
+}
+
+func TestSetupAPIServerWiresAuditAndDenialHook(t *testing.T) {
+	origReviewer := newTokenReviewer
+	newTokenReviewer = func(ctrl.Manager) (auth.TokenReviewer, error) {
+		return stubAuthenticatedReviewer{}, nil
+	}
+	t.Cleanup(func() { newTokenReviewer = origReviewer })
+
+	rbacCM := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "hibernator-system", Name: "hibernator-rbac-cm"},
+		Data: map[string]string{
+			auth.ConfigMapPolicyCSVKey: "" +
+				"p, role:readonly, statusboard, get, */*, allow\n" +
+				"p, role:auditor, audit, get, */*, allow\n" +
+				"g, user:reader, role:readonly\n" +
+				"g, user:auditor, role:auditor\n",
+		},
+	}
+
+	mgr := newAPISpyManager()
+	mgr.client = fakeclient.NewClientBuilder().WithScheme(scheme).WithObjects(rbacCM).Build()
+
+	_, auditStore, cleanup, err := setupAPIServerWithCost(
+		context.Background(), mgr,
+		Options{
+			EnableAPIServer:       true,
+			EnableWebhook:         true,
+			APITrustedSANamespace: "hibernator-system",
+			APITrustedSAName:      "hibernator-ui",
+			APIBindAddress:        "127.0.0.1:0",
+			CostRatesDir:          t.TempDir(),
+		},
+		clock.RealClock{}, cost.DefaultBaselineRegion, catalog.NewCatalog(cost.DefaultBaselineRegion), logr.Discard(),
+	)
+	require.NoError(t, err)
+	defer cleanup()
+	require.NotNil(t, auditStore)
+
+	apiSrv := mgr.added[0].(*server.Server)
+
+	// Readonly user probing /api/v1/audit gets 403 and records a denial into auditStore.
+	denyReq := httptest.NewRequest(http.MethodGet, "/api/v1/audit", nil)
+	denyReq.Header.Set("Authorization", "Bearer test-token")
+	denyReq.Header.Set(auth.HeaderUser, "user:reader")
+	denyRec := httptest.NewRecorder()
+	apiSrv.Handler().ServeHTTP(denyRec, denyReq)
+	require.Equal(t, http.StatusForbidden, denyRec.Code)
+
+	// Auditor reads /api/v1/audit and sees the recorded denial + webhookCaptureEnabled=true.
+	listReq := httptest.NewRequest(http.MethodGet, "/api/v1/audit", nil)
+	listReq.Header.Set("Authorization", "Bearer test-token")
+	listReq.Header.Set(auth.HeaderUser, "user:auditor")
+	listRec := httptest.NewRecorder()
+	apiSrv.Handler().ServeHTTP(listRec, listReq)
+	require.Equal(t, http.StatusOK, listRec.Code)
+
+	var resp v1.AuditListResponse
+	require.NoError(t, json.Unmarshal(listRec.Body.Bytes(), &resp))
+	assert.True(t, resp.Store.WebhookCaptureEnabled)
+	assert.Equal(t, v1.AuditStoreMetaBackendMemory, resp.Store.Backend)
+	require.Len(t, resp.Items, 1)
+	assert.Equal(t, "audit.get", resp.Items[0].Action)
+	assert.Equal(t, v1.AuditOutcomeDenied, resp.Items[0].Outcome)
+	assert.Equal(t, "user:reader", resp.Items[0].Actor)
 }

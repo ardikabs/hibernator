@@ -366,11 +366,14 @@ func TestNewValkeyPublisher_InvalidAddresses(t *testing.T) {
 	require.NoError(t, ln.Close())
 
 	tests := []struct {
-		name string
-		addr string
+		name           string
+		addr           string
+		mustNotContain string
 	}{
 		{name: "empty address", addr: ""},
+		{name: "whitespace-only address", addr: "   \t\n  "},
 		{name: "invalid URL scheme", addr: "http://127.0.0.1:6379"},
+		{name: "scheme-less credentials rejected before dial", addr: "hibernator:supersecret@valkey:6379", mustNotContain: "supersecret"},
 		{name: "unreachable host:port", addr: closedAddr},
 	}
 
@@ -379,6 +382,9 @@ func TestNewValkeyPublisher_InvalidAddresses(t *testing.T) {
 			pub, err := NewValkeyPublisher(tt.addr, logr.Discard())
 			require.Error(t, err)
 			assert.Nil(t, pub)
+			if tt.mustNotContain != "" {
+				assert.NotContains(t, err.Error(), tt.mustNotContain)
+			}
 		})
 	}
 }

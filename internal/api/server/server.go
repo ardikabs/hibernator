@@ -24,6 +24,7 @@ import (
 
 	"github.com/ardikabs/hibernator/internal/api/auth"
 	v1 "github.com/ardikabs/hibernator/internal/api/v1"
+	"github.com/ardikabs/hibernator/internal/audit"
 	"github.com/ardikabs/hibernator/internal/cost"
 	"github.com/ardikabs/hibernator/internal/cost/catalog"
 	"github.com/ardikabs/hibernator/internal/version"
@@ -48,7 +49,12 @@ type Config struct {
 	Enforcer          *auth.Enforcer
 	Cache             ViewCache
 	Bus               StreamBus
-	Clock             clock.Clock
+	Activity          ActivityStore
+	Audit             audit.Store
+	// WebhookCaptureEnabled reports whether the controller's validating admission
+	// webhook is active and feeding direct kube-apiserver writes into Audit.
+	WebhookCaptureEnabled bool
+	Clock                 clock.Clock
 	Logger            logr.Logger
 	KeepAliveInterval time.Duration
 	// ValkeyConfigured reports that an operator asked for Valkey. When Cache and
@@ -77,9 +83,12 @@ type Server struct {
 	apiReader         client.Reader
 	auth              *auth.Middleware
 	enforcer          *auth.Enforcer
-	cache             ViewCache
-	bus               StreamBus
-	clock             clock.Clock
+	cache                 ViewCache
+	bus                   StreamBus
+	activity              ActivityStore
+	audit                 audit.Store
+	webhookCaptureEnabled bool
+	clock                 clock.Clock
 	log               logr.Logger
 	keepAliveInterval time.Duration
 	valkeyConfigured  bool
@@ -127,6 +136,14 @@ func New(cfg Config) (*Server, error) {
 	if bus == nil {
 		bus = NewMemoryStreamBus()
 	}
+	activity := cfg.Activity
+	if activity == nil {
+		activity = NewMemoryActivityStore(defaultActivityCapacity)
+	}
+	auditStore := cfg.Audit
+	if auditStore == nil {
+		auditStore = audit.NewMemoryStore(audit.DefaultMemoryCapacity)
+	}
 	clk := cfg.Clock
 	if clk == nil {
 		clk = clock.RealClock{}
@@ -158,9 +175,12 @@ func New(cfg Config) (*Server, error) {
 		apiReader:         apiReader,
 		auth:              cfg.Auth,
 		enforcer:          cfg.Enforcer,
-		cache:             viewCache,
-		bus:               bus,
-		clock:             clk,
+		cache:                 viewCache,
+		bus:                   bus,
+		activity:              activity,
+		audit:                 auditStore,
+		webhookCaptureEnabled: cfg.WebhookCaptureEnabled,
+		clock:                 clk,
 		log:               logger,
 		keepAliveInterval: keepAlive,
 		valkeyConfigured:  cfg.ValkeyConfigured,
@@ -378,6 +398,15 @@ func (s *Server) GetCurrentUser(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if s.enforcer.Enforce(principal, auth.ResourceAudit, auth.ActionGet, "*/*") {
+		scope := "*/*"
+		rules = append(rules, v1.PermissionRule{
+			Resource: auth.ResourceAudit,
+			Actions:  []string{auth.ActionGet},
+			Scope:    &scope,
+		})
+	}
+
 	groups := slices.Clone(principal.Groups)
 	if groups == nil {
 		groups = []string{}
@@ -398,6 +427,9 @@ func (s *Server) GetCurrentUser(w http.ResponseWriter, r *http.Request) {
 func (s *Server) enforceAndAudit(r *http.Request, principal *auth.Principal, resource, action, object string) bool {
 	allowed := s.enforcer.Enforce(principal, resource, action, object)
 	auth.RecordAuthzDecision(s.log, r, principal, resource, action, object, allowed)
+	if !allowed {
+		s.notifyOrRecordAuthzDenial(r, principal, resource, action, object)
+	}
 	return allowed
 }
 

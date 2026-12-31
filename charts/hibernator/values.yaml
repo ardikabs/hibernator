@@ -245,18 +245,78 @@ labels: {}
 # annotations -- Additional annotations to apply to all resources
 annotations: {}
 
-# extraEnv -- Additional environment variables for the controller container. hibernator-api runs in this container, so this covers both. Use it to take a value from a Secret, for example `VALKEY_ADDR` with `valueFrom.secretKeyRef` when the address carries credentials (`valkey://user:password@host:6379`); leave `valkey.addr` empty in that case, because the `--valkey-addr` flag it sets takes precedence over the variable and would put the credentials in the pod spec.
+# extraEnv -- Additional environment variables for the controller container. hibernator-api runs in this container, so this covers both.
 extraEnv: []
 
-# valkey -- Optional Valkey configuration shared between the controller (streaming pub/sub fan-out) and hibernator-api (caching and SSE pub/sub).
+# valkey -- Optional Valkey configuration shared between the controller (streaming pub/sub fan-out, webhook audit trail) and hibernator-api (view caching, SSE pub/sub, activity feed, and audit trail).
 valkey:
-  # valkey.addr -- Valkey server address in host:port format (e.g., "valkey.hibernator-system.svc:6379"), or a `valkey://user:password@host:port` URL.
-  # Sets the `--valkey-addr` flag. Leave empty to disable Valkey integration, unless `VALKEY_ADDR` is set on the controller container (for example through `extraEnv` from a Secret),
-  # which enables it just the same; the flag takes precedence when both are set.
+  # valkey.addr -- External Valkey server address in host:port format (e.g., "valkey.hibernator-system.svc:6379"), or a `valkey://user:password@host:port` (`valkeys://` for TLS) URL.
+  # Sets the `--valkey-addr` flag when `existingSecret` is empty and `deployment.enabled` is false. Prefer `existingSecret` when the address carries credentials so they stay out of Helm values and pod specs.
+  # Leave empty to disable Valkey integration (unless `existingSecret`, `deployment.enabled`, or `VALKEY_ADDR` through `extraEnv` is set).
   # Required with apiServer.enabled and more than one controller replica (replicaCount > 1 or autoscaling): every replica serves the API, so the
-  # cache and SSE fan-out must be shared, and runner logs reach only the replica that received them; without it each replica
+  # cache, activity feed, audit trail and SSE fan-out must be shared, and runner logs reach only the replica that received them; without it each replica
   # only sees its own in-memory state.
   addr: ""
+  # valkey.existingSecret -- Name of an existing Secret holding an external Valkey address. Takes precedence over `addr` and injects `VALKEY_ADDR` via `secretKeyRef`, keeping credentials out of pod args.
+  existingSecret: ""
+  # valkey.secretKey -- Key within `existingSecret` holding the Valkey address.
+  secretKey: "valkey-addr"
+  # valkey.deployment -- Optional bundled in-cluster Valkey Deployment managed by this chart (disabled by default).
+  # Automatically wires the controller (`VALKEY_ADDR`)—and the Web UI session store (`BFF_VALKEY_ADDR`) when `ui.enabled=true` and `ui.session.valkey` is unset—using separate ACL-isolated users (`hibernator` and `hibernator-ui`).
+  # Mutually exclusive with `valkey.addr` and `valkey.existingSecret`.
+  deployment:
+    # valkey.deployment.enabled -- Deploy an ephemeral in-cluster Valkey instance managed by this chart.
+    enabled: false
+    # valkey.deployment.image -- Container image for the bundled Valkey Deployment.
+    image:
+      # valkey.deployment.image.repository -- Container image repository for the bundled Valkey Deployment.
+      repository: valkey/valkey
+      # valkey.deployment.image.tag -- Container image tag for the bundled Valkey Deployment.
+      tag: "8-alpine"
+      # valkey.deployment.image.pullPolicy -- Image pull policy for the bundled Valkey Deployment.
+      pullPolicy: IfNotPresent
+    # valkey.deployment.port -- Container and Service port for the bundled Valkey instance.
+    port: 6379
+    # valkey.deployment.auth -- Authentication and ACL configuration for the bundled Valkey instance.
+    auth:
+      # valkey.deployment.auth.enabled -- Enable Valkey ACL authentication with isolated `hibernator` and `hibernator-ui` users (`default` user disabled).
+      enabled: true
+      # valkey.deployment.auth.existingSecret -- Optional existing Secret holding `controller-password` and `ui-password` (recommended for Argo CD / GitOps so passwords do not rotate on `helm template`). Use alphanumeric passwords to avoid URL-encoding issues.
+      existingSecret: ""
+      # valkey.deployment.auth.controllerPasswordKey -- Key in `existingSecret` holding the `hibernator` ACL user password.
+      controllerPasswordKey: "controller-password"
+      # valkey.deployment.auth.uiPasswordKey -- Key in `existingSecret` holding the `hibernator-ui` ACL user password.
+      uiPasswordKey: "ui-password"
+    # valkey.deployment.maxmemory -- Memory cap enforced by Valkey (`--maxmemory`) when `args` is empty.
+    maxmemory: "128mb"
+    # valkey.deployment.maxmemoryPolicy -- Eviction policy enforced by Valkey (`--maxmemory-policy`) when `args` is empty. Defaults to `volatile-lru` so non-TTL keys like `hibernator:view:epoch` are never evicted.
+    maxmemoryPolicy: "volatile-lru"
+    # valkey.deployment.args -- Custom `valkey-server` arguments that replace the built-in ephemeral flags (`--port`, `--save ""`, `--appendonly no`, `--maxmemory`, `--maxmemory-policy`, `--dir`). When `auth.enabled` is true, `--aclfile /tmp/users.acl` is still appended automatically (so a mounted `.conf` file may be passed as the first argument). Keep `--port` aligned with `valkey.deployment.port` so Service, probes, and client URLs match.
+    args: []
+    # valkey.deployment.extraEnv -- Additional environment variables for the bundled Valkey container (for example secret-backed values referenced via `$(VAR)` in custom `args`).
+    extraEnv: []
+    # valkey.deployment.volumes -- Custom volumes for the bundled Valkey pod. Providing a volume named `data` or `tmp` replaces the corresponding built-in `emptyDir` volume (e.g., to attach a PersistentVolumeClaim for RDB/AOF persistence).
+    volumes: []
+    # valkey.deployment.volumeMounts -- Custom volume mounts for the bundled Valkey container. Providing a mount for `/data` or `/tmp` replaces the corresponding built-in mount.
+    volumeMounts: []
+    # valkey.deployment.strategy -- Optional Deployment update strategy for the bundled Valkey pod (e.g., `{ type: Recreate }` when attaching a ReadWriteOnce PVC via `volumes`).
+    strategy: {}
+    # valkey.deployment.resources -- Resource requests and limits for the bundled Valkey container.
+    resources:
+      limits:
+        cpu: 250m
+        memory: 256Mi
+      requests:
+        cpu: 50m
+        memory: 64Mi
+    # valkey.deployment.podAnnotations -- Additional pod annotations for the bundled Valkey pod.
+    podAnnotations: {}
+    # valkey.deployment.nodeSelector -- Node selector for the bundled Valkey pod.
+    nodeSelector: {}
+    # valkey.deployment.tolerations -- Tolerations for the bundled Valkey pod.
+    tolerations: []
+    # valkey.deployment.affinity -- Affinity rules for the bundled Valkey pod.
+    affinity: {}
 
 # apiServer -- Configuration for the optional Hibernator API Server (hibernator-api) providing REST & SSE endpoints for the Web UI.
 # It runs inside the controller pods (--enable-api-server) on every replica and uses the controller's ServiceAccount, resources and scheduling settings.
@@ -344,6 +404,9 @@ apiServer:
       # Admin role: full access across all resources and namespaces
       p, role:admin, *, *, */*, allow
 
+      # Auditor role: read and export the cluster-wide Audit Trail (excluded from role:readonly)
+      p, role:auditor, audit, get, */*, allow
+
       # Example namespace-scoped team role (uncomment and map to an OAuth2 group):
       # p, role:dev-team, plans, *, dev-*/*, allow
       # p, role:dev-team, exceptions, *, dev-*/*, allow
@@ -369,6 +432,7 @@ apiServer:
       # Group subjects: team:<org>/<team-slug> and org:<org> (GitHub), group:<full/group/path> (GitLab).
       # User subjects: github:<login> or gitlab:<username>.
       # g, team:my-org/dev-team, role:dev-team
+      # g, team:my-org/security-auditors, role:auditor
       # g, team:my-org/platform-admins, role:admin
       # g, group:my-group/sre, role:admin
       # g, github:octocat, role:admin
@@ -428,7 +492,7 @@ ui:
     maxAgeSeconds: ""
     # ui.session.enforceServerSession -- Refresh mode only. When false (default), an unreachable session store falls back to fixed-mode sign-in and clean logout. When true, sets `BFF_ENFORCE_SERVER_SESSION=true` so sign-in, refresh bounce and logout revoke fail closed with 503 and sid-less cookies are rejected.
     enforceServerSession: false
-    # ui.session.valkey -- Valkey/Redis store that holds the server-side sessions. When neither `addr` nor `existingSecret` is set the UI stays in fixed mode: one cookie, no refresh, and logout does not revoke a copied cookie. When set, the UI refreshes the short access cookie through a single-use rotating refresh token (15 s multi-tab grace window; replay outside grace revokes the session). By default the store is best-effort: if it is unreachable, sign-in falls back to a fixed cookie; set `ui.session.enforceServerSession: true` to fail closed with 503 instead. This is separate from the top-level `valkey` value. See the Valkey ACL example and the security considerations in the chart README.
+    # ui.session.valkey -- Valkey/Redis store that holds the server-side sessions. When neither `addr`, `existingSecret`, nor `valkey.deployment.enabled` is set, the UI stays in fixed mode: one cookie, no refresh, and logout does not revoke a copied cookie. When configured (or automatically wired from `valkey.deployment.enabled: true` using the isolated `hibernator-ui` ACL user), the UI refreshes the short access cookie through a single-use rotating refresh token (15 s multi-tab grace window; replay outside grace revokes the session). By default the store is best-effort: if it is unreachable, sign-in falls back to a fixed cookie; set `ui.session.enforceServerSession: true` to fail closed with 503 instead. External `ui.session.valkey` settings are separate from the top-level `valkey.addr` / `valkey.existingSecret`. See the Valkey ACL example and the security considerations in the chart README.
     valkey:
       # ui.session.valkey.addr -- Valkey/Redis address, in the same forms as the controller's `VALKEY_ADDR`: `valkey://user:password@host:port` (`valkeys://` for TLS). Also accepted: `redis://` and `rediss://` URLs, `user:password@host:port`, `host:port` and a bare host (port 6379 by default); a `/<db>` path selects the database. An address that cannot be parsed makes the UI pod not Ready (the probe reports `BFF_VALKEY_ADDR is not a valid Valkey address`); an unreachable but well-formed address does not. The address may carry credentials, so prefer `existingSecret`, which keeps them out of the pod spec and values. The UI does not read the top-level `valkey.addr`; it can point at the same Valkey, see the ACL example in the chart README.
       addr: ""

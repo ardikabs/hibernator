@@ -22,12 +22,63 @@ Two components make it up:
 | **Exceptions** | All `ScheduleException` resources, filtered by plan, state and type. The exception name opens it; **Delete** (with a confirm step) is in the Action column for exceptions you may delete. |
 | **Upcoming** | A chronological feed of the next hibernate and wakeup events across plans. |
 | **Timeline** | A Gantt-style projection of each plan's schedule over a chosen range, with exceptions applied. |
+| **Audit Trail** | Cluster-wide log of writes and authorization denials across both the Web Console / API and direct Kubernetes API calls, with filtering and CSV/JSON export. Shown only to users with `audit get` (`role:auditor` or `role:admin`). |
 
 Times show the plan's own time zone and your browser's side by side. A switch in the header shows only one of them.
 
 The status board also shows an **Est. monthly savings** figure for the fleet, and each plan's detail page has an **Estimated Savings Opportunity** panel with its hourly, weekly and monthly savings. They are best-effort estimates built from AWS list prices; see [Cost Projection](../concepts/cost-projection.md) for how they are calculated and what the controller needs to download.
 
 The pages update on their own. A change to any plan, exception or connector, whoever made it (UI, `kubectl` or GitOps), reaches open pages within a moment. If the connection drops, the pages reload when it comes back. The badge in the top bar reads **Live**, with a lit lantern, while the console is connected. Hover over it, or tab to it, to see when the console last synced with the controller, a countdown to the next check-in (every 15 seconds by default), and the connection state. It reads **Reconnecting…** or **Offline** when the connection is lost, and the details then show the time of the last sync.
+
+### Activity Notifications
+
+The notification bell in the top bar, next to the **Live** badge, keeps a rolling feed of recent fleet transitions across `HibernatePlan`, `ScheduleException`, `CloudProvider` and `K8SCluster` resources. New events stream over the same SSE connection that drives live page updates.
+
+**What is tracked.** Only meaningful state and intent transitions create an event:
+
+| Resource | Tracked events | Severity |
+|----------|----------------|----------|
+| `HibernatePlan` | Created or deleted; phase transitions into `Hibernating`, `WakingUp` or `Suspended`; manual actions (`suspend`, `resume`, `override`, `cancel-override`, `restart`, `retry`, `revert`, `spec.suspend` toggles, or control annotations from `kubectl` or GitOps) | `info` |
+| `HibernatePlan` | Completed cycle transitions (`Hibernating` to `Hibernated`, `WakingUp` to `Active`) or recovery out of `Error` | `success` |
+| `HibernatePlan` | Phase transitions into `Error` | `error` |
+| `ScheduleException` | Created or deleted; state transitions to `Active` or `Expired` | `info` |
+| `ScheduleException` | State transition to `Detached` (target plan no longer exists) | `warning` |
+| `CloudProvider`, `K8SCluster` | Created or deleted | `info` |
+| `CloudProvider`, `K8SCluster` | Readiness drops to Not Ready (excluding `NotInUse` and `Unverified`) | `warning` |
+| `CloudProvider`, `K8SCluster` | Readiness recovers to Ready | `success` |
+
+Informer resyncs, initial list replays, intra-phase execution progress ticks (per-target status updates, `retryCount` increments while staying in `Error`, stage index advances), restore ConfigMap updates, connector probe timestamp refreshes without a readiness change, and routine spec edits that do not change lifecycle phase, `spec.suspend` or control annotations are suppressed.
+
+**Notification bell and feed.** When unread events exist, the bell displays an exact count from `1` to `99` (capped at `99+`). The badge color reflects the highest unread severity: `error` takes precedence over `warning`, which takes precedence over `info` and `success`. Clicking the bell opens the **Recent activity** panel, with category tabs (**All**, **Plans**, **Exceptions**, **Connectors**), an **Alerts only** toggle (limited to `warning` and `error`), and **Mark all read**. Clicking an item marks it read and opens the resource: plan detail, connector detail, or the Exceptions list filtered to that exception. Deleted resources render as non-link rows tagged **Deleted**.
+
+**Quiet live toasts.** Only live `error` and `warning` events received over SSE open a toast in the bottom-right corner. Routine `info` and `success` events, initial feed loads, and reconnect catch-ups never open toasts. At most 3 toasts show at once; if another arrives, the oldest leaves the stack while remaining unread in the bell feed. `error` toasts stay open until dismissed or opened; `warning` toasts dismiss automatically after 10 seconds and pause when hovered or focused.
+
+**Read state.** Unread tracking is stored in browser `localStorage`, scoped to the signed-in user (`principal.subject`) and synchronized across open tabs of the same browser. A first visit initializes the watermark so existing history starts at `0` unread while remaining visible inside the panel. Returning visits count every event newer than the saved watermark.
+
+**Retention and Valkey.** Without Valkey, each controller replica keeps an in-memory ring buffer of the last 200 fleet events. On cold start, after informers sync, an empty store seeds itself from recent CRD state within the last 7 days: recent `HibernatePlan` `executionHistory` entries, plans currently in `Error` or `Suspended`, `ScheduleException` state timestamps, and currently degraded connectors. When Valkey is configured (`valkey.deployment.enabled`, `valkey.existingSecret`, or `valkey.addr`), `hibernator-api` automatically backs the feed with Valkey over the existing controller connection: events are shared across replicas with a 7-day retention window (capped at 200 events), deduplicated across replicas, and carry actor attribution for writes made through the API without mutating CRD specs or annotations. Cold-start seeding skips a non-empty Valkey store so rolling restarts preserve live history.
+
+!!! note
+    Activity notifications are a bounded operational feed, not a durable audit log. Use the [Audit Trail](#audit-trail) for security and governance auditing across the Web Console and direct Kubernetes API writes, and `HibernateNotification` for external alerting to Slack, Telegram or webhooks.
+
+### Audit Trail
+
+The **Audit Trail** page (`/audit`) provides a unified, cluster-wide log of who changed what, through which channel, and whether any request was denied or failed.
+
+**Dual-source capture.** Every entry carries a `source` identifying where the request originated, without duplicating writes or recording controller reconciliation noise:
+
+| Source | What is captured | Actor attribution |
+|--------|------------------|-------------------|
+| `api` (Web Console / `hibernator-api`) | Every mutating operation (`plan.create`, `plan.update`, `plan.delete`, plan actions such as `plan.suspend`/`plan.override`/`plan.revert`, `exception.*`, `connector.*`, `restore.update`) and every `403 Forbidden` authorization denial (including denied read attempts). Routine successful `GET` requests are not logged. | Authenticated end-user `principal.subject`, `actorEmail`, and `actorGroups` (or `sa:<namespace>/<name>` for direct ServiceAccount callers). |
+| `kubernetes` (Direct `kube-apiserver`) | Every non-dry-run `CREATE`, `UPDATE`, and `DELETE` — both allowed and webhook-rejected — across all five Hibernator CRDs (`HibernatePlan`, `ScheduleException`, `CloudProvider`, `K8SCluster`, `HibernateNotification`), captured by Hibernator's validating admission webhook (`sideEffects: NoneOnDryRun`). | Authoritative Kubernetes `AdmissionRequest.UserInfo` (`Username` and `Groups`), covering `kubectl`, `kubectl-hibernator`, Argo CD, Flux, and CI ServiceAccounts. |
+
+Dry-run admission requests and writes made by the controller's own ServiceAccount (`CONTROLLER_SERVICE_ACCOUNT`) are skipped by the webhook hook. As a result, writes initiated from the Web Console or `hibernator-api` are recorded once under `source: api` with the real end-user identity, and internal controller reconciliation loops never pollute the audit log.
+
+**Dedicated access control.** Viewing and exporting the Audit Trail requires the cluster-wide Casbin permission `audit get` on `*/*`:
+
+- Excluded from `role:readonly` by default: read-only users do not see **Audit Trail** in the navigation bar, and direct navigation to `/audit` or calls to `/api/v1/audit` and `/api/v1/audit/export` answer `403 Forbidden` (which is itself logged as a denied audit event).
+- Automatically granted to `role:admin` (`*, *, */*`) and to the built-in `role:auditor` (`p, role:auditor, audit, get, */*, allow`).
+
+**Storage, retention, and export.** When Valkey is configured (`valkey.deployment.enabled`, `valkey.existingSecret`, or `valkey.addr`), entries are stored in `hibernator:audit:entries` (shared across controller replicas, capped at `10,000` entries with a `30`-day TTL). Without Valkey — or if Valkey is unreachable — each replica falls back to a local `1,000`-entry in-memory ring buffer that resets on pod restart. The page header displays the active backend, capacity, retention window, and whether admission webhook capture is active. Filter entries by search text, source, outcome (`allowed`, `denied`, `failed`), resource kind, namespace, or time range, and download the matching set as JSON or spreadsheet-safe CSV (`GET /api/v1/audit/export`).
 
 ### Wakeup Readiness
 
@@ -399,7 +450,7 @@ g, <user-or-group>, <role>
 
 | Part | Values |
 |------|--------|
-| resource | `plans`, `exceptions`, `connectors`, `logs`, `restore`, `timeline`, `statusboard`, or `*` |
+| resource | `plans`, `exceptions`, `connectors`, `logs`, `restore`, `timeline`, `statusboard`, `audit`, or `*` |
 | action | `get`, `create`, `update`, `delete`, or `*`. On `plans` also the plan actions: `suspend`, `resume`, `override` (also ends an override), `restart`, `retry`, `revert` |
 | object | `<namespace>/<name>`, with `*` wildcards (for example `dev-*/*`) |
 
@@ -420,7 +471,7 @@ In [auth proxy mode](#delegating-sign-in-to-an-auth-proxy) the subjects are the 
 
 ### Default policy
 
-The chart ships two roles and sets `role:readonly` as the default role. The default role is a baseline: every signed-in user gets it, in addition to the roles bound to them with `g` lines.
+The chart ships three roles and sets `role:readonly` as the default role. The default role is a baseline: every signed-in user gets it, in addition to the roles bound to them with `g` lines. `audit` is intentionally excluded from `role:readonly` and granted via `role:auditor` or `role:admin`.
 
 ```csv
 p, role:readonly, plans,       get, */*, allow
@@ -432,6 +483,8 @@ p, role:readonly, timeline,    get, */*, allow
 p, role:readonly, statusboard, get, */*, allow
 
 p, role:admin, *, *, */*, allow
+
+p, role:auditor, audit, get, */*, allow
 ```
 
 !!! warning
@@ -470,13 +523,14 @@ p, role:oncall, plans, retry, */*, allow
 
 Changing restore data in the [Restore Data explorer](#restore-data-explorer) needs `restore update`, which the default policy grants only to `role:admin`. To give it to a team, add a line such as `p, role:dev-team, restore, update, dev-*/*, allow`.
 
-Lists and the status board only show what the user may `get`, so a team sees its own plans and nothing else. Live updates follow the same rule: plan events need `statusboard`, exception events need `exceptions` and connector events need `connectors`.
+Lists and the status board only show what the user may `get`, so a team sees its own plans and nothing else. Live updates and activity notifications follow the same rule: plan events need `statusboard`, exception events need `exceptions` and connector events need `connectors`.
 
 ### What the UI needs
 
 | Screen | Required permission |
 |--------|---------------------|
 | Status board | `statusboard get` |
+| Activity notifications | `statusboard get` (plus `exceptions get` and `connectors get` for those categories) |
 | Plan list and detail | `plans get` |
 | Create, edit, delete plan | `plans create`, `update`, `delete` |
 | Plan actions menu | `plans suspend`, `resume`, `override`, `restart`, `retry`, `revert` (each item needs its own) |
@@ -489,6 +543,7 @@ Lists and the status board only show what the user may `get`, so a team sees its
 | Restore data on the plan page | `restore get` |
 | Restore Data explorer: view and export | `restore get` |
 | Restore Data explorer: change and import | `restore update` |
+| Audit Trail (view and export) | `audit get` (`*/*`, excluded from `role:readonly`) |
 
 ### Cross-namespace references
 
@@ -501,12 +556,93 @@ These checks cover writes through the UI and the API. Objects applied with `kube
 
 ## Valkey
 
-Valkey (or Redis) is optional and configured separately for the controller/API (`valkey.addr`) and for Web UI server-side sessions (`ui.session.valkey`):
+Valkey (or Redis) is optional and can either be deployed inside the cluster by this chart (`valkey.deployment.enabled: true`, disabled by default) or pointed at an external instance separately for the controller/API (`valkey.existingSecret` / `valkey.addr`) and for Web UI server-side sessions (`ui.session.valkey`):
 
 | Component | Setting | Used for | Without it |
 |-----------|---------|----------|------------|
-| Controller & `hibernator-api` | `valkey.addr` | Live SSE fan-out, view caching (status board, timeline), and live runner logs across replicas | Each replica only sees its own events and computes views per request. |
+| Bundled in-cluster Valkey | `valkey.deployment.enabled: true` | Ephemeral in-cluster `valkey/valkey:8-alpine` Deployment with automatic ACL isolation (`hibernator` + `hibernator-ui`, `default` off) wired to both controller and UI (when `ui.session.valkey` is unset) | No Valkey pod is deployed by this chart. |
+| Controller & `hibernator-api` | `valkey.existingSecret` (or `valkey.addr`) | Live SSE fan-out, view caching (status board, timeline), live runner logs, shared activity feed (7-day retention, cross-replica deduplication, actor attribution), and shared 30-day audit trail (`hibernator:audit:entries`, up to 10,000 entries) across replicas | Each replica only sees its own events, keeps local in-memory ring buffers (200 activity events, 1,000 audit entries), and computes views per request. |
 | `hibernator-ui` | `ui.session.valkey.existingSecret` (or `.addr`) | Server-side revocable refresh sessions (`hibernator:ui:sess:*`) with single-use token rotation | UI stays in fixed mode (single 15-min cookie, no refresh, no server-side revoke). |
+
+### Bundled Valkey (`valkey.deployment.enabled`)
+
+For a self-contained HA install without operating an external Valkey/Redis service, enable the optional bundled Deployment:
+
+```yaml
+valkey:
+  deployment:
+    enabled: true
+    # Optional for Argo CD / GitOps (prevents generated passwords rotating on `helm template`).
+    # Use alphanumeric passwords without trailing newlines so URL interpolation needs no encoding:
+    # auth:
+    #   existingSecret: hibernator-valkey-auth # keys: controller-password, ui-password
+```
+
+With `valkey.deployment.enabled: true` (and `valkey.deployment.auth.enabled: true`, the default), the chart creates an ephemeral Valkey Deployment (`--save "" --appendonly no --maxmemory 128mb --maxmemory-policy volatile-lru`), ClusterIP Service, and auth Secret, automatically wiring the controller (`VALKEY_ADDR` as user `hibernator`) and—when `ui.enabled: true` and `ui.session.valkey` is unset—the Web UI (`BFF_VALKEY_ADDR` as user `hibernator-ui`). `valkey.deployment.enabled` is mutually exclusive with `valkey.addr` and `valkey.existingSecret`.
+
+#### Bundled Valkey with Persistence (Opting Out of Built-In Flags)
+
+If you want UI sessions, the 7-day activity feed, and the 30-day audit trail to survive Valkey pod restarts, opt out of the built-in ephemeral flags using `valkey.deployment.args`, replace the built-in `data` `emptyDir` volume with a `PersistentVolumeClaim` via `valkey.deployment.volumes`, and set `strategy.type: Recreate` (for `ReadWriteOnce` PVCs):
+
+```yaml
+valkey:
+  deployment:
+    enabled: true
+    strategy:
+      type: Recreate
+    # Optional for Argo CD / GitOps:
+    # auth:
+    #   existingSecret: hibernator-valkey-auth # keys: controller-password, ui-password
+    args:
+      - --port
+      - "6379"
+      - --save
+      - "300"
+      - "1"
+      - --appendonly
+      - "yes"
+      - --appendfsync
+      - everysec
+      - --maxmemory
+      - 128mb
+      - --maxmemory-policy
+      - volatile-lru
+      - --dir
+      - /data
+    # Optional extra environment variables (can be referenced as $(VAR) in custom args):
+    extraEnv: []
+    # Providing a volume named `data` replaces the built-in emptyDir mounted at /data:
+    volumes:
+      - name: data
+        persistentVolumeClaim:
+          claimName: hibernator-valkey-data
+```
+
+When `valkey.deployment.auth.enabled: true` (recommended), `--aclfile /tmp/users.acl` is still appended automatically after your custom `args` (so a mounted `.conf` file can be passed first), and the controller (`hibernator`) and Web UI (`hibernator-ui`) keep ACL isolation without manual password wiring. Keep `--port` in custom `args` aligned with `valkey.deployment.port`. If you also want to opt out of ACLs completely (for example to use `--requirepass "$(VALKEY_PASSWORD)"` via `args` and `extraEnv`), set `valkey.deployment.auth.enabled: false`—liveness/readiness probes automatically switch to TCP (`tcpSocket`) when custom `args` are supplied with ACL auth disabled, and you can override `VALKEY_ADDR` via `extraEnv` (and `BFF_VALKEY_ADDR` via `ui.extraEnv`) without duplicate env keys.
+
+### External Valkey
+
+When pointing at an external Valkey that requires authentication or TLS (`valkeys://user:password@host:6379/0`), store the URL in Kubernetes Secrets and reference them with `valkey.existingSecret` and `ui.session.valkey.existingSecret` (default key: `valkey-addr`) so credentials never appear in Helm values or pod args:
+
+```bash
+kubectl -n hibernator-system create secret generic hibernator-valkey \
+  --from-literal=valkey-addr="valkeys://hibernator:CONTROLLER-PASSWORD@valkey.hibernator-system.svc:6379/0"
+
+kubectl -n hibernator-system create secret generic hibernator-ui-valkey \
+  --from-literal=valkey-addr="valkeys://hibernator-ui:UI-PASSWORD@valkey.hibernator-system.svc:6379/0"
+```
+
+```yaml
+valkey:
+  existingSecret: hibernator-valkey
+  # secretKey: valkey-addr
+
+ui:
+  session:
+    valkey:
+      existingSecret: hibernator-ui-valkey
+      # secretKey: valkey-addr
+```
 
 Both can point at the same Valkey/Redis instance, **provided you isolate keys with ACLs**. Because `hibernator-ui` trusts the identity stored under `hibernator:ui:sess:*`, give the UI its own ACL user limited to `~hibernator:ui:*` and exclude that pattern from the controller/API user:
 
@@ -514,7 +650,7 @@ Both can point at the same Valkey/Redis instance, **provided you isolate keys wi
 # UI: session keys only, no pub/sub channels, no other commands.
 ACL SETUSER hibernator-ui on >UI-PASSWORD ~hibernator:ui:* -@all +eval +hmget +hget +hset +del +pexpire +time +info
 # Controller and hibernator-api: their own keys and channels, never hibernator:ui:*.
-ACL SETUSER hibernator on >CONTROLLER-PASSWORD ~hibernator:view* ~hibernator:exec:* &hibernator:* +@all -@dangerous
+ACL SETUSER hibernator on >CONTROLLER-PASSWORD ~hibernator:view* ~hibernator:exec:* ~hibernator:activity:* ~hibernator:audit:* &hibernator:* +@all -@dangerous
 ACL SETUSER default off
 ```
 

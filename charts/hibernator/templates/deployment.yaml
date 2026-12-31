@@ -12,6 +12,7 @@
 {{- end }}
 {{- end }}
 {{- $costModelMount := and .Values.apiServer.enabled .Values.apiServer.costModel.enabled (ne .Values.apiServer.costModel.mountMode "none") }}
+{{- $valkey := .Values.valkey | default dict }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -85,8 +86,10 @@ spec:
             {{- else }}
             - --enable-webhook=false
             {{- end }}
-            {{- if .Values.valkey.addr }}
-            - --valkey-addr={{ .Values.valkey.addr }}
+            {{- $valkeyDeploy := $valkey.deployment | default dict }}
+            {{- $valkeyAuth := $valkeyDeploy.auth | default dict }}
+            {{- if and $valkey.addr (not $valkey.existingSecret) (not $valkeyDeploy.enabled) }}
+            - --valkey-addr={{ $valkey.addr }}
             {{- end }}
             {{- if .Values.apiServer.enabled }}
             - --enable-api-server
@@ -139,6 +142,10 @@ spec:
               value: {{ .Values.controlPlane.endpoint }}
             - name: CONTROL_PLANE_NAMESPACE
               value: {{ .Release.Namespace }}
+            - name: CONTROLLER_SERVICE_ACCOUNT
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.serviceAccountName
             - name: SCHEDULE_BUFFER_DURATION
               value: {{ .Values.controlPlane.scheduleBufferDuration | default "1m"}}
             - name: LEADER_ELECTION_ENABLED
@@ -157,6 +164,32 @@ spec:
               value: {{ .Values.operator.connector.probeTimeout | quote }}
             - name: CONNECTOR_PROBE_UNREFERENCED
               value: {{ .Values.operator.connector.probeUnreferenced | quote }}
+            {{- $extraEnvNames := dict }}
+            {{- range .Values.extraEnv }}
+            {{- if .name }}{{- $_ := set $extraEnvNames .name true }}{{- end }}
+            {{- end }}
+            {{- if not (hasKey $extraEnvNames "VALKEY_ADDR") }}
+            {{- if $valkey.existingSecret }}
+            - name: VALKEY_ADDR
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $valkey.existingSecret | quote }}
+                  key: {{ $valkey.secretKey | default "valkey-addr" | quote }}
+            {{- else if $valkeyDeploy.enabled }}
+            {{- if $valkeyAuth.enabled }}
+            - name: VALKEY_CONTROLLER_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "hibernator.valkey.authSecretName" . | quote }}
+                  key: {{ $valkeyAuth.controllerPasswordKey | default "controller-password" | quote }}
+            - name: VALKEY_ADDR
+              value: "valkey://hibernator:$(VALKEY_CONTROLLER_PASSWORD)@{{ include "hibernator.valkey.fullname" . }}.{{ .Release.Namespace }}.svc:{{ $valkeyDeploy.port | default 6379 }}/0"
+            {{- else }}
+            - name: VALKEY_ADDR
+              value: "{{ include "hibernator.valkey.fullname" . }}.{{ .Release.Namespace }}.svc:{{ $valkeyDeploy.port | default 6379 }}"
+            {{- end }}
+            {{- end }}
+            {{- end }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

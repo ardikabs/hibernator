@@ -1100,6 +1100,255 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/v1/activity:
+    get:
+      tags: [Visibility]
+      summary: List recent fleet-wide activity events filtered by Casbin RBAC
+      operationId: ListActivity
+      parameters:
+        - name: namespace
+          in: query
+          required: false
+          description: Filter activity events to a single namespace.
+          schema:
+            type: string
+        - name: category
+          in: query
+          required: false
+          description: Filter activity events by resource category.
+          schema:
+            $ref: "#/components/schemas/ActivityCategory"
+        - name: severity
+          in: query
+          required: false
+          description: Filter activity events by severity level.
+          schema:
+            $ref: "#/components/schemas/ActivitySeverity"
+        - name: since
+          in: query
+          required: false
+          description: Return only events strictly newer than this RFC3339 timestamp.
+          schema:
+            type: string
+            format: date-time
+        - name: limit
+          in: query
+          required: false
+          description: Maximum number of events to return (default 50, max 200).
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+      responses:
+        "200":
+          description: Recent fleet activity ordered newest first
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ActivityResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          description: Activity store backend temporarily unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/audit:
+    get:
+      tags: [Visibility]
+      summary: List cluster-wide audit trail entries (requires audit:get on */*)
+      operationId: ListAuditEntries
+      parameters:
+        - name: source
+          in: query
+          required: false
+          description: Filter by origin channel (api or kubernetes).
+          schema:
+            $ref: "#/components/schemas/AuditSource"
+        - name: outcome
+          in: query
+          required: false
+          description: Filter by outcome (allowed, denied, or failed).
+          schema:
+            $ref: "#/components/schemas/AuditOutcome"
+        - name: resourceKind
+          in: query
+          required: false
+          description: Filter by Hibernator resource kind.
+          schema:
+            $ref: "#/components/schemas/AuditResourceKind"
+        - name: namespace
+          in: query
+          required: false
+          description: Filter by resource namespace.
+          schema:
+            type: string
+        - name: action
+          in: query
+          required: false
+          description: Filter by action name (case-insensitive substring match).
+          schema:
+            type: string
+        - name: actor
+          in: query
+          required: false
+          description: Filter by actor subject, username, or email (case-insensitive substring match).
+          schema:
+            type: string
+        - name: search
+          in: query
+          required: false
+          description: Case-insensitive search across actor, email, namespace, name, action, summary, and reason.
+          schema:
+            type: string
+        - name: from
+          in: query
+          required: false
+          description: Inclusive RFC3339 lower timestamp bound.
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          required: false
+          description: Inclusive RFC3339 upper timestamp bound.
+          schema:
+            type: string
+            format: date-time
+        - name: limit
+          in: query
+          required: false
+          description: Maximum number of entries to return (default 50, max 200).
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: offset
+          in: query
+          required: false
+          description: Zero-based pagination offset (default 0).
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: Paginated audit trail entries ordered newest first
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          description: Audit store backend temporarily unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/audit/export:
+    get:
+      tags: [Visibility]
+      summary: Export filtered audit trail entries as JSON or CSV (requires audit:get on */*)
+      operationId: ExportAuditEntries
+      parameters:
+        - name: format
+          in: query
+          required: false
+          description: Export format (json or csv, default json).
+          schema:
+            type: string
+            enum: [json, csv]
+            default: json
+        - name: source
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/AuditSource"
+        - name: outcome
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/AuditOutcome"
+        - name: resourceKind
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/AuditResourceKind"
+        - name: namespace
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: action
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: actor
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: search
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: from
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+      responses:
+        "200":
+          description: Filtered audit trail attachment in JSON or CSV format
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditListResponse"
+            text/csv:
+              schema:
+                type: string
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          description: Audit store backend temporarily unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
   /api/v1/stream/events:
     get:
       tags: [Streams]
@@ -3646,6 +3895,248 @@ components:
         spec:
           $ref: "#/components/schemas/ConnectorSpec"
 
+    ActivityCategory:
+      type: string
+      enum:
+        - plan
+        - exception
+        - connector
+
+    ActivitySeverity:
+      type: string
+      enum:
+        - info
+        - success
+        - warning
+        - error
+
+    ActivityEventKind:
+      type: string
+      enum:
+        - plan.created
+        - plan.deleted
+        - plan.phase_changed
+        - plan.failed
+        - plan.recovered
+        - plan.action
+        - exception.created
+        - exception.deleted
+        - exception.state_changed
+        - connector.created
+        - connector.deleted
+        - connector.degraded
+        - connector.recovered
+
+    ActivityEvent:
+      type: object
+      required:
+        - id
+        - timestamp
+        - category
+        - kind
+        - severity
+        - resourceKind
+        - namespace
+        - name
+        - title
+      properties:
+        id:
+          type: string
+          description: Stable unique event identifier for deduplication and UI keying.
+        timestamp:
+          type: string
+          format: date-time
+        category:
+          $ref: "#/components/schemas/ActivityCategory"
+        kind:
+          $ref: "#/components/schemas/ActivityEventKind"
+        severity:
+          $ref: "#/components/schemas/ActivitySeverity"
+        resourceKind:
+          $ref: "#/components/schemas/FleetStreamResourceKind"
+        namespace:
+          type: string
+        name:
+          type: string
+        title:
+          type: string
+          description: Concise single-line headline describing the activity.
+        detail:
+          type: string
+          description: Optional contextual detail such as error message, transition, or trigger.
+        actor:
+          type: string
+          description: Authenticated principal subject when initiated via the API.
+        phase:
+          $ref: "#/components/schemas/PlanPhase"
+        previousPhase:
+          $ref: "#/components/schemas/PlanPhase"
+        operation:
+          type: string
+          description: Operation name (shutdown or wakeup) when applicable.
+        trigger:
+          type: string
+          description: OperationTrigger or manual action name when applicable.
+
+    ActivityResponse:
+      type: object
+      required:
+        - generatedAt
+        - items
+        - hasMore
+        - retentionCapacity
+      properties:
+        generatedAt:
+          type: string
+          format: date-time
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ActivityEvent"
+        hasMore:
+          type: boolean
+        retentionCapacity:
+          type: integer
+
+    AuditSource:
+      type: string
+      enum:
+        - api
+        - kubernetes
+
+    AuditOutcome:
+      type: string
+      enum:
+        - allowed
+        - denied
+        - failed
+
+    AuditResourceKind:
+      type: string
+      enum:
+        - HibernatePlan
+        - ScheduleException
+        - CloudProvider
+        - K8SCluster
+        - HibernateNotification
+
+    AuditEntry:
+      type: object
+      required:
+        - id
+        - timestamp
+        - source
+        - outcome
+        - actor
+        - action
+        - summary
+      properties:
+        id:
+          type: string
+          description: Unique audit entry identifier.
+        timestamp:
+          type: string
+          format: date-time
+        source:
+          $ref: "#/components/schemas/AuditSource"
+        outcome:
+          $ref: "#/components/schemas/AuditOutcome"
+        actor:
+          type: string
+          description: Authenticated end-user subject (API) or Kubernetes UserInfo.Username (kubernetes).
+        actorEmail:
+          type: string
+        actorGroups:
+          type: array
+          items:
+            type: string
+        action:
+          type: string
+          description: Action or operation name (e.g., plan.suspend, create, update, delete, audit.get).
+        resourceKind:
+          $ref: "#/components/schemas/AuditResourceKind"
+        namespace:
+          type: string
+        name:
+          type: string
+        summary:
+          type: string
+          description: Concise single-line description of the audited event.
+        reason:
+          type: string
+          description: Denial or failure detail when outcome is denied or failed.
+        httpMethod:
+          type: string
+        httpPath:
+          type: string
+
+    AuditStoreMeta:
+      type: object
+      required:
+        - backend
+        - capacity
+        - retentionDays
+        - webhookCaptureEnabled
+      properties:
+        backend:
+          type: string
+          enum:
+            - valkey
+            - memory
+        capacity:
+          type: integer
+        retentionDays:
+          type: integer
+        webhookCaptureEnabled:
+          type: boolean
+
+    AuditFacets:
+      type: object
+      required:
+        - namespaces
+        - actors
+      properties:
+        namespaces:
+          type: array
+          items:
+            type: string
+        actors:
+          type: array
+          items:
+            type: string
+
+    AuditListResponse:
+      type: object
+      required:
+        - generatedAt
+        - items
+        - total
+        - limit
+        - offset
+        - hasMore
+        - store
+        - facets
+      properties:
+        generatedAt:
+          type: string
+          format: date-time
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/AuditEntry"
+        total:
+          type: integer
+        limit:
+          type: integer
+        offset:
+          type: integer
+        hasMore:
+          type: boolean
+        store:
+          $ref: "#/components/schemas/AuditStoreMeta"
+        facets:
+          $ref: "#/components/schemas/AuditFacets"
+
     FleetStreamEventType:
       type: string
       enum:
@@ -3655,6 +4146,7 @@ components:
         - exception.deleted
         - connector.updated
         - connector.deleted
+        - activity
         - heartbeat
 
     FleetStreamResourceKind:
@@ -3693,6 +4185,10 @@ components:
           description: >-
             Display version of the Hibernator controller serving the stream
             (e.g., "v1.13.0" or "dev"), attached to heartbeat events.
+        activity:
+          $ref: "#/components/schemas/ActivityEvent"
+          description: >-
+            Full structured activity payload attached to "activity" stream events.
         timestamp:
           type: string
           format: date-time

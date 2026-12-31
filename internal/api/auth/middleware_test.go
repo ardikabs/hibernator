@@ -441,3 +441,86 @@ g, grp:team-a, role:editor
 		}
 	})
 }
+
+func TestMiddlewareAuditRouteRBACAndDenialHook(t *testing.T) {
+	rbacPolicy := `
+p, role:readonly, statusboard, get, */*, allow
+p, role:readonly, plans, get, */*, allow
+p, role:auditor, audit, get, */*, allow
+p, role:admin, *, *, */*, allow
+
+g, user:reader, role:readonly
+g, user:auditor, role:auditor
+g, user:admin, role:admin
+`
+	enforcer, err := NewEnforcer(rbacPolicy, "")
+	require.NoError(t, err)
+
+	type denialCall struct {
+		subject  string
+		method   string
+		path     string
+		resource string
+		action   string
+		object   string
+	}
+	var denials []denialCall
+
+	mw, err := NewMiddleware(MiddlewareConfig{
+		Authenticator: tokenAuthenticator{
+			"reader-tok":  {Subject: "user:reader"},
+			"auditor-tok": {Subject: "user:auditor"},
+			"admin-tok":   {Subject: "user:admin"},
+		},
+		Enforcer: enforcer,
+		OnAuthzDenied: func(r *http.Request, p *Principal, resource, action, object string) {
+			denials = append(denials, denialCall{
+				subject:  p.Subject,
+				method:   r.Method,
+				path:     r.URL.Path,
+				resource: resource,
+				action:   action,
+				object:   object,
+			})
+		},
+	})
+	require.NoError(t, err)
+	assert.True(t, mw.HasDenialHook())
+
+	okBackend := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	mux := http.NewServeMux()
+	for key := range policy {
+		mux.Handle(key, mw.Authorize(okBackend))
+	}
+	handler := mw.Handler(mux)
+
+	do := func(path, tok string) int {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec.Code
+	}
+
+	// role:readonly is denied 403 on both /audit and /audit/export, firing OnAuthzDenied once each.
+	assert.Equal(t, http.StatusForbidden, do("/api/v1/audit", "reader-tok"))
+	assert.Equal(t, http.StatusForbidden, do("/api/v1/audit/export", "reader-tok"))
+	require.Len(t, denials, 2)
+	assert.Equal(t, denialCall{
+		subject: "user:reader", method: http.MethodGet, path: "/api/v1/audit",
+		resource: ResourceAudit, action: ActionGet, object: "*/*",
+	}, denials[0])
+	assert.Equal(t, denialCall{
+		subject: "user:reader", method: http.MethodGet, path: "/api/v1/audit/export",
+		resource: ResourceAudit, action: ActionGet, object: "*/*",
+	}, denials[1])
+
+	// role:auditor and role:admin are allowed 200 without triggering OnAuthzDenied.
+	assert.Equal(t, http.StatusOK, do("/api/v1/audit", "auditor-tok"))
+	assert.Equal(t, http.StatusOK, do("/api/v1/audit/export", "auditor-tok"))
+	assert.Equal(t, http.StatusOK, do("/api/v1/audit", "admin-tok"))
+	assert.Equal(t, http.StatusOK, do("/api/v1/audit/export", "admin-tok"))
+	assert.Len(t, denials, 2)
+}

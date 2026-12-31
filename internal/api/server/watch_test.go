@@ -23,6 +23,7 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/cache/informertest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllertest"
 	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
@@ -128,7 +129,7 @@ func newWatchEnv(t *testing.T) *watchEnv {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	require.NoError(t, setupInformerWatchers(ctx, fake, env.cache, env.bus, enforcer,
+	require.NoError(t, setupInformerWatchers(ctx, fake, nil, env.cache, env.bus, nil, enforcer,
 		watchTestRBACNamespace, watchTestRBACName, env.recorder, logr.Discard()))
 	return env
 }
@@ -451,4 +452,110 @@ func TestWatchersDeduplicateInitialRBACResourceVersion(t *testing.T) {
 	cm.Delete(updatedV12)
 	assert.Equal(t, beforeSuccess+2, gatherMetricValue(t, "hibernator_api_rbac_reload_total", map[string]string{"result": "success"}))
 	assert.False(t, env.enforcer.HasSeenConfigMapVersion("12"))
+}
+
+func TestWatchersEmitSemanticActivityAndSeedAfterSync(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, hibernatorv1alpha1.AddToScheme(scheme))
+
+	now := time.Now().UTC()
+	existingPlan := &hibernatorv1alpha1.HibernatePlan{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "seeded-plan", ResourceVersion: "1"},
+		Status: hibernatorv1alpha1.HibernatePlanStatus{
+			Phase:              hibernatorv1alpha1.PhaseError,
+			LastTransitionTime: &metav1.Time{Time: now.Add(-10 * time.Minute)},
+			ErrorMessage:       "timeout",
+		},
+	}
+	reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(existingPlan).Build()
+
+	fakeInf := &informertest.FakeInformers{
+		Scheme:         scheme,
+		InformersByGVK: map[schema.GroupVersionKind]toolscache.SharedIndexInformer{},
+	}
+	informers := map[string]*initialListInformer{}
+	for _, obj := range []client.Object{
+		&hibernatorv1alpha1.HibernatePlan{},
+		&hibernatorv1alpha1.ScheduleException{},
+		&hibernatorv1alpha1.CloudProvider{},
+		&hibernatorv1alpha1.K8SCluster{},
+		&corev1.ConfigMap{},
+	} {
+		gvks, _, err := scheme.ObjectKinds(obj)
+		require.NoError(t, err)
+		inf := &initialListInformer{FakeInformer: controllertest.NewFakeInformer()}
+		fakeInf.InformersByGVK[gvks[0]] = inf
+		informers[gvks[0].Kind] = inf
+	}
+
+	cacheSpy := newSpyViewCache()
+	bus := &recordingStreamBus{MemoryStreamBus: NewMemoryStreamBus()}
+	activity := NewMemoryActivityStore(50)
+	enforcer, err := auth.NewEnforcer("", "")
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	require.NoError(t, setupInformerWatchers(ctx, fakeInf, reader, cacheSpy, bus, activity, enforcer,
+		watchTestRBACNamespace, watchTestRBACName, events.NewFakeRecorder(8), logr.Discard()))
+
+	// Initial list add does not record live activity or broadcast.
+	informers["HibernatePlan"].AddInitial(existingPlan)
+	items, err := activity.List(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, items)
+	assert.Empty(t, bus.published())
+
+	// Syncing only the 4 CRD informers triggers cold-start seeding without waiting on ConfigMap.
+	for _, kind := range []string{"HibernatePlan", "ScheduleException", "CloudProvider", "K8SCluster"} {
+		informers[kind].Synced()
+	}
+	require.Eventually(t, func() bool {
+		list, _ := activity.List(ctx)
+		return len(list) == 1
+	}, 2*time.Second, 10*time.Millisecond)
+	assert.Zero(t, cacheSpy.bumpCalls.Load(), "view cache epoch bump must still wait for ConfigMap informer sync")
+	assert.Empty(t, bus.published(), "seeded events must never broadcast over SSE")
+
+	// Syncing ConfigMap completes all informers and triggers the post-sync epoch bump.
+	informers["ConfigMap"].Synced()
+	require.Eventually(t, func() bool {
+		return cacheSpy.bumpCalls.Load() == 1
+	}, 2*time.Second, 10*time.Millisecond)
+
+	// Live phase transition Active -> Error records plan.failed and broadcasts an activity SSE frame.
+	oldP := &hibernatorv1alpha1.HibernatePlan{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "live-plan", ResourceVersion: "10"},
+		Status:     hibernatorv1alpha1.HibernatePlanStatus{Phase: hibernatorv1alpha1.PhaseHibernating},
+	}
+	newP := oldP.DeepCopy()
+	newP.ResourceVersion = "11"
+	newP.Status.Phase = hibernatorv1alpha1.PhaseError
+	newP.Status.ErrorMessage = "failed to stop RDS"
+	informers["HibernatePlan"].Update(oldP, newP)
+
+	// Restore ConfigMap update must NOT create an activity event.
+	cm := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "team-a", Name: "restore-live-plan", ResourceVersion: "1",
+			Labels: map[string]string{wellknown.LabelPlan: "live-plan"},
+		},
+	}
+	informers["ConfigMap"].Add(cm)
+
+	items, err = activity.List(ctx)
+	require.NoError(t, err)
+	require.Len(t, items, 2)
+	assert.Equal(t, v1.ActivityEventKindPlanFailed, items[0].Kind)
+	assert.Equal(t, v1.ActivitySeverityError, items[0].Severity)
+	assert.Equal(t, "failed to stop RDS", ptr.Deref(items[0].Detail, ""))
+
+	var activityFrames int
+	for _, ev := range bus.published() {
+		if ev.Type == v1.FleetStreamEventTypeActivity {
+			activityFrames++
+		}
+	}
+	assert.Equal(t, 1, activityFrames)
 }

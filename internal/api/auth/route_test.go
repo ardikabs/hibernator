@@ -209,6 +209,12 @@ func TestDeciders(t *testing.T) {
 			collection(ResourcePlans, ActionGet).Decide(nil))
 	})
 
+	t.Run("global", func(t *testing.T) {
+		assert.Equal(t,
+			routeDecision{mode: routeModeScoped, resource: ResourceAudit, action: ActionGet, object: "*/*"},
+			global(ResourceAudit, ActionGet).Decide(nil))
+	})
+
 	t.Run("scoped defaults to namespace/name", func(t *testing.T) {
 		assert.Equal(t,
 			routeDecision{mode: routeModeScoped, resource: ResourcePlans, action: ActionGet, object: "team-a/app"},
@@ -309,6 +315,21 @@ func TestClassifyRouteEdgeCases(t *testing.T) {
 	assert.Equal(t,
 		routeDecision{mode: routeModeScoped, resource: ResourcePlans, action: ActionGet, object: "team-a/*"},
 		classifyRoute("GET", "/api/v1/plans/team-a/*"))
+
+	assert.Equal(t,
+		routeDecision{mode: routeModeCollection, resource: ResourceStatusBoard, action: ActionGet},
+		classifyRoute("GET", "/api/v1/activity"))
+	assert.Equal(t, deny, classifyRoute("POST", "/api/v1/activity"))
+	assert.Equal(t, deny, classifyRoute("DELETE", "/api/v1/activity"))
+
+	assert.Equal(t,
+		routeDecision{mode: routeModeScoped, resource: ResourceAudit, action: ActionGet, object: "*/*"},
+		classifyRoute("GET", "/api/v1/audit"))
+	assert.Equal(t,
+		routeDecision{mode: routeModeScoped, resource: ResourceAudit, action: ActionGet, object: "*/*"},
+		classifyRoute("GET", "/api/v1/audit/export"))
+	assert.Equal(t, deny, classifyRoute("POST", "/api/v1/audit"))
+	assert.Equal(t, deny, classifyRoute("DELETE", "/api/v1/audit/export"))
 }
 
 // routeTable and the OpenAPI spec must list the same operations, so a route added to one and

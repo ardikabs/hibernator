@@ -26,6 +26,7 @@ import (
 	"github.com/ardikabs/hibernator/internal/api/auth"
 	"github.com/ardikabs/hibernator/internal/api/readiness"
 	v1 "github.com/ardikabs/hibernator/internal/api/v1"
+	"github.com/ardikabs/hibernator/internal/audit"
 	"github.com/ardikabs/hibernator/internal/scheduler"
 	"github.com/ardikabs/hibernator/internal/suspension"
 	"github.com/ardikabs/hibernator/internal/wellknown"
@@ -74,6 +75,9 @@ func (p annotationPatch) remove(keys ...string) {
 // reverted by self-heal. Suspension in particular is annotation-only (see
 // internal/suspension); a plan suspended through spec.suspend is left to its spec.
 func (s *Server) RunPlanAction(w http.ResponseWriter, r *http.Request, namespace string, name string, action v1.PlanAction) {
+	principal, _ := auth.PrincipalFromContext(r.Context())
+	auditAction := "plan." + string(action)
+
 	if !action.Valid() {
 		writeError(w, http.StatusBadRequest, "bad_request", fmt.Sprintf("unknown plan action %q", action), nil)
 		return
@@ -87,6 +91,8 @@ func (s *Server) RunPlanAction(w http.ResponseWriter, r *http.Request, namespace
 	// judged against a version older than the caller's previous action.
 	var plan hibernatorv1alpha1.HibernatePlan
 	if err := s.apiReader.Get(r.Context(), types.NamespacedName{Namespace: namespace, Name: name}, &plan); err != nil {
+		s.recordAPIAudit(r, principal, audit.OutcomeFailed, auditAction, string(v1.AuditResourceKindHibernatePlan), namespace, name,
+			fmt.Sprintf("Failed %s on HibernatePlan %s/%s", action, namespace, name), err.Error())
 		if apierrors.IsNotFound(err) {
 			writeError(w, http.StatusNotFound, "not_found", fmt.Sprintf("HibernatePlan %s/%s not found", namespace, name), nil)
 			return
@@ -98,16 +104,22 @@ func (s *Server) RunPlanAction(w http.ResponseWriter, r *http.Request, namespace
 	now := s.clock.Now()
 	patch, message, aerr := planActionPatch(&plan, action, req, now)
 	if aerr != nil {
+		s.recordAPIAudit(r, principal, audit.OutcomeFailed, auditAction, string(v1.AuditResourceKindHibernatePlan), namespace, name,
+			fmt.Sprintf("Failed %s on HibernatePlan %s/%s", action, namespace, name), aerr.message)
 		writeError(w, aerr.status, aerr.code, aerr.message, nil)
 		return
 	}
 
 	body, err := json.Marshal(map[string]any{"metadata": map[string]any{"annotations": patch}})
 	if err != nil {
+		s.recordAPIAudit(r, principal, audit.OutcomeFailed, auditAction, string(v1.AuditResourceKindHibernatePlan), namespace, name,
+			fmt.Sprintf("Failed %s on HibernatePlan %s/%s", action, namespace, name), err.Error())
 		writeError(w, http.StatusInternalServerError, "patch_failed", err.Error(), nil)
 		return
 	}
 	if err := s.client.Patch(r.Context(), &plan, client.RawPatch(types.MergePatchType, body)); err != nil {
+		s.recordAPIAudit(r, principal, audit.OutcomeFailed, auditAction, string(v1.AuditResourceKindHibernatePlan), namespace, name,
+			fmt.Sprintf("Failed %s on HibernatePlan %s/%s", action, namespace, name), err.Error())
 		if apierrors.IsNotFound(err) {
 			writeError(w, http.StatusNotFound, "not_found", fmt.Sprintf("HibernatePlan %s/%s not found", namespace, name), nil)
 			return
@@ -120,11 +132,21 @@ func (s *Server) RunPlanAction(w http.ResponseWriter, r *http.Request, namespace
 	}
 
 	subject := ""
-	if p, ok := auth.PrincipalFromContext(r.Context()); ok {
-		subject = p.Subject
+	if principal != nil {
+		subject = principal.Subject
 	}
 	s.log.Info("plan action applied", "action", string(action), "namespace", namespace, "name", name, "subject", subject)
 
+	auditSummary := message
+	if action == v1.PlanActionSuspend && req.Reason != nil && *req.Reason != "" {
+		auditSummary = fmt.Sprintf("%s (reason: %s)", message, *req.Reason)
+	} else if ptr.Deref(req.Fresh, false) {
+		auditSummary = fmt.Sprintf("%s (fresh=true)", message)
+	}
+	s.recordAPIAudit(r, principal, audit.OutcomeAllowed, auditAction, string(v1.AuditResourceKindHibernatePlan), namespace, name, auditSummary, "")
+
+	cand := buildPlanActionActivity(&plan, action, subject, message, now.UTC())
+	s.recordActivity(r.Context(), cand.event, cand.dedupeKey)
 	_ = s.cache.BumpEpoch(r.Context())
 	cm := s.loadRestoreConfigMap(r.Context(), plan.Namespace, plan.Name)
 	out := toV1Plan(&plan, readiness.Summarize(&plan, cm))

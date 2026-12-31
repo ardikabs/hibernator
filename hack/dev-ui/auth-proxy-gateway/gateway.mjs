@@ -28,6 +28,7 @@ const USERS = {
   alice: ["team-a"],
   bob: ["on-call"],
   carol: ["viewers"],
+  auditor: ["auditors"],
 };
 
 // Headers a client could use to spoof an identity, plus the ones we set ourselves.

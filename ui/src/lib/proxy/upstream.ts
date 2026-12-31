@@ -181,6 +181,14 @@ export async function proxyToApiServer(
   if (cacheControl) {
     responseHeaders.set("cache-control", cacheControl);
   }
+  const contentDisposition = upstream.headers.get("content-disposition");
+  if (contentDisposition) {
+    responseHeaders.set("content-disposition", contentDisposition);
+  }
+  const contentTypeOptions = upstream.headers.get("x-content-type-options");
+  if (contentTypeOptions) {
+    responseHeaders.set("x-content-type-options", contentTypeOptions);
+  }
 
   if (contentType?.toLowerCase().includes("text/event-stream")) {
     responseHeaders.set("cache-control", "no-cache, no-transform");

@@ -13,6 +13,7 @@ import (
 	hibernatorv1alpha1 "github.com/ardikabs/hibernator/api/v1alpha1"
 	"github.com/ardikabs/hibernator/internal/api/auth"
 	v1 "github.com/ardikabs/hibernator/internal/api/v1"
+	"github.com/ardikabs/hibernator/internal/audit"
 )
 
 // The runner resolves connector and Secret references in whatever namespace they name, using
@@ -66,9 +67,13 @@ func (s *Server) authorizeConnectorRefs(w http.ResponseWriter, r *http.Request, 
 		if ns == "" || ns == ownNamespace {
 			continue
 		}
-		object := ns + "/" + strings.TrimSpace(ref.name)
+		name := strings.TrimSpace(ref.name)
+		object := ns + "/" + name
 		if !s.enforcer.Enforce(principal, auth.ResourceConnectors, auth.ActionGet, object) {
 			auth.RecordAuthzDecision(s.log, r, principal, auth.ResourceConnectors, auth.ActionGet, object, false)
+			s.recordAPIAudit(r, principal, audit.OutcomeDenied, "connector.get", string(ref.kind), ns, name,
+				fmt.Sprintf("Denied cross-namespace %s reference %s (%s)", ref.kind, object, ref.field),
+				"reference_forbidden")
 			writeError(w, http.StatusForbidden, "reference_forbidden",
 				fmt.Sprintf("%s names %s %s in another namespace; referencing it requires permission to get connectors %s", ref.field, ref.kind, object, object), nil)
 			return false

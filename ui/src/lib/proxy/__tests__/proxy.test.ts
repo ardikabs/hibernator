@@ -94,6 +94,40 @@ describe("BFF proxyToApiServer", () => {
     expect(await resp.text()).toContain("\"message\":\"ok\"");
   });
 
+  it("forwards content-disposition and x-content-type-options headers for export downloads", async () => {
+    const fetchMock: typeof fetch = async () =>
+      new Response("id,action\naud-1,plan.suspend\n", {
+        status: 200,
+        headers: {
+          "content-type": "text/csv; charset=utf-8",
+          "cache-control": "no-store",
+          "content-disposition": 'attachment; filename="hibernator-audit-2026-12-31.csv"',
+          "x-content-type-options": "nosniff",
+        },
+      });
+
+    const req = new Request("http://localhost:3000/api/v1/audit/export?format=csv", {
+      headers: {
+        Cookie: `${TOKEN_COOKIE_NAME}=export.jwt.token`,
+      },
+    });
+
+    const resp = await proxyToApiServer(req, ["audit", "export"], {
+      apiUrl: "http://hibernator-api:8090",
+      upstreamAuth: allow,
+      fetchFn: fetchMock,
+    });
+
+    expect(resp.status).toBe(200);
+    expect(resp.headers.get("content-type")).toBe("text/csv; charset=utf-8");
+    expect(resp.headers.get("cache-control")).toBe("no-store");
+    expect(resp.headers.get("content-disposition")).toBe(
+      'attachment; filename="hibernator-audit-2026-12-31.csv"',
+    );
+    expect(resp.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(await resp.text()).toContain("aud-1,plan.suspend");
+  });
+
   it("returns a null body for 204/205/304 even when upstream hands back a stream", async () => {
     for (const status of [204, 205, 304]) {
       // A real Response cannot carry a body with these statuses, so fake one the

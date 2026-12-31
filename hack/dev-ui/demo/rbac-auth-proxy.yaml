@@ -3,7 +3,8 @@
 # the token, with no github:/team: prefix. Users and groups are both bound, so
 # either works. The empty default role grants nothing by default, so alice only
 # gets what role:team-a allows and bob what role:team-a-oncall allows. carol has
-# role:readonly: she can view everything but change nothing.
+# role:readonly: she can view everything except /audit and change nothing.
+# auditor has role:readonly + role:auditor to browse the console and /audit.
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -20,6 +21,7 @@ data:
     p, role:readonly, restore, get, */*, allow
     p, role:readonly, timeline, get, */*, allow
     p, role:readonly, statusboard, get, */*, allow
+    p, role:auditor, audit, get, */*, allow
     p, role:admin, *, *, */*, allow
 
     p, role:team-a, plans, *, team-a/*, allow
@@ -46,3 +48,7 @@ data:
     g, on-call, role:team-a-oncall
     g, carol, role:readonly
     g, viewers, role:readonly
+    g, auditor, role:auditor
+    g, auditor, role:readonly
+    g, auditors, role:auditor
+    g, auditors, role:readonly

@@ -93,6 +93,27 @@ Create the fully qualified name for the Web UI component
 {{- end }}
 
 {{/*
+Create the fully qualified name for the optional bundled Valkey component
+*/}}
+{{- define "hibernator.valkey.fullname" -}}
+{{- printf "%s-valkey" (include "hibernator.fullname" .) | trunc 63 | trimSuffix "-" }}
+{{- end }}
+
+{{/*
+Name of the Secret holding ACL credentials for the bundled Valkey Deployment
+*/}}
+{{- define "hibernator.valkey.authSecretName" -}}
+{{- $valkey := .Values.valkey | default dict }}
+{{- $deploy := $valkey.deployment | default dict }}
+{{- $auth := $deploy.auth | default dict }}
+{{- if $auth.existingSecret }}
+{{- $auth.existingSecret }}
+{{- else }}
+{{- printf "%s-auth" (include "hibernator.valkey.fullname" .) | trunc 63 | trimSuffix "-" }}
+{{- end }}
+{{- end }}
+
+{{/*
 Name of the ServiceAccount the Web UI runs as. It is the one identity hibernator-api trusts to
 name end users, so it must be a dedicated ServiceAccount rather than "default".
 */}}

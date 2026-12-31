@@ -2,14 +2,19 @@
 
 import { AppLink } from "@/components/app-link";
 import { usePathname } from "next/navigation";
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { SessionKeeper } from "./session-keeper";
 import { SignOutButton } from "./sign-out-button";
 import { SyncIndicator } from "./sync-indicator";
 import { UserIdentityBadge } from "./user-identity-badge";
 import { AppFooter } from "./app-footer";
+import { ActivityBell } from "./activity-bell";
+import { ActivityProvider } from "./activity-context";
+import { ActivityToasts } from "./activity-toasts";
 import { BrandMarkContent } from "./brand-mark";
 import { stripBasePath } from "@/lib/base-path";
+import { syncCurrentUserSubject, useCurrentUser } from "@/lib/auth/use-current-user";
+import { canReadAudit } from "@/lib/views/audit";
 import { useTimezonePreference, type TimezoneDisplayMode } from "./timezone-context";
 
 export interface DashboardPrincipal {
@@ -66,65 +71,84 @@ const NAV_ITEMS: readonly NavItem[] = [
   },
 ];
 
+const AUDIT_NAV_ITEM: NavItem = {
+  href: "/audit",
+  label: "Audit Trail",
+  matches: (pathname) => pathname === "/audit" || pathname.startsWith("/audit/"),
+};
+
 export function DashboardShell({ principal, session, basePath = "", children }: DashboardShellProps) {
   // Set during render, before any child effect issues a request; both setters are idempotent.
   const pathname = stripBasePath(usePathname() || "/", basePath);
   const { mode, setMode, viewerTimezone } = useTimezonePreference();
+  const me = useCurrentUser();
+
+  useEffect(() => {
+    syncCurrentUserSubject(principal.subject);
+  }, [principal.subject]);
+
+  const effectiveMe = me && me.subject === principal.subject ? me : null;
+  const navItems = canReadAudit(effectiveMe) ? [...NAV_ITEMS, AUDIT_NAV_ITEM] : NAV_ITEMS;
 
   return (
-    <div className="app-shell">
-      {session ? <SessionKeeper enabled={session.refresh} expiresAt={session.expiresAt} /> : null}
-      <header className="topbar">
-        <div className="topbar__inner">
-          <div className="topbar__brand-nav">
-            <AppLink href="/" className="brand-mark">
-              <BrandMarkContent basePath={basePath} />
-            </AppLink>
+    <ActivityProvider subject={principal.subject}>
+      <div className="app-shell">
+        {session ? <SessionKeeper enabled={session.refresh} expiresAt={session.expiresAt} /> : null}
+        <header className="topbar">
+          <div className="topbar__inner">
+            <div className="topbar__brand-nav">
+              <AppLink href="/" className="brand-mark">
+                <BrandMarkContent basePath={basePath} />
+              </AppLink>
 
-            <nav className="nav-links" aria-label="Primary navigation">
-              {NAV_ITEMS.map((item) => {
-                const active = item.matches(pathname);
-                return (
-                  <AppLink
-                    key={item.href}
-                    href={item.href}
-                    className={`nav-link${active ? " nav-link--active" : ""}`}
-                    aria-current={active ? "page" : undefined}
-                  >
-                    {item.label}
-                  </AppLink>
-                );
-              })}
-            </nav>
+              <nav className="nav-links" aria-label="Primary navigation">
+                {navItems.map((item) => {
+                  const active = item.matches(pathname);
+                  return (
+                    <AppLink
+                      key={item.href}
+                      href={item.href}
+                      className={`nav-link${active ? " nav-link--active" : ""}`}
+                      aria-current={active ? "page" : undefined}
+                    >
+                      {item.label}
+                    </AppLink>
+                  );
+                })}
+              </nav>
+            </div>
+
+            <div className="topbar__controls">
+              <label className="tz-switcher" htmlFor="global-tz-mode">
+                <span>Time</span>
+                <select
+                  id="global-tz-mode"
+                  className="select"
+                  value={mode}
+                  onChange={(event) => setMode(event.target.value as TimezoneDisplayMode)}
+                  title={`Local browser timezone: ${viewerTimezone}`}
+                >
+                  <option value="both">Both (Plan + Local)</option>
+                  <option value="plan">Plan timezone</option>
+                  <option value="viewer">Local timezone</option>
+                </select>
+              </label>
+
+              <SyncIndicator />
+
+              <ActivityBell />
+
+              <UserIdentityBadge principal={principal} />
+
+              <SignOutButton />
+            </div>
           </div>
+        </header>
 
-          <div className="topbar__controls">
-            <label className="tz-switcher" htmlFor="global-tz-mode">
-              <span>Time</span>
-              <select
-                id="global-tz-mode"
-                className="select"
-                value={mode}
-                onChange={(event) => setMode(event.target.value as TimezoneDisplayMode)}
-                title={`Local browser timezone: ${viewerTimezone}`}
-              >
-                <option value="both">Both (Plan + Local)</option>
-                <option value="plan">Plan timezone</option>
-                <option value="viewer">Local timezone</option>
-              </select>
-            </label>
-
-            <SyncIndicator />
-
-            <UserIdentityBadge principal={principal} />
-
-            <SignOutButton />
-          </div>
-        </div>
-      </header>
-
-      <main className="page-container">{children}</main>
-      <AppFooter />
-    </div>
+        <main className="page-container">{children}</main>
+        <AppFooter />
+        <ActivityToasts />
+      </div>
+    </ActivityProvider>
   );
 }
