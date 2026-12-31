@@ -35,9 +35,11 @@ jobs:
     steps:
       - name: Run Release Please
         id: release
-        uses: googleapis/release-please-action@v4
+        uses: googleapis/release-please-action@v5
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
+          config-file: .github/release-please/config.json
+          manifest-file: .github/release-please/manifest.json
 
       - name: Checkout for Helm Docs Sync
         if: steps.release.outputs.prs_created == 'true'
@@ -266,9 +268,11 @@ jobs:
       - name: Refresh Open Release PRs
         id: refresh-prs
         if: steps.sync.outputs.updated == 'true'
-        uses: googleapis/release-please-action@v4
+        uses: googleapis/release-please-action@v5
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
+          config-file: .github/release-please/config.json
+          manifest-file: .github/release-please/manifest.json
           skip-github-release: true
 
       - name: Sync Helm Chart README on Refreshed Release PRs
