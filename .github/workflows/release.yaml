@@ -68,7 +68,7 @@ jobs:
             helm-docs -t hack/CHART_README.md.gotmpl -c charts
             if ! git diff --quiet charts/hibernator/README.md; then
               git add charts/hibernator/README.md
-              git commit -m "docs(charts): sync helm-docs [skip ci]"
+              git commit -m "docs(charts): sync helm-docs"
               git push origin "$branch"
             fi
           done
@@ -287,7 +287,7 @@ jobs:
             helm-docs -t hack/CHART_README.md.gotmpl -c charts
             if ! git diff --quiet charts/hibernator/README.md; then
               git add charts/hibernator/README.md
-              git commit -m "docs(charts): sync helm-docs [skip ci]"
+              git commit -m "docs(charts): sync helm-docs"
               git push origin "$branch"
             fi
           done
